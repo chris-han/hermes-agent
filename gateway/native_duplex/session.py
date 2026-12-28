@@ -20,7 +20,6 @@ from .authority import Chat
 from .service import VoiceService
 from .preflight import serve_preflight
 from .stream import VoiceStream
-from .witness import open_witness
 
 log = logging.getLogger(__name__)
 
@@ -68,7 +67,7 @@ def _watch(message, authority):
 
 
 class Availability:
-    """Only emit ready after model, local witness and authorized session agree."""
+    """Only emit ready after the model and authorized session agree."""
 
     def __init__(self, stream, locale, instance):
         self.stream = stream
@@ -100,16 +99,13 @@ class Availability:
             reason = "unsupported" if model_availability == "unavailable" else "starting"
         if not language:
             reason = "language"
-        elif reason == "ready" and not stream.decode:
-            reason = "starting"
         if stream.epoch and (reason != "ready" or self.language != language):
             await stream.stop()
             # No resumption (including audio already queued in the browser)
             # can cross this boundary, even on a same-frame resource recovery.
             await stream.event("ended", reason=reason)
         self.language = language
-        preparation = ("witness" if stream.service.status(stream.client) == "ready" else
-                       getattr(stream.service, "preparation", None)) if reason == "starting" else None
+        preparation = getattr(stream.service, "preparation", None) if reason == "starting" else None
         status = (reason, self.preference, language, model_availability, preparation)
         if force or status != self.last or now - self.sent >= 3:
             await stream.event("status", ready=reason == "ready", reason=reason, model=MODEL_ID,
@@ -117,25 +113,6 @@ class Availability:
                                modelAvailability=model_availability, preparation=preparation,
                                inputHz=16000, outputHz=48000)
             self.sent, self.last = now, status
-
-    async def prepare_witness(self, *, timeout=60., interval=.75):
-        """Keep authenticated heartbeat visible while the cold local decoder loads."""
-        started = time.monotonic()
-        task = asyncio.create_task(asyncio.to_thread(open_witness))
-        try:
-            while not task.done():
-                remaining = timeout - (time.monotonic() - started)
-                if remaining <= 0:
-                    raise TimeoutError("local voice witness bootstrap deadline")
-                done, _ = await asyncio.wait({task}, timeout=min(interval, remaining))
-                if not done:
-                    await self.refresh()
-            self.stream.decode = task.result()
-            log.info("Native voice witness ready duration_ms=%d", round((time.monotonic() - started) * 1000))
-        finally:
-            if not task.done():
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
 
     async def handle(self, message):
         stream = self.stream
@@ -156,7 +133,7 @@ class Availability:
             while True:
                 await self.refresh()
                 reader = reader or asyncio.create_task(ws.receive())
-                # A completed witness or terminal result must not wait for
+                # A terminal result must not wait for
                 # another 80 ms microphone block. Apply any already received
                 # onset, user stop or disconnect first on this same loop.
                 waiting = {reader}
@@ -193,12 +170,11 @@ async def _serve(runner, ws, connection):
     await asyncio.to_thread(_settings)
     # _settings already requires explicit local-duplex conversation selection.
     # Never silently fall back to half-duplex terminal text on this route.
-    stream = VoiceStream(ws, service, chat, client, scope, None, direct=True)
+    stream = VoiceStream(ws, service, chat, client, scope)
     status = Availability(stream, hello["locale"], owner.instance_id)
     service.watch(client)
     try:
         await status.refresh(force=True)
-        await status.prepare_witness()
         await status.serve()
     finally:
         try:

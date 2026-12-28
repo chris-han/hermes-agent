@@ -12,7 +12,6 @@ from .interaction import HEADER, LexicalHead, native_system_prompt
 _CONTEXT = 1536
 _BATCH = 32
 _FLAGS = tuple(np.full((1, 1, 1), flag, np.bool_) for flag in (False, True))
-_RESULT_HEADER = (151644, 14172, 198, 1382, 2814, 198)
 _SCENE_SEPARATOR = (271, 60313, 17501, 510)
 
 
@@ -132,8 +131,6 @@ class Thinker:
         self.fusion = device.graph("fusion", weights)
         self.text = [TextProjection(device, spec, weights, k) for k in ("message", "first")]
         self.yield_head = device.graph("auxiliary")
-        # Qualification explicitly enables the reused existing lexical graph.
-        # The incumbent protected forced-reply path remains unchanged.
         self.lexical = None
         self.mask = np.empty((1, 1, _CONTEXT), "<f4")
         self.position = self.physical = self.keep = self.offset = 0
@@ -169,20 +166,6 @@ class Thinker:
         self._prefill(ids)
         self.device.sync()
 
-    def result(self, spoken):
-        words = self.encode(spoken)
-        if not words:
-            raise ValueError("empty speech")
-        self._prefill([*_RESULT_HEADER, *words, END])
-        return words
-
-    def interaction_user(self, words):
-        """Restore the independently witnessed correction after acoustic yield."""
-        header = self.tokenizer.encode("<|im_start|>user\n", add_special_tokens=False).ids
-        if not header or header[0] != HEADER[0]:
-            raise ValueError("invalid native user role")
-        self._prefill([*header, *self.encode(words), END])
-
     def interaction_result(self, spoken, status):
         """Insert the checkpoint's real tool-result role, not a forced spoken answer."""
         if status not in ("done", "failed", "stopped"):
@@ -192,6 +175,7 @@ class Thinker:
         if not ids or ids[0] != HEADER[0] or ids[-1] != END:
             raise ValueError("invalid native result role")
         self._prefill(ids)
+        return self.encode(spoken)
 
     def _room(self, n=1):
         if self.position + n <= _CONTEXT:
@@ -322,7 +306,7 @@ class Thinker:
         return choice, score
 
     def step(self, token, yielded, closed, dense):
-        """Compatibility of existing terminal-answer qualification; no lexical proposal."""
+        """Advance the acoustic clock during correlated, verbatim result speech."""
         if dense is None:
             raise ValueError("missing native acoustic position")
         return self._observe_yield(self._advance(token, yielded, closed, dense), closed)

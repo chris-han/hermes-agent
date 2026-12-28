@@ -12,7 +12,7 @@ export const nativeReasons = [
   'device', 'busy', 'revoked', 'unsupported', 'language', 'microphone', 'openChat', 'overload', 'recoveryBlocked'
 ] as const
 export type NativeReason = typeof nativeReasons[number]
-export const nativePreparations = ['inventory', 'resources', 'model', 'witness'] as const
+export const nativePreparations = ['inventory', 'resources', 'model'] as const
 export type NativePreparation = typeof nativePreparations[number]
 export type NativeModelAvailability = 'unknown' | 'available' | 'unavailable'
 export interface NativeAvailability {
@@ -76,6 +76,8 @@ export function acceptNativeStatus(
 
   const language = resolveNativeVoiceLanguage(locale, wire.preference)
   const preparation = nativePreparations.find(stage => stage === wire.preparation)
+
+  if (wire.preparation != null && (!preparation || wire.reason !== 'starting')) { return null }
 
   if (wire.language !== language || (wire.ready && !language)) { return null }
 

@@ -1,12 +1,9 @@
-"""Experimental native interaction seam; no business or tool execution authority.
-
-The lexical graph and control IDs are from the installed AmphionLive 0.6B
-inventory. The local token state is separate from any asynchronous Hermes work.
-Integrate only after the graph and physical streaming path are qualified.
-"""
+"""Model decisions and lexical state on the isolated native audio clock."""
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 import json
 import re
 
@@ -27,30 +24,22 @@ _PARAM = re.compile(r"<parameter=([^<>]+)>(.*?)</parameter>", re.DOTALL)
 # Public checkpoint f0784848138923a679e69e060daf8c04f160c51f and serving contract
 # 81cb554eac734f47f0b5236f49af46a12a375551; Apache-2.0.
 # Render the system/tool subset of checkpoint chat_template.jinja (blob c6a37693).
-_DELEGATION_TEXT = {"en":"You run the local full-duplex voice interaction. You talk with the user; a background coding agent does the work in their workspace.\nUse an available frontend tool when it directly and fully satisfies the user's request. Use delegate for workspace tasks, and for looking things up (the web, live or recent information, specific facts, or anything the user asks to search), when the available frontend tools cannot fully handle them. Follow each tool's description and input schema.\nWhen the user says they will send you something, reply briefly and wait for it; call delegate only after it has arrived, and write [paste #n] for typed or pasted text #n.","zh":"你负责本地全双工语音交互和用户对话，后台的编程智能体在用户的工作区里完成实际工作。\n当某个可用的前端工具能直接、完整地满足用户的请求时，使用该工具。可用的前端工具无法完整处理的工作区任务，以及需要查找的信息（网上、实时或最新的信息、具体事实，或用户要求搜索的内容），使用 delegate。按照每个工具的描述和输入 schema 调用。\n用户说要发给你东西时，简短回应并等待；东西到了再调用 delegate，用 [paste #n] 指代第 n 段输入或粘贴的文字。"}
-_DELEGATE_SCHEMA = json.loads("{\"type\":\"function\",\"function\":{\"name\":\"delegate\",\"description\":\"Hand the user's request to the background coding agent, which works in the user's workspace and can search the web.\",\"parameters\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"text\"],\"properties\":{\"text\":{\"type\":\"string\",\"minLength\":1},\"kind\":{\"type\":\"string\",\"enum\":[\"task\",\"interrupt\",\"cancel\"]}}}}}")
+@lru_cache(maxsize=1)
+def prompts():
+    source = Path(__file__).resolve().parents[2] / "semantier-runtime/src/prompts/chat/native-duplex-interaction.json"
+    return json.loads(source.read_text(encoding="utf-8-sig"))
 
 
 def native_system_prompt(language, persona=""):
-    """The actual v5.1 schema, filtered to the single supported frontend tool."""
-    if language not in _DELEGATION_TEXT:
+    """Render the checkpoint tool turn separately from the selected language."""
+    prompt = prompts()
+    if language not in prompt["languages"]:
         raise ValueError("unsupported language")
-    # The checkpoint places the optional tool list in a distinct system turn.
-    tool_json = json.dumps(_DELEGATE_SCHEMA, ensure_ascii=False)
-    tool_text = "You are provided with the following tools:\n\n<tools>\n" + tool_json + "\n</tools>"
-    boundary = (
-        "\n\nSpeak directly for ordinary conversation. Delegate complex reasoning, analysis, judgments and "
-        "workspace tasks; the background receives the user's actual request. Respond to the current user's words; "
-        "if unclear, ask briefly. Do not introduce unrelated product or model information. "
-        "After interruption, follow the new request, "
-        "not your old reply. Brief acknowledgment is not completion or proof of dispatch."
-        if language == "en" else
-        "\n\n普通对话直接回答。复杂推理、深入分析、判断和工作区任务必须委派；后台收到用户实际请求。只回应用户当前话语；听不清时简短确认，不主动介绍无关产品或模型信息。"
-        "被打断后优先理解新请求，不继续原答案。简短回应不代表已经提交或完成。"
-    )
-    return ("<|im_start|>system\n" + tool_text + "<|im_end|><|im_start|>system\n"
+    tool = json.dumps(prompt["tool"], ensure_ascii=False)
+    return ("<|im_start|>system\n" + prompt["tools_header"] + "\n\n<tools>\n" + tool
+            + "\n</tools><|im_end|><|im_start|>system\n"
             + (trusted_text(persona) + "\n\n" if persona else "")
-            + _DELEGATION_TEXT[language] + boundary + "<|im_end|>")
+            + prompt["languages"][language]["instruction"] + "<|im_end|>")
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,10 +117,10 @@ def decode_delegate(envelope: str) -> DelegationProposal:
     # The pinned checkpoint's v5.1 serving override requires text only.
     # Absent kind is a task proposal, never an implicit interrupt/cancellation.
     kind = args.get("kind", "task")
-    if (not args["text"] or kind not in {"task", "interrupt", "cancel"}
-            or any(mark in args["text"] for mark in ("<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>"))):
+    text = trusted_text(args["text"])
+    if kind not in {"task", "interrupt", "cancel"} or text.startswith(("/", "／")):
         raise ValueError("invalid native delegate proposal")
-    return DelegationProposal(args["text"], kind)
+    return DelegationProposal(text, kind)
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,7 +137,7 @@ class NativeDialogue:
     Call the existing acoustic/yield clock on each microphone frame. On HEADER
     consume the pinned header synchronously and then the genuine first word.
     Model tokens reach this presentation state, not the Hermes tool dispatcher.
-    A scoped server witness must independently validate any delegate proposal.
+    Only a scoped, current acoustic turn can carry the proposal to admission.
     """
     def __init__(self, decode, *, delegate_enabled=False):
         self.decode = decode
@@ -227,18 +216,3 @@ class NativeDialogue:
             return (InteractionEvent("invalid_prediction", self.generation),)
         delta, self.sent = text[len(self.sent):], text
         return (InteractionEvent("reply_text", self.generation, delta=delta),) if delta else ()
-
-
-def witnessed_task(proposal: DelegationProposal, words: str):
-    """A native model may propose task routing, never the authorized task text.
-
-    The caller consumes the exact current acoustic origin and scoped lease.
-    Independent ASR determines the user input; punctuation or paraphrase in
-    the local proposal cannot alter it. Cancel/interrupt retain their owner.
-    """
-    if proposal.kind != "task":
-        return None
-    try:
-        return trusted_text(words)
-    except ValueError:
-        return None

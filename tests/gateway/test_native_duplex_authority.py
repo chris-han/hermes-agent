@@ -1,6 +1,5 @@
 """Fidelis uses real canonical admission and settlement. No user data or provider call."""
 import asyncio
-import struct
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -69,16 +68,19 @@ async def test_admission_is_bound_to_completed_frame_and_committed_chat_result_o
     db, owner, route, _, _ = fixture
     route.start('epoch-a', 'zh')
     with pytest.raises(ValueError):
-        await route.submit([5, 22, 25], 'partial')
-    turn = await route.submit([5, 22, 35], '只读出编号，不要发送。')
+        await route.submit([5, 22, 25], 'partial', frame=26)
+    turn = await route.submit([5, 22, 35], '只读出编号，不要发送。', frame=36)
     row, = list_session_admissions(db, session_id='chat')
     assert row['principal_id'] == 'human' and row['payload']['text'] == '只读出编号，不要发送。'
     assert row['admission_id'] == turn.admission
     assert row['payload']['surface_v1']['surface'] == 'voice-live'
     assert not row['payload']['surface_v1'].get('voice_turn')
-    assert row['payload']['surface_v1']['native_duplex'] == {'language': 'zh', 'first': True}
+    assert row['payload']['surface_v1']['native_duplex'] == {
+        'language': 'zh', 'first': True,
+        'utterance': dict(epoch='epoch-a', start=5, last=22, end=35, frame=36, kind='task')}
+
     with pytest.raises(ValueError):
-        await route.submit([5, 22, 35], 'duplicate')
+        await route.submit([5, 22, 35], 'duplicate', frame=36)
     _settle(db, owner, '编号是一百。')
     for candidate in (replace(turn, epoch='other'), replace(turn, origin=34),
                       replace(turn, admission='other'), replace(turn, request='other')):
@@ -92,7 +94,7 @@ async def test_admission_is_bound_to_completed_frame_and_committed_chat_result_o
 async def test_cancel_failed_or_overlong_never_spoken(fixture, event):
     db, owner, route, _, _ = fixture
     route.start('epoch-a', 'en')
-    turn = await route.submit([2, 19, 32], 'Please summarize.')
+    turn = await route.submit([2, 19, 32], 'Please summarize.', frame=33)
     words = {'token': '<|im_start|>tool', 'large': 'x' * 601}.get(event, 'stale')
     _settle(db, owner, words, 'failed' if event == 'failed' else 'completed')
     if event == 'barge':
@@ -102,7 +104,7 @@ async def test_cancel_failed_or_overlong_never_spoken(fixture, event):
         route.start('epoch-b', 'zh')
     elif event == 'newer':
         route.invalidate()
-        await route.submit([40, 55, 68], 'Another question')
+        await route.submit([40, 55, 68], 'Another question', frame=69)
     assert await route.answer(turn) is None
 
 
@@ -110,7 +112,7 @@ async def test_cancel_failed_or_overlong_never_spoken(fixture, event):
 async def test_detached_session_cannot_speak_a_completed_turn(fixture):
     db, owner, route, _, live = fixture
     route.start('epoch-a', 'en')
-    turn = await route.submit([2, 19, 32], 'Please summarize.')
+    turn = await route.submit([2, 19, 32], 'Please summarize.', frame=33)
     _settle(db, owner, 'stale', 'completed')
     live.subscribers.clear()
     with pytest.raises(PermissionError):
@@ -129,10 +131,11 @@ async def test_voice_language_is_an_internal_per_admission_fact(fixture):
 
     db, owner, route, _, _ = fixture
     route.start("zh-epoch", "zh")
-    first = await route.submit([3, 10, 23], "这次请改用英语。")
+    first = await route.submit([3, 10, 23], "这次请改用英语。", frame=24)
     row, = list_session_admissions(db, session_id='chat')
     committed = restore_surface(row['payload']['surface_v1'])
-    assert committed == {'surface': 'voice-live', 'native_duplex': {'language': 'zh', 'first': True}}
+    assert committed['native_duplex']['utterance']['frame'] == 24
+    assert committed['native_duplex']['first'] is True
     assert submit_surface_fields(committed) == {'surface': 'voice-live'}
     with surface_turn_scope(committed):
         assert not surface_voice_turn()
@@ -141,21 +144,21 @@ async def test_voice_language_is_an_internal_per_admission_fact(fixture):
         assert "这次请改用英语" not in note
     _settle(db, owner, "Yes, I will.")
     assert await route.answer(first) == "Yes, I will."
-    fallback = await route.submit([25, 35, 48], "Continue.")
+    fallback = await route.submit([25, 35, 48], "Continue.", frame=49)
     row = next(row for row in list_session_admissions(db, session_id='chat')
                if row['admission_id'] == fallback.admission)
     continuing = restore_surface(row['payload']['surface_v1'])
-    assert continuing['native_duplex'] == {'language': 'zh', 'first': False}
+    assert continuing['native_duplex']['first'] is False and continuing['native_duplex']['language'] == 'zh'
     assert surface_note(continuing) != note
     _settle(db, owner, "Here is the next point.")
     await route.answer(fallback)
     route.end()
     route.start("en-epoch", "en")
-    next_one = await route.submit([1, 10, 23], "Hello.")
+    next_one = await route.submit([1, 10, 23], "Hello.", frame=24)
     row = next(row for row in list_session_admissions(db, session_id='chat')
                if row['admission_id'] == next_one.admission)
     english = restore_surface(row['payload']['surface_v1'])
-    assert english['native_duplex'] == {'language': 'en', 'first': True}
+    assert english['native_duplex']['first'] is True and english['native_duplex']['language'] == 'en'
     assert "English" in surface_note(english) and "Fidelis" in surface_note(english)
     assert "native_duplex" not in submit_surface_fields({'native_duplex': english['native_duplex']})
 
@@ -169,19 +172,18 @@ async def test_voice_language_is_an_internal_per_admission_fact(fixture):
 def test_worker_rejects_forged_or_mixed_surface(patch):
     from gateway.session_surface import restore_surface
 
-    fields = {"surface": "voice-live", "native_duplex": {"language": "en", "first": False}}
+    fields = {"surface": "voice-live", "native_duplex": {"language": "en", "first": False,
+        "utterance": dict(epoch="live", start=1, last=10, end=23, frame=24, kind="task")}}
     with pytest.raises(RuntimeStoreError):
         restore_surface({**fields, **patch})
 
 
 @pytest.mark.asyncio
 async def test_window_detached_while_waiting_for_session_writer_cannot_commit(fixture):
-    import asyncio
-
     db, _, route, _, live = fixture
     route.start("single", "zh")
     async with live.mutation_lock:
-        job = asyncio.create_task(route.submit([1, 20, 33], "Hello."))
+        job = asyncio.create_task(route.submit([1, 20, 33], "Hello.", frame=34))
         await asyncio.sleep(0)
         assert route.current is not None
         live.subscribers.clear()
@@ -191,95 +193,22 @@ async def test_window_detached_while_waiting_for_session_writer_cannot_commit(fi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("newer", [False, True])
-async def test_rejected_review_rechecks_settled_chat_before_native_playback(tmp_path, monkeypatch, newer):
-    """Run the real worker protocol and session writer, with synthetic acoustic kernels."""
-    from gateway import run
-    from gateway.config import GatewayConfig
-    from gateway.native_duplex.channel import exchange_frame
-    from gateway.native_duplex.engine import Conversation
-    from gateway.native_duplex.stream import VoiceStream
-    from gateway.session import SessionStore
-    from gateway.session_authority import initialize_session_authority
-    from gateway.session_contract import Submission
-    from gateway.session_local import create_local_session
-    from tests.gateway.test_native_duplex_engine import Native, SILENCE, SPEECH
-
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setattr(run, "_load_gateway_config", lambda: {"platform_toolsets": {"cli": []}})
-    store = SessionStore(tmp_path / "sessions", GatewayConfig())
-    runner = SimpleNamespace(session_store=store, _session_db=store._db, adapters={}, _draining=False,
-                             _adapter_for_source=lambda source: None, _cached_agent_for=lambda route: None)
-    owner = await initialize_session_authority(runner, profile_id="p", instance_id="current")
-    db = owner.db
-    actor = Principal("human", "p", frozenset({"session:create", "session:read", "session:submit"}), "voice")
-    ref = create_local_session(owner, actor, dict(request_id="mic", source="gui", cwd=str(tmp_path),
-                                                   model="thinking-model", toolsets=[]))
-    owner.sessions[ref.session_id].subscribers["window"] = replace(actor, transport_id="desktop")
-    admitted = asyncio.Event()
-    monkeypatch.setattr(owner, "_schedule", lambda ref: admitted.set())
-    route = Chat(SimpleNamespace(actor=actor, native_owner=True, authority=owner), ref)
-    model = Native()
-    state = SimpleNamespace(epoch=None, conversation=Conversation(
-        model, model, model, model, lambda text: [13, 14]))
-    events = []
-
-    class Device:
-        def status(self, key):
-            return "ready"
-
-        async def start(self, key, epoch, language, history):
-            reply, _ = exchange_frame(state, dict(op="start", epoch=epoch, language=language, history=history), b"")
-            return reply["op"] == "started"
-
-        async def call(self, key, op, data=b"", **fields):
-            return exchange_frame(state, dict(epoch=state.epoch, op=op, **fields), data)
-
-        async def end(self, key):
-            await self.call(key, "end")
-
-        async def send_json(self, msg):
-            events.append(msg["type"])
-
-        async def send_bytes(self, data):
-            events.append(struct.unpack_from("<II", data))
-
-    device = Device()
-    scope = dict(epoch="window", profile="p", session=ref.session_id)
-    stream = VoiceStream(device, device, route, object(), scope, lambda _: "请回答。")
-
-    async def say(phrase):
-        stream.decode = lambda _: phrase
-        for block in [SPEECH] * 3 + [SILENCE] * 13:
-            await stream.audio(struct.pack("<I", stream.sequence) + block)
-        await asyncio.wait_for(stream.pending, 3)
-        await stream.flush()
-
-    await stream.control(dict(scope, type="voice.start"), "zh")
-    try:
-        await say("请回答。")
-        await asyncio.wait_for(admitted.wait(), 3)
-        pending = stream.pending
-        admission = route.current.admission
-        assert admission in owner.waiters
-        await say("kuda")
-        assert events[-1] == "voice.review"
+async def test_replayed_or_foreign_action_frame_cannot_admit(fixture):
+    db, _, route, _, _ = fixture
+    route.start("current", "zh")
+    for frame in (False, -1, 21, 21.99):
         with pytest.raises(ValueError):
-            await stream.control(dict(scope, type="voice.resolve", accepted=True, origin=31), "zh")
-        _settle(db, owner, "原始回答。", session_id=ref.session_id)
-        await owner._resolve_settled_waiter(admission, {})
-        await asyncio.wait_for(pending, 3)
-        await stream.flush()
-        assert stream.pending is None and "voice.reply" not in events
-        if newer:
-            await owner.submit(route.actor, Submission("typed", route.ref, {"text": "新问题。"}, "queue"))
-            _settle(db, owner, "新回答。", session_id=ref.session_id)
-        await stream.control(dict(scope, type="voice.reject", origin=31), "zh")
-        await stream.flush()
-        await stream.audio(struct.pack("<I", 32) + SILENCE)
-        assert events.count("voice.reply") == events.count((1, 0)) == int(not newer)
-        assert [call[1] for call in model.calls if call[0] == "result"] == ([] if newer else ["原始回答。"])
-        assert len(list_session_admissions(db, session_id=ref.session_id, pending_only=False)) == 1 + int(newer)
-    finally:
-        await stream.stop()
-        db.close()
+            await route.submit([1, 10, 23], "bad", frame=frame)
+    assert not list_session_admissions(db, session_id="chat")
+
+
+@pytest.mark.asyncio
+async def test_typed_successor_invalidates_settled_voice_result(fixture):
+    from gateway.session_contract import Submission
+    db, owner, route, _, _ = fixture
+    route.start("live", "zh")
+    turn = await route.submit([1, 10, 23], "请回答。", frame=24)
+    _settle(db, owner, "过期回答。")
+    await owner.submit(route.actor, Submission("typed", route.ref, {"text": "新问题。"}, "queue"))
+    _settle(db, owner, "新回答。")
+    assert await route.answer(turn) is None

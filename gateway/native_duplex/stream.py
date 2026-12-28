@@ -8,26 +8,21 @@ import uuid
 from time import perf_counter_ns
 
 from .speech import FRAME_BYTES, PLAY_BYTES
-from .witness import Evidence
+from .speech import trusted_text
 
 _INPUT = struct.Struct("<I")
 _OUTPUT = struct.Struct("<II")
 
 
 class VoiceStream:
-    def __init__(self, ws, service, chat, client, scope, decode, *, direct=False):
+    def __init__(self, ws, service, chat, client, scope):
         self.ws, self.service, self.chat = ws, service, chat
-        self.client, self.scope, self.decode = client, scope, decode
-        self.direct = direct
-        self.witnessed = None
-        self.proposal_seen = False
+        self.client, self.scope = client, scope
+        self.language = self.epoch = self.stamp = self.review = self.response = None
         self.delegation_counts = dict(proposals=0, delegateSubmitted=0, delegateRejected=0, delegateBusy=0)
         self.history_origin = None
         self.history_reply = ""
-        self.history_written = False
         self.delegated_origin = None
-        self.epoch = self.evidence = self.review = self.stamp = None
-        self.recognition = self.response = None
         self.used = False
         self.generation = self.sequence = self.index = 0
         self.playing = self.finished = False
@@ -39,51 +34,40 @@ class VoiceStream:
 
     @property
     def pending(self):
-        # While a candidate is being captured or reviewed, keep waiting for
-        # Chat in the background. A settled task must not spin the socket loop.
-        return self.recognition if self.evidence else self.response
+        return self.response
 
-    async def _discard_candidate(self):
-        if self.evidence:
-            self.evidence.cancel()
-        if self.recognition:
-            self.recognition.cancel()
-            await asyncio.gather(self.recognition, return_exceptions=True)
-        self.evidence = self.recognition = self.review = self.stamp = None
-        self.witnessed = None
-        self.proposal_seen = False
-
-    async def _discard_response(self):
+    async def _discard(self):
+        self.stamp = self.review = self.delegated_origin = None
         self.chat.invalidate()
         if self.response:
             self.response.cancel()
             await asyncio.gather(self.response, return_exceptions=True)
             self.response = None
 
-    async def _discard(self):
-        await self._discard_candidate()
-        await self._discard_response()
-
     async def _stage_history(self, *, close=False):
-        if not self.direct or self.history_origin is None:
+        # The local model has no transcript head. Persist actual assistant
+        # words only. Admitted task text is recorded by Chat, never fabricated.
+        if self.history_origin is None:
             return
         value = self.history_reply.strip()
-        await self.chat.stage_dialogue(self.history_origin, assistant=value or None, close=close)
+        if value:
+            await self.chat.stage_dialogue(self.history_origin, assistant=value, close=close)
         if close:
             self.history_origin = None
             self.history_reply = ""
-            self.history_written = False
             await self.chat.project_dialogue()
 
     async def stop(self):
-        if self.direct and self.history_origin is not None and self.chat.active():
-            await self._stage_history(close=True)
-        if self.direct and self.epoch is not None:
-            logging.getLogger(__name__).info("Local voice delegation counts %s", self.delegation_counts)
-        self.epoch = None
-        self.chat.end()
-        await self._discard()
-        await self.service.end(self.client)
+        try:
+            if self.history_origin is not None and self.chat.active():
+                await self._stage_history(close=True)
+        finally:
+            if self.epoch is not None:
+                logging.getLogger(__name__).info("Local voice delegation counts %s", self.delegation_counts)
+            self.epoch = None
+            self.chat.end()
+            await self._discard()
+            await self.service.end(self.client)
 
     async def _start(self, language):
         if self.used or language not in ("zh", "en") or self.service.status(self.client) != "ready":
@@ -92,15 +76,14 @@ class VoiceStream:
         started = perf_counter_ns()
         logging.getLogger(__name__).info("Native voice scoped start accepted")
         epoch = uuid.uuid4().hex
-        if self.direct:
-            await self.chat.project_dialogue()
+        await self.chat.project_dialogue()
         history = self.chat.history()
-        persona = await asyncio.to_thread(self.chat.persona) if self.direct else ""
+        persona = await asyncio.to_thread(self.chat.persona)
         identity = {"persona": persona} if persona else {}
         if not await self.service.start(self.client, epoch, language, history, **identity):
             raise PermissionError("voice already in use")
         self.chat.start(epoch, language)
-        self.epoch = epoch
+        self.epoch, self.language = epoch, language
         logging.getLogger(__name__).info("Native voice epoch ready duration_ms=%d", (perf_counter_ns() - started) // 1000000)
         await self.event("started", language=language)
 
@@ -118,8 +101,13 @@ class VoiceStream:
             return await self._start(language)
         self._require_live()
         if op in ("voice.confirm", "voice.reject") and extra == {"origin"}:
-            if self.review and type(msg["origin"]) is int and msg["origin"] == self.stamp[2]:
-                await self._resolve(self.review if op == "voice.confirm" else None)
+            if (self.review is not None and type(msg["origin"]) is int
+                    and self.review == (msg["origin"], self.delegated_origin)):
+                self.review = None
+                if op == "voice.confirm":
+                    await self._cancel_task()
+                else:
+                    await self.event("listening")
             return
         if op == "voice.abort" and not extra:
             await self._discard()
@@ -135,123 +123,78 @@ class VoiceStream:
             return
         raise ValueError("unknown voice command")
 
-    async def _resolve(self, words, *, rejected="listening"):
-        self._require_live()
-        stamp = self.stamp
-        proposed = self.proposal_seen
-        extra = {"words": words} if self.direct else {}
-        meta, _ = await self.service.call(self.client, "resolve", origin=stamp[2],
-                                          accepted=words is not None, **extra)
-        if not meta["accepted"]:
-            raise PermissionError("expired microphone candidate")
-        await self._discard_candidate()
-        if self.direct:
-            # Normal local speech remains in the interaction model. A complete
-            # witness is a prerequisite, never automatically a Hermes input.
-            self.witnessed = (stamp, words) if words is not None else None
-            if words is not None:
-                self.history_origin = stamp[2]
-                await self.chat.stage_dialogue(stamp[2], user=words)
-                if self.history_written:
-                    await self._stage_history()
-            if not self.playing:
-                await self.event("listening" if words is not None else rejected)
-            if words is None and proposed:
-                await self.event("delegateRejected")
-            else:
-                await self._maybe_delegate(proposed=proposed)
-            return
-        if words is not None:
-            await self._discard_response()
-            self.response = asyncio.create_task(self._terminal(stamp, words))
-        await self.event("thinking" if self.response else rejected)
+    async def _cancel_task(self):
+        from hermes_state_runtime import RuntimeStoreError
+        try:
+            cancelled = await self.chat.cancel()
+        except RuntimeStoreError:
+            cancelled = False
+        if not cancelled:
+            return await self.event("inChat")
+        await self._discard()
+        await self.service.call(self.client, "abort")
+        self.playing = self.finished = False
+        await self.event("yield", generation=self.generation, reason="stopped")
 
-    async def _maybe_delegate(self, *, proposed=False):
-        if not self.direct:
-            return
+    async def _delegate(self, proposal, frame):
+        self.delegation_counts["proposals"] += 1
+        stamp, self.stamp = self.stamp, None
+        if stamp is None or not isinstance(proposal, dict) or set(proposal) != {"text", "kind"}:
+            return await self.event("delegateRejected")
+        self._require_live()
+        try:
+            words = trusted_text(proposal["text"])
+        except ValueError:
+            return await self.event("delegateRejected")
+        if proposal["kind"] in ("cancel", "interrupt") and self.response is not None:
+            # Model control intent is only a suggestion. Use the existing
+            # explicit review before affecting a specific executing task.
+            self.review = (stamp[2], self.delegated_origin)
+            return await self.event("review", origin=stamp[2], text=words)
+        if proposal["kind"] != "task" or words.startswith(("/", "／")):
+            return await self.event("delegateRejected")
         if self.response is not None:
-            if proposed:
-                await self.event("delegateBusy")
-            return
-        if self.witnessed is None:
-            return
-        stamp, words = self.witnessed
-        self._require_live()
-        meta, _ = await self.service.call(self.client, "delegate", origin=stamp[2], words=words)
+            return await self.event("delegateBusy")
+        meta, _ = await self.service.call(self.client, "delegate", origin=stamp[2], frame=frame)
         if not meta["accepted"]:
-            if proposed:
-                await self.event("delegateRejected")
-            return
-        self.witnessed = None
+            return await self.event("delegateRejected")
         self.delegated_origin = stamp[2]
-        # The existing owner still admits/verifies the exact witnessed text.
-        # This task is independent of native audio and lexical progression.
-        self.response = asyncio.create_task(self._terminal(stamp, words))
+        self.response = asyncio.create_task(self._terminal(stamp, words, frame))
 
-    async def _terminal(self, stamp, words):
-        turn = await self.chat.submit(stamp, words)
-        if self.direct:
-            # Only the actual canonical owner receipt proves submission, not
-            # the local model's spoken acknowledgement.
-            await self.event("delegateSubmitted")
+    async def _terminal(self, stamp, words, frame):
+        turn = await self.chat.submit(stamp, words, frame=frame)
+        await self.event("delegateSubmitted")
         await self.chat.wait(turn)
         return turn
 
     async def flush(self):
-        # Only the receiving loop may release a reply, after any pending
-        # microphone onset, stop or disconnect. Recheck Chat at that instant.
-        task = self.pending
+        # Process an already queued stop/disconnect before releasing settlement.
+        task = self.response
         if not task or not task.done():
             return
         self._require_live()
-        if task is self.response:
-            self.response = None
-            try:
-                turn = task.result()
-            except ValueError:
-                self.chat.invalidate()
-                if self.direct and self.delegated_origin is not None:
-                    await self._answer(self.delegated_origin, None)
-                await self.event("unclear")
-                return
-            await self._answer(turn.origin, await self.chat.answer(turn))
-            if self.direct:
-                await self.chat.project_dialogue()
-            return
-        self.recognition = None
+        self.response = self.review = None
+        origin, self.delegated_origin = self.delegated_origin, None
         try:
-            reading = task.result()
-        except ValueError:
-            await self._resolve(None, rejected="unclear")
-            return
-        if reading.confirm:
-            self.review = reading.text
-            await self.event("review", origin=self.stamp[2], text=reading.text)
-        else:
-            await self._resolve(reading.text)
-
-    async def _answer(self, origin, words):
-        if self.direct:
-            status = "done" if words else "failed"
-            text = words or "The background result is unavailable to voice. Check the chat for its actual outcome."
-            meta, _ = await self.service.call(self.client, "interaction_result", origin=origin, text=text, status=status)
-            self.delegated_origin = None
-            if (not meta["accepted"] or not words) and not self.playing:
-                await self.event("inChat")
-            return
+            turn = task.result()
+            if turn.origin != origin:
+                raise PermissionError("foreign voice response")
+            words = await self.chat.answer(turn)
+        except PermissionError:
+            raise
+        except (OSError, ValueError):
+            self.chat.invalidate()
+            words = None
         if not words:
+            from .interaction import prompts
+            text = prompts()["languages"][self.language]["unavailable"]
+        else:
+            text = words
+        meta, _ = await self.service.call(self.client, "interaction_result", origin=origin,
+                                          text=text, status="done" if words else "failed")
+        if not meta["accepted"] or not words:
             await self.event("inChat")
-            return
-        started = perf_counter_ns()
-        meta, _ = await self.service.call(self.client, "answer", text=words,
-                                          origin=origin, generation=self.generation + 1)
-        if not meta["accepted"]:
-            await self.event("inChat")
-            return
-        self.generation += 1
-        self.playing, self.finished, self.index = True, False, 0
-        await self.event("reply", generation=self.generation,
-                         preparationUs=(perf_counter_ns() - started) // 1000)
+        await self.chat.project_dialogue()
 
     async def audio(self, packet):
         self._require_live()
@@ -271,12 +214,8 @@ class VoiceStream:
             synthesisUs=result.get("synthesis_us", 0), first="audio" in result and result["audio"][1] == 0,
         )
         if result["onset"]:
-            if self.direct:
-                await self._stage_history(close=True)
-                self.history_reply = ""
-                self.history_written = False
-            await self._discard_candidate()
-            self.evidence = Evidence(self.decode)
+            await self._stage_history(close=True)
+            self.stamp = self.review = None
             if not self.playing:
                 await self.event("listening")
         if result["interrupted"]:
@@ -284,22 +223,18 @@ class VoiceStream:
             if self.playing and generation == self.generation:
                 self.playing = self.finished = False
                 await self.event("yield", generation=generation, reason=reason)
-        witness = result.get("complete", result.get("preview"))
-        # Utterance retains up to five pre-onset acoustic frames for witness.
-        witness_bytes = (witness[2] - witness[0] + 1 + min(witness[0], 5)) * FRAME_BYTES if witness else 0
-        expected = witness_bytes + (PLAY_BYTES if "audio" in result else 0)
-        if witness_bytes < 0 or len(block) != expected:
-            raise ValueError("invalid native duplex packet length")
-        if "preview" in result:
-            self.evidence.preview(result["preview"], block[:witness_bytes])
         if "complete" in result:
-            self.stamp = result["complete"]
-            self.recognition = asyncio.create_task(self.evidence.finish(self.stamp, block[:witness_bytes]))
-            await self.event("checking")
-        if self.direct:
-            await self._direct_interaction(result)
+            stamp = result["complete"]
+            if (len(stamp) != 3 or any(type(v) is not int for v in stamp)
+                    or not 0 <= stamp[0] <= stamp[1] or stamp[1] + 13 != stamp[2]
+                    or stamp[2] != result["frame"]):
+                raise ValueError("invalid acoustic origin")
+            self.stamp, self.history_origin = stamp, stamp[2]
+        if len(block) != (PLAY_BYTES if "audio" in result else 0):
+            raise ValueError("invalid native duplex packet length")
+        await self._direct_interaction(result)
         if "audio" in result:
-            await self._output(result["audio"], block[witness_bytes:])
+            await self._output(result["audio"], block)
         if self.playing and result["finished"] == self.generation:
             self.finished = True
             await self.event("finished", generation=self.generation)
@@ -307,17 +242,16 @@ class VoiceStream:
 
     async def _direct_interaction(self, result):
         for interaction in result.get("interaction", ()):
-            if interaction.get("kind") == "reply_text":
+            kind = interaction.get("kind")
+            if kind == "reply_text":
                 self.history_reply += interaction.get("delta", "")
-            elif interaction.get("kind") in ("tool_started", "text_finished"):
-                self.history_written = True
+                continue
+            if kind in ("tool_started", "text_finished"):
                 await self._stage_history()
-        if any(e.get("kind") == "delegate_proposal" for e in result.get("interaction", ())):
-            self.proposal_seen = True
-            self.delegation_counts["proposals"] += 1
-            await self._maybe_delegate(proposed=True)
-        if any(e.get("kind") == "delegate_rejected" for e in result.get("interaction", ())):
-            await self.event("delegateRejected")
+            elif kind == "delegate_proposal":
+                await self._delegate(interaction.get("proposal"), result["frame"])
+            elif kind == "delegate_rejected":
+                await self.event("delegateRejected")
         if "started" in result:
             if self.playing or result["started"] != self.generation + 1:
                 raise ValueError("unexpected native local generation")

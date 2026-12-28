@@ -10,6 +10,7 @@ from pathlib import Path
 from gateway.config import Platform
 from gateway.session_contract import Submission
 from gateway.session_results import admission_result
+from gateway.session_surface import valid_native_utterance
 from hermes_state_runtime import get_session_admission
 
 from .history import DialogueHistory
@@ -143,22 +144,41 @@ class Chat:
         # The Desktop may have detached while waiting for the session writer.
         self.verify()
 
-    async def submit(self, stamp, text):
+    async def cancel(self):
+        """Explicit control targets only this voice request in its current generation."""
+        turn = self.current
+        if not turn or not turn.admission:
+            return False
+        self._check_live(turn)
+        self.owner.authorize(self.actor, self.ref, "session:control")
+        receipt = await self.owner.receipt(self.actor, self.ref, turn.admission)
+        self._check_live(turn)
+        if receipt.ref != self.ref or receipt.authority_epoch != self.term:
+            raise PermissionError("foreign cancellation")
+        if receipt.status == "queued":
+            await self.connection.cancel(self.ref, {"admission_id": turn.admission})
+        elif receipt.status == "started" and type(receipt.execution_generation) is int:
+            await self.connection.interrupt(self.ref, {"execution_generation": receipt.execution_generation})
+        else:
+            return False
+        return True
+
+    async def submit(self, stamp, text, *, frame):
         """Only the server's closed evidence can call this, never a socket payload."""
         self.verify()
         start, last, origin = stamp
         value = trusted_text(text)
+        utterance = dict(epoch=self.epoch, start=start, last=last, end=origin, frame=frame, kind="task")
         if (not self.epoch or self.current or value.startswith(("/", "／"))
-                or not all(type(i) is int for i in stamp)
-                or not self.latest < start <= last or origin - last != 13):
+                or not valid_native_utterance(utterance) or self.latest >= start):
             raise ValueError("invalid or replayed utterance")
         key = f"duplex-{self.epoch}-{origin}"
         first = self.latest == -1
-        self.latest = origin
+        self.latest = frame
         turn = self.current = Turn(self.epoch, origin, key)
         payload = {
             "text": value, "surface": "voice-live",
-            "native_duplex": {"language": self.language, "first": first},
+            "native_duplex": {"language": self.language, "first": first, "utterance": utterance},
         }
         self._check_live(turn)
         receipt = await self.owner.submit(

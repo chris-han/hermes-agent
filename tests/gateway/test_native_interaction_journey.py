@@ -1,24 +1,10 @@
 """Actual candidate worker/stream and canonical local admission; synthetic audio kernels only."""
 import asyncio
-import importlib.util
-from pathlib import Path
 import struct
-import sys
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-
-ROOT = Path(__file__).resolve().parents[2] / "gateway" / "native_duplex"
-def load_candidate(name):
-    module_name = "gateway.native_duplex." + name
-    spec = importlib.util.spec_from_file_location(module_name, ROOT / (name + ".py"))
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-    spec.loader.exec_module(module)
-    return module
-for name in ("speech", "interaction", "dialog", "engine", "channel", "history", "authority", "stream"):
-    load_candidate(name)
 
 from gateway import run
 from gateway.config import GatewayConfig
@@ -47,8 +33,6 @@ class SyntheticInteraction(Native):
         if len(args) >= 2:  # Thinker epoch, not the synthetic Talker
             self.frame_id = 0
         super().start(*args)
-    def interaction_user(self, words):
-        self.calls.append(("reorient", words))
     def enable_interaction(self, *, delegate_enabled=False):
         self.calls.append(("enable", delegate_enabled))
     def interaction_step(self, *args, **kwargs):
@@ -61,6 +45,7 @@ class SyntheticInteraction(Native):
         return SimpleNamespace(token={TOOL_OPEN:28, 28:TOOL_CLOSE, TOOL_CLOSE:END}[token])
     def interaction_result(self, text, status):
         self.calls.append(("result", text, status))
+        return [12, 13]
     def interaction_header(self, **kwargs):
         return SimpleNamespace(token=25)
     def decode_interaction(self, ids):
@@ -86,12 +71,12 @@ async def test_native_local_audio_while_hermes_work_is_pending(tmp_path, monkeyp
     owner.sessions[ref.session_id].subscribers["window"] = replace(actor, transport_id="desktop")
     owner._schedule = lambda ref: None
     route = Chat(SimpleNamespace(actor=actor, native_owner=True, authority=owner), ref)
-    # First utterance closes at 15; native Thinker proposes work at 18.
-    # Second ordinary utterance closes at 34; direct local sentence at 36.
-    model = SyntheticInteraction({16: TOOL_OPEN, 35: START, 36: END},
-                                 "Model paraphrase", "task" if valid_delegate else "cancel")
+    # First utterance closes at 20, native Thinker proposes work at 21.
+    # Next utterance closes at 44, local sentence at 45.
+    model = SyntheticInteraction({21: TOOL_OPEN, 45: START, 46: END},
+                                 "Native model task", "task" if valid_delegate else "cancel")
     state = SimpleNamespace(epoch=None, conversation=Conversation(
-        model, model, model, model, lambda _: [13, 14], direct=True, delegate_enabled=True))
+        model, model, model, model, lambda _: [13, 14]))
     events, audio = [], []
 
     class Device:
@@ -109,19 +94,15 @@ async def test_native_local_audio_while_hermes_work_is_pending(tmp_path, monkeyp
             audio.append(struct.unpack_from("<II", data))
     device = Device()
     scope = dict(epoch="window", profile="p", session=ref.session_id)
-    stream = VoiceStream(device, device, route, object(), scope, lambda _: "Look it up", direct=True)
+    stream = VoiceStream(device, device, route, object(), scope)
 
     def rows():
         return list_session_admissions(db, session_id=ref.session_id, pending_only=False)
     async def frame(block):
         await stream.audio(struct.pack("<I", stream.sequence) + block)
-    async def say(phrase):
-        stream.decode = lambda _: phrase
-        for block in [SPEECH] * 3 + [SILENCE] * 13:
+    async def say():
+        for block in [SPEECH] * 8 + [SILENCE] * 13:
             await frame(block)
-        assert stream.recognition
-        await asyncio.wait_for(stream.recognition, 3)
-        await stream.flush()
     async def wait_for_rows(count):
         for _ in range(300):
             if len(rows()) == count:
@@ -131,13 +112,15 @@ async def test_native_local_audio_while_hermes_work_is_pending(tmp_path, monkeyp
 
     await stream.control(dict(scope, type="voice.start"), "en")
     try:
-        await say("Look it up")
-        assert not rows()  # Witness alone must never submit.
+        await say()
+        assert not rows()  # Audio alone must never submit.
         for _ in range(3):
             await frame(SILENCE)
         if valid_delegate:
             await wait_for_rows(1)
-            assert rows()[0]["payload"]["text"] == "Look it up"
+            assert rows()[0]["payload"]["text"] == "Native model task"
+            assert rows()[0]["payload"]["surface_v1"]["native_duplex"]["utterance"] == {
+                "start": 0, "last": 7, "end": 20, "frame": 21, "epoch": stream.epoch, "kind": "task"}
             assert ("voice.delegateSubmitted", None) in events
             started = claim_session_input(db, epoch=owner.epoch, session_id=ref.session_id)
             assert started["status"] == "started"
@@ -146,7 +129,7 @@ async def test_native_local_audio_while_hermes_work_is_pending(tmp_path, monkeyp
             assert not rows() and stream.response is None
             assert ("voice.delegateRejected", None) in events
 
-        await say("Carry on talking")
+        await say()
         assert len(rows()) == int(valid_delegate)
         assert not audio
         # Local native text -> existing Talker, not a terminal Chat answer.
@@ -163,15 +146,12 @@ async def test_native_local_audio_while_hermes_work_is_pending(tmp_path, monkeyp
         old_count = len(audio)
         if valid_delegate:
             staged = [item for _, item in route.dialogue_history.pending()]
-            assert any(item['user'] == 'Carry on talking' and item['assistant'] == 'Local answer.' for item in staged)
+            assert any(item['user'] is None and item['assistant'] == 'Local answer.' for item in staged)
             # The running Hermes writer still owns the canonical transcript.
             assert route.dialogue_history.project() == 0
         for _ in range(13):
             await frame(SILENCE)
         assert len(audio) == old_count
-        if stream.recognition:
-            await asyncio.wait_for(stream.recognition, 3)
-            await stream.flush()
         assert len(rows()) == int(valid_delegate)
         if valid_delegate:
             result = {"result": {"final_response": "Trusted task result", "messages": []}, "usage": {}}
@@ -181,13 +161,13 @@ async def test_native_local_audio_while_hermes_work_is_pending(tmp_path, monkeyp
             await asyncio.wait_for(stream.response, 3)
             await stream.flush()
             await frame(SILENCE)
-            # Consume the result into native context, not forced audio.
-            assert [call[1] for call in model.calls if call[0] == "result"] == ["Trusted task result"]
+            # A later confirmed utterance defers the old result to Chat.
+            assert not any(call[0] == "result" for call in model.calls)
             assert len(audio) == old_count and events.count(("voice.reply", 1)) == 1
         from gateway.session_local_recovery import local_history
         assert model.frame_id == stream.sequence
         history = local_history(owner, ref)
-        assert sum(row.get('content') == 'Carry on talking' for row in history) == 1
+        assert not any(row.get('role') == 'user' for row in history)
         assert sum(row.get('content') == 'Local answer.' for row in history) == 1
         assert route.dialogue_history.project() == 0
     finally:
@@ -248,7 +228,7 @@ async def test_cold_owner_recovers_unclosed_local_receipt_without_duplicate_or_p
         assert other.history() == ""
         model = SyntheticInteraction({0: START, 1: END, 20: START, 21: END})
         state = SimpleNamespace(epoch=None, conversation=Conversation(
-            model, model, model, model, lambda _: [13, 14], direct=True))
+            model, model, model, model, lambda _: [13, 14]))
         for target, epoch in ((route, "reopen"), (other, "different")):
             target.start(epoch, "en")
             meta, _ = exchange_frame(state, dict(op="start", epoch=epoch,
@@ -273,10 +253,10 @@ async def test_cold_owner_recovers_unclosed_local_receipt_without_duplicate_or_p
             for sequence in range(4, 20):
                 meta, _ = exchange_frame(state, dict(op="listen", epoch=epoch, frame=sequence),
                                          SPEECH if sequence < 7 else SILENCE)
-            origin = meta["complete"][-1]
-            meta, _ = exchange_frame(state, dict(op="resolve", epoch=epoch, origin=origin,
-                                                  accepted=True, words="New question"), b"")
-            assert meta["accepted"] is True
+            assert meta["complete"] == [4, 6, 19]
+            with pytest.raises(ValueError):
+                exchange_frame(state, dict(op="resolve", epoch=epoch, origin=19,
+                                           accepted=True, words="forged transcript"), b"")
             for sequence in range(20, 23):
                 meta, _ = exchange_frame(state, dict(op="listen", epoch=epoch, frame=sequence), SILENCE)
             assert meta["audio"] == [1, 0]
@@ -287,42 +267,17 @@ async def test_cold_owner_recovers_unclosed_local_receipt_without_duplicate_or_p
         db.close()
 
 
-def test_private_channel_preserves_simultaneous_complete_witness_and_audio():
-    import io
-    from gateway.native_duplex.channel import send, receive
-    from gateway.native_duplex.speech import FRAME_BYTES, PLAY_BYTES
-
-    combined = dict(op="heard", complete=[0, 736, 749], audio=[1, 0])
-    maximum = bytes(750 * FRAME_BYTES + PLAY_BYTES)
-    wire = io.BytesIO()
-    send(wire, combined, maximum)
-    assert receive(io.BytesIO(wire.getvalue())) == (combined, maximum)
-    with pytest.raises(ValueError):
-        send(io.BytesIO(), dict(op="listen"), maximum)
-    with pytest.raises(ValueError):
-        send(io.BytesIO(), dict(combined, complete=[0, 1, 2]), maximum)
-
-    # The caller finishes a physical utterance while the native model is
-    # independently playing a direct reply. Previously this packet was lost.
-    model = SyntheticInteraction({29: START, 30: END})
+def test_private_channel_reports_span_without_copying_microphone_audio():
+    model = SyntheticInteraction({})
     state = SimpleNamespace(epoch=None, conversation=Conversation(
-        model, model, model, model, lambda _: [13, 14], direct=True))
+        model, model, model, model, lambda _: [13, 14]))
     exchange_frame(state, dict(op="start", epoch="overlap", language="en", history=""), b"")
     try:
         for sequence in range(16):
             value = SPEECH if sequence < 3 else SILENCE
             meta, block = exchange_frame(state, dict(op="listen", epoch="overlap", frame=sequence), value)
+            assert not block and "preview" not in meta
         assert meta["complete"] == [0, 2, 15] and "audio" not in meta
-        assert state.conversation.resolve_candidate(15, True, words="First question.")
-        for sequence in range(16, 32):
-            value = SPEECH if sequence < 19 else SILENCE
-            meta, block = exchange_frame(state, dict(op="listen", epoch="overlap", frame=sequence), value)
-        assert meta["complete"] == [16, 18, 31]
-        assert meta["audio"] == [1, 0]
-        assert len(block) == 21 * FRAME_BYTES + PLAY_BYTES
-        assert block[:5 * FRAME_BYTES] == SILENCE * 5
-        assert block[5 * FRAME_BYTES:-PLAY_BYTES] == SPEECH * 3 + SILENCE * 13
-        assert block[-PLAY_BYTES:] == bytes(PLAY_BYTES)
     finally:
         exchange_frame(state, dict(op="end", epoch="overlap"), b"")
 
@@ -348,60 +303,38 @@ def test_native_acknowledgment_audio_precedes_delegate_and_backchannel_has_no_ac
                 return bytes(PLAY_BYTES)
             return WAIT
 
-    model = AckModel({16: START, 20: TOOL_OPEN})
-    c = Conversation(model, model, model, model, lambda _: [13, 14], direct=True, delegate_enabled=True)
+    model = AckModel({21: START, 25: TOOL_OPEN})
+    c = Conversation(model, model, model, model, lambda _: [13, 14])
     c.start("zh", "")
     try:
-        # Mere intervening audio/backchannel with no model response cannot
-        # manufacture a canned acknowledgment or backend task.
-        for sequence in range(16):
-            frame = c.ingest(sequence, SPEECH if sequence < 3 else SILENCE)
-            assert frame.audio is None and not frame.interaction
-        assert c.resolve_candidate(frame.complete.completed, True, words="Look it up")
-        opening = c.ingest(16, SILENCE)
+        for sequence in range(21):
+            frame = c.ingest(sequence, SPEECH if sequence < 8 else SILENCE)
+            assert not frame.audio and not frame.interaction
+        opening = c.ingest(21, SILENCE)
         assert opening.started == 1 and opening.audio is None
-        first = c.ingest(17, SILENCE)
-        assert first.audio == (1, 0, bytes(PLAY_BYTES))
-        assert not c.take_delegate(15, "Look it up")
-        assert c.ingest(18, SILENCE).audio is None
-        assert c.ingest(19, SILENCE).audio is None
-        events = c.ingest(20, SILENCE).interaction
+        assert c.ingest(22, SILENCE).audio == (1, 0, bytes(PLAY_BYTES))
+        assert not c.take_delegate(20, 22)
+        assert c.ingest(23, SILENCE).audio is None
+        assert c.ingest(24, SILENCE).audio is None
+        events = c.ingest(25, SILENCE).interaction
         assert [e.kind for e in events] == ["tool_started", "delegate_proposal"]
-        assert c.ingest(21, SILENCE).audio is None
-        assert c.ingest(22, SILENCE).audio is None
-        assert c.take_delegate(15, "Look it up")
-        assert not c.take_delegate(15, "Look it up")
-        assert model.calls[-1][0] != "result"
+        assert c.take_delegate(20, 25)
+        assert not c.take_delegate(20, 25)
         assert any(item[0] == "stream_append" and item[-1] for item in model.calls)
-        # User talks while native playback is still open; old audio is cut.
-        frames = [c.ingest(sequence, SPEECH) for sequence in range(23, 27)]
+        frames = [c.ingest(sequence, SPEECH) for sequence in range(26, 30)]
         assert frames[-1].interrupted == (1, "user_talk_over")
-        assert c.ingest(27, SILENCE).audio is None
-        # A new complete, independently verified correction owns the next
-        # lexical response. An old proposal cannot be spent on this origin.
-        for sequence in range(28, 40):
-            frame = c.ingest(sequence, SILENCE)
-        assert frame.complete is not None
-        assert c.resolve_candidate(frame.complete.completed, False)
-        model.predictions[40] = START  # An old model answer tries to resume.
-        assert c.ingest(40, SILENCE).started is None
-        for sequence in range(41, 57):
-            frame = c.ingest(sequence, SPEECH if sequence < 44 else SILENCE)
-        assert frame.complete is not None
-        assert c.resolve_candidate(frame.complete.completed, True,
-                                   words="请不要继续原题，深入判断这个问题。")
-        assert ("reorient", "请不要继续原题，深入判断这个问题。") in model.calls
-        assert not c.take_delegate(15, "Look it up")
+        assert c.ingest(30, SILENCE).audio is None
+        assert not c.take_delegate(20, 25)
     finally:
         c.end()
 
 
 @pytest.mark.parametrize("history", ["previous assistant response", ""])
-def test_fresh_native_epoch_never_speaks_until_current_input_is_witnessed(history):
+def test_fresh_native_epoch_never_speaks_until_current_input_is_complete(history):
     # Simulate hostile stale lexical START/END predictions on silent input,
     # independently of whether the correct scoped history is nonempty.
     model = SyntheticInteraction({0: START, 1: END, 20: START, 21: END})
-    c = Conversation(model, model, model, model, lambda _: [13, 14], direct=True)
+    c = Conversation(model, model, model, model, lambda _: [13, 14])
     c.start("zh", history)
     try:
         assert ("start", "zh", history) in model.calls
@@ -411,8 +344,7 @@ def test_fresh_native_epoch_never_speaks_until_current_input_is_witnessed(histor
         for sequence in range(4, 20):
             frame = c.ingest(sequence, SPEECH if sequence < 7 else SILENCE)
         assert frame.complete is not None
-        assert c.resolve_candidate(frame.complete.completed, True, words="新的问题。")
-        assert ("reorient", "新的问题。") in model.calls
+        assert frame.complete.completed == 19
         for sequence in range(20, 23):
             frame = c.ingest(sequence, SILENCE)
         assert frame.audio is not None and frame.audio[:2] == (1, 0)

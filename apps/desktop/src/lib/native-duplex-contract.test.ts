@@ -5,6 +5,7 @@ import {
   decodeVoicePacket,
   nativeDial,
   NativeFrames,
+  nativePreparations,
   resolveNativeVoiceLanguage
 } from './native-duplex-contract'
 
@@ -33,6 +34,11 @@ describe('native duplex boundaries', () => {
 
     expect(acceptNativeStatus({ ...ready, ready: false, reason: 'memory' }, owner, 'zh'))
       .toMatchObject({ ready: false, reason: 'memory' })
+  })
+
+  it('never treats dictation startup as duplex readiness', () => {
+    expect(nativePreparations).toEqual(['inventory', 'resources', 'model'])
+    expect(acceptNativeStatus({ ...ready, preparation: 'witness' }, owner, 'zh')).toBeNull()
   })
 
   it('offers the single-use grant as a subprotocol on exactly the existing local dial', () => {

@@ -3,12 +3,10 @@ import { useI18n } from '@/i18n'
 import { nativeCopy } from '@/i18n/native-voice'
 import type { NativeView } from '@/lib/local-voice-live'
 
-/** A correction can only enter the editable draft. The socket never accepts
- * renderer-provided text or substitutes a suggestion for the recorded turn. */
-export function NativeVoiceReview({ view, decide, insert }: {
+/** A model control proposal can affect only the correlated task after confirmation. */
+export function NativeVoiceReview({ view, decide }: {
   view?: NativeView
   decide: (accept: boolean) => void
-  insert: (text: string) => void
 }) {
   const { locale } = useI18n()
 
@@ -27,19 +25,8 @@ export function NativeVoiceReview({ view, decide, insert }: {
         <div className="max-h-24 overflow-auto break-words" dir="auto">{proposal.text}</div>
       </div>
       <div className="flex flex-wrap items-center gap-1">
-        <Button onClick={() => decide(false)} size="sm" type="button" variant="ghost">{copy.discard}</Button>
-        <Button
-          onClick={() => {
-            decide(false)
-            insert(proposal.text)
-          }}
-          size="sm"
-          type="button"
-          variant="ghost"
-        >
-          {copy.edit}
-        </Button>
-        <Button onClick={() => decide(true)} size="sm" type="button">{copy.send}</Button>
+        <Button onClick={() => decide(false)} size="sm" type="button" variant="ghost">{copy.keepTask}</Button>
+        <Button onClick={() => decide(true)} size="sm" type="button">{copy.stopTask}</Button>
       </div>
     </div>
   )

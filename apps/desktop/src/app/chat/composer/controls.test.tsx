@@ -222,7 +222,7 @@ describe('native voice controls', () => {
     expect(icon?.getAttribute('class')).not.toContain('--dt-primary-solid')
   })
 
-  it.each(['listening', 'thinking', 'speaking', 'transcribing'] as const)('uses one text-chat Stop to end native voice during %s', (phase) => {
+  it.each(['listening', 'thinking', 'speaking'] as const)('uses one text-chat Stop to end native voice during %s', (phase) => {
     const conversation = native({ ...inactive('ready'), modelAvailability: 'available', active: true, capturing: true, ready: true, phase })
     renderControls({ disabled: true, conversation })
     const stop = screen.getByRole('button', { name: 'Stop' }) as HTMLButtonElement

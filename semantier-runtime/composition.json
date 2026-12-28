@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "parent_commit": "a0a0c670ab967d4c2b86eee99cc991472ccd17a5",
+  "parent_commit": "95695d8c1e1b6889c6ee00d78835f4fc861340cd",
   "files": [
     {
       "path": "MODEL-NOTICE.txt",
@@ -3640,7 +3640,7 @@
     },
     {
       "path": "src/plugins/sensevoice_stt/provider.py",
-      "sha256": "5c612e59f77ca315f1449872390dad2c435bffb449d4da0affcb719be66b3804"
+      "sha256": "dbb53cfb54840493103e71bd818bf8a3a0bd9f7652aa14ed1e72b271e89c53fe"
     },
     {
       "path": "src/plugins/sensevoice_stt/requirements.txt",
@@ -3891,8 +3891,12 @@
       "sha256": "1e048cf98c5396da0c29a2cc91cd345b96e3ea1c251cf4cca828aad799e2dff9"
     },
     {
+      "path": "src/prompts/chat/native-duplex-interaction.json",
+      "sha256": "fb4ea77eb69af90c2168cc8fee88136600068daeccc59a6590a8499ee677468d"
+    },
+    {
       "path": "src/prompts/chat/native-duplex-voice.json",
-      "sha256": "cdc55cb93a2a0f51521617c275cbef4d7ce99add35105f21af1e300cb0070be5"
+      "sha256": "ec3ace9e41e1762e2e81c11f5cf5ad98f7687c2a0628cbbe813d1fe082b8a8a4"
     },
     {
       "path": "src/prompts/chat/presentation-context.md",

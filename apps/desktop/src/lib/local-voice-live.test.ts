@@ -110,7 +110,7 @@ describe('local voice device lease', () => {
     expect(device.stop).toHaveBeenCalledOnce()
     expect(device.close).not.toHaveBeenCalled()
     expect(state.at(-1)?.phase).toBe('listening')
-    post({ type: 'voice.review', origin: 19, text: '请核对' })
+    post({ type: 'voice.review', origin: 19, text: '停止这项任务' })
     expect(state.at(-1)?.review?.origin).toBe(19)
     live.review(true)
     expect(commands.at(-1)).toMatchObject({ type: 'voice.confirm', origin: 19 })

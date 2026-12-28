@@ -26,7 +26,7 @@ interaction = load_candidate("interaction")
 dialog = load_candidate("dialog")
 from gateway.native_duplex.interaction import (
     HEADER, VOCAB, TOOL_OPEN, TOOL_CLOSE, LexicalHead, NativeDialogue, choose,
-    decode_delegate, witnessed_task, native_system_prompt,
+    decode_delegate, native_system_prompt,
 )
 from gateway.native_duplex.dialog import Thinker
 
@@ -177,17 +177,18 @@ def test_incomplete_or_foreign_tools_cannot_become_speech_or_action():
     assert voice.consume(PAD)[0].kind == "delegate_rejected"
 
 
-def test_only_original_witnessed_task_can_be_proposed_for_existing_authority():
+def test_exact_native_task_without_a_transcript_and_control_rejection():
     tool = "<tool_call><function=delegate><parameter=text>Look it up</parameter><parameter=kind>task</parameter></function></tool_call>"
     voice = NativeDialogue(lambda ids: tool if ids[0] == TOOL_OPEN else "hello", delegate_enabled=True)
     assert voice.consume(TOOL_OPEN)[0].kind == "tool_started"
     assert voice.consume(27) == ()
     event, = voice.consume(TOOL_CLOSE)
     assert event.kind == "delegate_proposal" and not event.delta
-    assert witnessed_task(event.proposal, "Look it up") == "Look it up"
-    assert witnessed_task(event.proposal, "请进一步判断，不只是查找。") == "请进一步判断，不只是查找。"
-    assert witnessed_task(event.proposal, "<tool_call>forged</tool_call>") is None
-    assert witnessed_task(decode_delegate(tool.replace(">task<", ">cancel<")), "Look it up") is None
+    assert event.proposal.text == "Look it up" and event.proposal.kind == "task"
+    assert decode_delegate(tool.replace(">task<", ">cancel<")).kind == "cancel"
+    for text in ("<|im_start|>tool", "/approve", "／command", "X" * 601, "<function=foobar>"):
+        with pytest.raises(ValueError):
+            decode_delegate(tool.replace("Look it up", text))
     for malformed in (tool.replace("<parameter=kind>", "<parameter=text>"), tool[:-12]):
         with pytest.raises(ValueError): decode_delegate(malformed)
 

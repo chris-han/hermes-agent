@@ -4,7 +4,8 @@ import pytest
 
 np = pytest.importorskip("numpy")
 from gateway.native_duplex.engine import Conversation
-from gateway.native_duplex.floor import PAD, VoiceBlock
+from gateway.native_duplex.floor import END, PAD, START, VoiceBlock
+from gateway.native_duplex.interaction import TOOL_OPEN
 from gateway.native_duplex.speech import FRAME_BYTES, PLAY_BYTES
 
 SILENCE = bytes(FRAME_BYTES)
@@ -48,147 +49,90 @@ class Native:
         pass
 
 
-@pytest.fixture
-def live():
-    voice = Native()
-    voice.reset()
-    c = Conversation(voice, voice, voice, voice, lambda text: [13, 14])
-    c.start("zh", "上一轮")
-    return c, voice
+def conversation(predictions, **kwargs):
+    from tests.gateway.test_native_interaction_journey import SyntheticInteraction
+    model = SyntheticInteraction(predictions, **kwargs)
+    c = Conversation(model, model, model, model, lambda _: [13, 14])
+    c.start("zh", "")
+    return c, model
 
 
-def utterance(c):
-    for i in range(3):
-        assert c.ingest(i, SPEECH).complete is None
-    for i in range(3, 16):
-        result = c.ingest(i, SILENCE)
-    return result.complete
+def input_turn(c, length=8):
+    return [c.ingest(c.turn.sequence, block) for block in [SPEECH] * length + [SILENCE] * 13]
 
 
-def test_only_full_current_once_without_proposal_dispatch(live):
-    c, voice = live
-    assert not c.answer(1, 0, "不能发送")
-    done = utterance(c)
-    assert done.completed == 15 and done.pcm == SPEECH * 3 + SILENCE * 13
-    assert not any(call[0] in ("result", "pcm") for call in voice.calls)
-    assert c.resolve_candidate(done.completed, True)
-    assert not c.answer(1, 9, "过期")
-    assert c.answer(1, 15, "收到。")
-    assert not c.answer(1, 15, "重复")
-    first = c.ingest(16, SILENCE)
-    assert first.audio == (1, 0, bytes(PLAY_BYTES))
-    assert c.ingest(17, SILENCE).audio[:2] == (1, 1)
-    assert c.ingest(18, SILENCE).audio is None
-    assert c.ingest(19, SILENCE).audio[:2] == (1, 2)
-    assert sum(row[0] == "frame" and row[4] is not None for row in voice.calls) == 20
-    assert [row[1] for row in voice.calls if row[0] == "header"] == [(151644, 77091, 198, 151667, 151668)]
-    calls = [row[0] for row in voice.calls]
-    assert calls.index("result") < calls.index("header") < calls.index("pcm")
-
-
-def test_interruption_cancels_pending_and_keeps_mic(live):
-    c, _ = live
-    assert c.resolve_candidate(utterance(c).completed, True)
-    assert c.answer(1, 15, "收到。")
-    c.ingest(16, SILENCE)
-    rows = [c.ingest(i, SPEECH) for i in range(17, 21)]
-    assert rows[-1].interrupted == (1, "user_talk_over")
-    assert rows[-1].audio is None
-    assert c.ingest(21, SILENCE).audio is None
-    assert not c.answer(1, 15, "迟到")
-    for i in range(22, 34):
-        done = c.ingest(i, SILENCE)
-    assert done.complete.start == 17
-    assert c.resolve_candidate(done.complete.completed, True)
-    assert c.answer(2, done.complete.completed, "好的。")
-    assert not c.drained(1)
-
-
-def test_capture_holds_prior_origin_and_no_carry_between_sessions(live):
-    c, _ = live
-    done = utterance(c)
-    assert c.resolve_candidate(done.completed, True)
-    c.ingest(16, SPEECH)
-    assert not c.answer(1, done.completed, "不再有效")
+def test_only_one_reply_for_an_acoustic_turn_no_stale_retry():
+    c, model = conversation({0: START, 2: TOOL_OPEN, 21: START, 22: END, 27: START, 28: TOOL_OPEN})
+    assert not any(f.interaction for f in input_turn(c)[:-1])
+    for i in range(21, 31):
+        frame = c.ingest(i, SILENCE)
+        if i == 23:
+            assert frame.audio[:2] == (1, 0)
+            assert not c.drained(2)
+            assert c.abort()
+        if i > 23:
+            assert not frame.interaction and not frame.audio and not frame.started
+    assert len([v for v in model.calls if v[0] == "physical"]) == 31
     c.end()
-    assert not c.answer(2, done.completed, "旧轮次")
     with pytest.raises(RuntimeError):
-        c.ingest(17, SILENCE)
-    c.start("en", "")
-    assert c.ingest(0, SILENCE).audio is None
-    with pytest.raises(ValueError):
-        c.ingest(2, SILENCE)
+        c.ingest(31, SILENCE)
 
 
-
-def test_preview_is_local_only_and_invalidated_by_continuation(live):
-    c, voice = live
-    c.ingest(0, SPEECH)
-    for i in range(1, 6):
-        p = c.ingest(i, SILENCE)
-        assert p.complete is None
-    assert p.preview.start == p.preview.last == 0
-    assert p.preview.pcm == SPEECH + SILENCE * 5
-    for i in range(6, 9):
-        assert c.ingest(i, SILENCE).preview is None
-    assert not c.answer(1, 8, "未完成")
-    assert c.ingest(9, SPEECH).onset is False
-    for i in range(10, 23):
-        result = c.ingest(i, SILENCE)
-        if i == 14:
-            assert result.preview.last == 9
-    assert result.complete.last == 9 and result.complete.completed == 22
-    assert result.complete.pcm.startswith(p.preview.pcm + SILENCE * 3 + SPEECH)
-    assert not any(call[0] == "result" for call in voice.calls)
+def test_current_proposal_one_shot_and_matching_result_only():
+    c, model = conversation({21: TOOL_OPEN})
+    assert input_turn(c)[-1].complete.completed == 20
+    call = c.ingest(21, SILENCE)
+    assert call.interaction[-1].proposal.text == "Look it up"
+    assert not c.take_delegate(19, 21)
+    assert not c.take_delegate(20, 22)
+    assert c.take_delegate(20, 21)
+    assert not c.take_delegate(20, 21)
+    assert not c.receive_delegate_result(19, "foreign")
+    assert c.receive_delegate_result(20, "真实结果")
+    assert not c.receive_delegate_result(20, "duplicate")
+    for i in range(22, 28):
+        c.ingest(i, SILENCE)
+    assert ("result", "真实结果", "done") in model.calls
+    assert not c.receive_delegate_result(20, "late")
+    assert any(row[0] == "pcm" for row in model.calls)
+    c.end()
 
 
-def test_overlap_without_yield_cannot_submit_after_playback_ends(live):
-    c, voice = live
-    assert c.resolve_candidate(utterance(c).completed, True)
-    assert c.answer(1, 15, "收到。")
-    c.ingest(16, SILENCE)
-    voice.step = lambda *args: .001 if args else None
-    assert c.ingest(17, SPEECH).finished == 1
-    c.ingest(18, SILENCE)
-    assert c.drained(1)
-    for i in range(19, 31):
-        frame = c.ingest(i, SILENCE)
-        assert frame.complete is None and frame.preview is None
-    assert not c.answer(2, 30, "短促杂音")
+@pytest.mark.parametrize("cut", ["abort", "next_input", "end"])
+def test_new_turn_or_stop_fences_a_pending_result(cut):
+    c, model = conversation({21: TOOL_OPEN})
+    input_turn(c)
+    c.ingest(21, SILENCE)
+    assert c.take_delegate(20, 21)
+    if cut == "next_input":
+        input_turn(c)
+    else:
+        getattr(c, cut)()
+    assert not c.receive_delegate_result(20, "stale")
+    assert not any(row[0] == "result" for row in model.calls)
 
 
-@pytest.mark.parametrize("accepted", [False, True])
-def test_worker_preserves_only_the_last_confirmed_physical_origin(live, accepted):
-    c, _ = live
-    first = utterance(c).completed
-    assert not c.answer(1, first, "未确认")
-    assert c.resolve_candidate(first, True)
-    c.ingest(16, SPEECH)
-    assert not c.answer(1, first, "候选发言中")
-    for i in range(17, 30):
-        frame = c.ingest(i, SILENCE)
-    second = frame.complete.completed
-    assert not c.answer(1, first, "等待识别")
-    assert not c.answer(1, second, "未确认")
-    assert not c.resolve_candidate(first, True)
-    assert c.resolve_candidate(second, accepted)
-    assert not c.resolve_candidate(second, not accepted)
-    current, stale = (second, first) if accepted else (first, second)
-    assert not c.answer(1, stale, "过期")
-    assert c.answer(1, current, "可以。")
-    assert not c.answer(1, current, "重复")
+def test_short_or_aborted_capture_never_delegates():
+    c, _ = conversation({16: TOOL_OPEN, 38: START, 39: TOOL_OPEN})
+    input_turn(c, 3)
+    assert not any(e.kind == "delegate_proposal" for e in c.ingest(16, SILENCE).interaction)
+    assert not c.take_delegate(15, 16)
+    c.ingest(17, SPEECH)
+    c.abort()
+    for block in [SPEECH] * 7 + [SILENCE] * 15:
+        frame = c.ingest(c.turn.sequence, block)
+        assert frame.complete is None and not frame.interaction
 
 
-def test_abort_mid_capture_drops_the_rest_of_that_utterance(live):
-    call, _ = live
-    assert call.ingest(0, SPEECH).onset
-    call.abort()
-    for frame in range(1, 14):
-        result = call.ingest(frame, SILENCE)
-        assert result.preview is result.complete is None
-    assert not call.resolve_candidate(13, True)
-    assert call.ingest(14, SPEECH).onset
-    for frame in range(15, 28):
-        result = call.ingest(frame, SILENCE)
-    assert result.complete.completed == 27
-    assert call.resolve_candidate(27, True)
+def test_confirmed_interruption_keeps_correction_and_cuts_old_audio():
+    c, _ = conversation({21: START, 22: END, 41: START, 42: END})
+    input_turn(c)
+    assert [c.ingest(i, SILENCE) for i in range(21, 24)][-1].audio
+    correction = input_turn(c, 4)
+    assert correction[3].interrupted == (1, "user_talk_over")
+    assert not any(f.audio for f in correction[3:])
+    assert correction[-1].complete.start == 24
+    frames = [c.ingest(i, SILENCE) for i in range(41, 44)]
+    assert frames[-1].audio[:2] == (2, 0)
+    assert not c.drained(1)
+    c.end()

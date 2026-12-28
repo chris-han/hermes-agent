@@ -22,6 +22,16 @@ def submit_surface_fields(params):
     return {key: params[key] for key in _SUBMIT_FIELDS if key in params}
 
 
+def valid_native_utterance(value):
+    """The authenticated bridge binds the proposed text to one acoustic origin."""
+    if not isinstance(value, dict) or value.keys() != {'epoch', 'start', 'last', 'end', 'frame', 'kind'}:
+        return False
+    start, last, end, frame = (value[k] for k in ('start', 'last', 'end', 'frame'))
+    return (isinstance(value['epoch'], str) and 0 < len(value['epoch']) <= 64 and value['kind'] == 'task'
+            and all(type(i) is int for i in (start, last, end, frame))
+            and 0 <= start <= last - 7 and end == last + 13 and end <= frame)
+
+
 def admit_surface(params):
     """Wire ``surface`` / ``voice_context`` / ``interrupted`` / ``voice_turn`` -> committed ``surface_v1``
     (``{}`` when absent). ``voice_turn`` marks a spoken voice-mode turn: it runs on ``auxiliary.voice_chat``."""
@@ -40,7 +50,8 @@ def admit_surface(params):
         # _SUBMIT_FIELDS or to the public prompt.submit allowlist.
         native = params['native_duplex']
         if (surface != 'voice-live' or context is not None or voice_turn is not None
-                or not isinstance(native, dict) or native.keys() != {'language', 'first'}
+                or not isinstance(native, dict) or native.keys() != {'language', 'first', 'utterance'}
+                or not valid_native_utterance(native['utterance'])
                 or native['language'] not in ('zh', 'en') or type(native['first']) is not bool):
             raise RuntimeStoreError('invalid_params')
         committed['native_duplex'] = dict(native)
