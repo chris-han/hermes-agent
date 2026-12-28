@@ -68,6 +68,8 @@ runs, with CI's pinned tools; `--install-hook pre-push` runs it on every push (r
 pulling to refresh the hook). `# noqa` does not waive a ratchet finding:
 `# health: allow <RULE> -- <why>` does.
 
+Windows: [deploy-ecs.ps1](scripts/deploy-ecs.ps1) `-Commit <A> -ExpectedRuntimeCommit <R> -LocalOnly -BuildMode Prod`; resume with the same `-Output` and `-VersionState`.
+
 ## Project Structure
 
 Counts shift constantly; the filesystem is canonical. Load-bearing entry points:

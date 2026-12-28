@@ -149,6 +149,7 @@ $script:statusClock = [Diagnostics.Stopwatch]::StartNew()
 $script:milestoneClock = [Diagnostics.Stopwatch]::StartNew()
 $script:statusLog = $null
 $script:ExplicitSshTarget = $PSBoundParameters.ContainsKey('SshTarget')
+$script:ExplicitBuildId = $PSBoundParameters.ContainsKey('BuildId')
 $script:releaseEnvironment = @{}
 $script:sourceLease = $null
 $script:sourceOwner = $null
@@ -620,6 +621,178 @@ function Preserve-ToolingPreparationFailure($Previous) {
     at=[DateTime]::UtcNow.ToString('o');previous=$binding}
   return $true
 }
+# Ordinary local Prod continuation is distinct from the authenticated cloud/tooling transition.
+function Test-LocalCommitRecoveryMode {
+  return ($LocalOnly -and $BuildMode -ceq 'Prod' -and $Commit -cmatch '^[a-f0-9]{40}$' -and
+    !$ExpressLocalUpdate -and !$BuildOnly -and !$NativeUpdateFrom -and !$NativePublishOnly -and
+    !$SkipLocalInstall -and !$OssSetupQualification -and !$ResumeSigned -and !$ForwardOnly -and
+    !$FirstChannel1Head -and !$ToolingQualification -and !$ToolingContinuation)
+}
+function Read-LocalCommitReservation($Record) {
+  if(!$Record){throw 'Local recovery reservation missing.'}
+  foreach($name in @('stage','commit','version','source','publicBase','cache','request','prepared','msix')){
+    if(!$Record.PSObject.Properties[$name]){throw "Local recovery reservation missing $name."}
+  }
+  if($Record.stage -cnotin @('reserved','built') -or $Record.commit -cne $Commit -or
+    $Record.version -cnotmatch '^0\.0\.[1-9][0-9]*$' -or [Version]$Record.version -gt [Version]'0.0.65535' -or
+    $Record.source -ine $BuildSource -or $Record.source -ine (Get-DeploymentPath $Output 'source') -or
+    $Record.publicBase -cne $PublicBase -or $Record.cache -ine $BuildCache){
+    throw 'Local recovery reservation identity mismatch.'
+  }
+  foreach($item in @{request='channel-request.json';prepared='desktop-job\prepared.json';msix='unsigned.msix'}.GetEnumerator()){
+    if([IO.Path]::GetFullPath($Record.($item.Key)) -ine (Get-DeploymentPath $Output $item.Value)){
+      throw 'Local recovery reservation path escaped the selected run.'
+    }
+    Assert-NoReparseAncestor $Record.($item.Key)
+  }
+  Assert-NoReparseAncestor $VersionState
+  if(!(Test-Path -LiteralPath $VersionState -PathType Leaf)){throw 'Local recovery reservation ledger missing.'}
+  $ledger=Get-Content -LiteralPath $VersionState -Raw | ConvertFrom-Json -ErrorAction Stop
+  foreach($name in @('kind','version','sourceCommit')){
+    if(!$ledger.PSObject.Properties[$name]){throw 'Local recovery reservation ledger is incomplete.'}
+  }
+  if($ledger.kind -cne 'semantier-windows-build-version-v1' -or $ledger.sourceCommit -cne $Commit -or
+    $ledger.version -cne $Record.version -or ($ExpectedVersion -and $ExpectedVersion -cne ($Record.version+'.0'))){
+    throw 'Local recovery reservation ledger identity mismatch.'
+  }
+  if(!(Test-Path -LiteralPath $Record.request -PathType Leaf)){throw 'Local recovery request missing.'}
+  $request=Get-Content -LiteralPath $Record.request -Raw | ConvertFrom-Json -ErrorAction Stop
+  foreach($name in @('schema','channel','repository','semantierScope','commit','controllerCommit','version',
+    'windowsVersion','publicBase','sequence','buildId')){
+    if(!$request.PSObject.Properties[$name]){throw "Local recovery request missing $name."}
+  }
+  if($request.schema -isnot [long] -and $request.schema -isnot [int]){throw 'Local recovery request schema must be numeric.'}
+  if($request.sequence -isnot [long] -and $request.sequence -isnot [int]){throw 'Local recovery request sequence must be numeric.'}
+  if($request.schema -ne 1 -or $request.channel -cne 'semantier-acceptance' -or
+    $request.repository -cne 'chris-han/hermes-agent' -or $request.semantierScope -cne 'semantier-windows-x64/v1' -or
+    $request.commit -cne $Commit -or $request.controllerCommit -cne $Commit -or
+    $request.version -cne $Record.version -or $request.windowsVersion -cne ($Record.version+'.0') -or
+    $request.publicBase -cne $PublicBase -or $request.sequence -ne ([Version]$Record.version).Build -or
+    $request.buildId -cne $request.windowsVersion){
+    throw 'Local recovery request identity mismatch.'
+  }
+  return $request
+}
+function Resolve-LocalReservedBuildId($Record,[string]$SelectedBuildId,[bool]$Explicit) {
+  $request=Read-LocalCommitReservation $Record
+  if($Explicit -and $SelectedBuildId -cne $request.buildId){throw 'Explicit BuildId differs from the retained local request.'}
+  return [string]$request.buildId
+}
+function Get-LocalCheckpointPrefixHash([string]$Path,[long]$Length) {
+  $stream=[IO.File]::Open($Path,'Open','Read','ReadWrite')
+  $hash=[Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
+  try {
+    if($Length -lt 0 -or $Length -gt $stream.Length){throw 'Local preparation history checkpoint prefix truncated.'}
+    $buffer=[byte[]]::new(65536);$remaining=$Length
+    while($remaining -gt 0){
+      $read=$stream.Read($buffer,0,[int][Math]::Min($remaining,$buffer.Length))
+      if(!$read){throw 'Local preparation history checkpoint prefix truncated.'}
+      $hash.AppendData($buffer,0,$read);$remaining-=$read
+    }
+    return [Convert]::ToHexString($hash.GetHashAndReset()).ToLowerInvariant()
+  } finally {$hash.Dispose();$stream.Dispose()}
+}
+function Assert-LocalPreparationSourceBinding($Previous) {
+  if(!$Previous.PSObject.Properties['binding'] -or !$Previous.binding -or !$script:SourceBinding){
+    throw 'Local preparation failure lacks the original source binding.'
+  }
+  $fields=@('repository','toolingHermesHead','runtimeHead','hermesGitlink','workspaceGitlink')
+  foreach($name in $fields){
+    if(!$Previous.binding.PSObject.Properties[$name] -or !$script:SourceBinding.Contains($name)){
+      throw "Local preparation failure source binding missing $name."
+    }
+    $value=[string]$script:SourceBinding[$name]
+    if($name -eq 'repository'){
+      if(!$value -or $Previous.binding.$name -ine $value){throw 'Local preparation failure repository binding differs.'}
+    } elseif($value -cnotmatch '^[a-f0-9]{40}$' -or $Previous.binding.$name -cne $value){
+      throw "Local preparation failure source binding differs: $name."
+    }
+  }
+  if($script:SourceBinding.hermesGitlink -cne $Commit -or $script:SourceBinding.toolingHermesHead -cne $Commit){
+    throw 'Local preparation failure does not bind the exact Agent commit.'
+  }
+}
+function Preserve-LocalBuildPreparationFailure($Previous,$Built) {
+  if(!(Test-LocalCommitRecoveryMode) -or !$Previous -or !$Previous.PSObject.Properties['result'] -or
+    $Previous.result -cnotin @('FAIL','STOP') -or
+    !($Previous.PSObject.Properties['commit'] -or $Previous.PSObject.Properties['signing'] -or
+      $Previous.PSObject.Properties['installation'])){return $false}
+  # An apparent preparation receipt must never fall through to legacy signed import on mismatch.
+  foreach($name in @('commit','signing','installation','publication','error')){
+    if(!$Previous.PSObject.Properties[$name]){throw "Local preparation failure receipt missing $name."}
+  }
+  if($Previous.commit -cne $Commit -or $Commit -cne $SourceCommit -or !$Previous.error -or
+    $Previous.signing -cne 'NOT_RUN' -or $Previous.installation -cne 'NOT_RUN' -or $Previous.publication -cne 'NOT_RUN'){
+    throw 'Local preparation failure is not an exact pre-signing failure.'
+  }
+  foreach($name in @('sha256','signedMsix','unsignedSha256','unsignedMsix','plan')){
+    if($Previous.PSObject.Properties[$name]){throw 'Local preparation failure contains ambiguous release artifact fields.'}
+  }
+  Assert-LocalPreparationSourceBinding $Previous
+  if(!$script:sourceLease){throw 'Local preparation failure recovery requires the existing exclusive source lease.'}
+  foreach($path in @((Get-DeploymentPath $Output 'SemantierAgent.msix'),(Get-DeploymentPath $Output 'SemantierAgent.msix.sha256'))){
+    Assert-NoReparseAncestor $path
+    if(Test-Path -LiteralPath $path){throw 'Local preparation failure has ambiguous signed artifact bytes.'}
+  }
+  Assert-NoReparseAncestor $script:statusLog
+  $build=Read-CommitBuild $script:statusLog
+  if(!$build -or !$Built -or $build.stage -cne 'built' -or !$build.PSObject.Properties['sha256'] -or
+    $build.sha256 -cnotmatch '^[a-f0-9]{64}$' -or $build.sha256 -cne $ExpectedInputSha256 -or
+    $build.msix -ine $Msix -or !(Test-Path -LiteralPath $Msix -PathType Leaf) -or (Hash $Msix) -cne $ExpectedInputSha256){
+    throw 'Local preparation recovery unsigned MSIX does not match the rebuilt checkpoint.'
+  }
+  foreach($name in @('stage','commit','version','source','publicBase','cache','request','prepared','msix','sha256','inputs')){
+    if(!$build.PSObject.Properties[$name] -or !$Built.PSObject.Properties[$name] -or $build.$name -cne $Built.$name){
+      throw 'Local preparation recovery unsigned build checkpoint differs from the selected build.'
+    }
+  }
+  $request=Read-LocalCommitReservation $build
+  if($request.buildId -cne $BuildId -or $request.windowsVersion -cne $Version){
+    throw 'Local preparation recovery unsigned build version or BuildId differs.'
+  }
+  $resultPath=Get-DeploymentPath $Output 'result.json'
+  Assert-NoReparseAncestor $resultPath
+  $raw=[IO.File]::ReadAllBytes($resultPath)
+  $receiptHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($raw)).ToLowerInvariant()
+  $readback=Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json -ErrorAction Stop
+  if(($readback | ConvertTo-Json -Compress -Depth 32) -cne ($Previous | ConvertTo-Json -Compress -Depth 32) -or
+    (Hash $resultPath) -cne $receiptHash){throw 'Local preparation history failure receipt changed.'}
+  $binding=([ordered]@{source=$SourceCommit;version=$Version;buildId=$BuildId;unsignedSha256=$ExpectedInputSha256;
+    requestSha256=(Hash $build.request);reservationSha256=(Hash $VersionState);sourceBinding=$script:SourceBinding} |
+    ConvertTo-Json -Compress -Depth 16)
+  $contract='semantier-local-built-package-resume-v1';$history=$null
+  $reader=[IO.StreamReader]::new($script:statusLog)
+  try {
+    while($null -ne ($line=$reader.ReadLine())){
+      if($line -notmatch '"type"\s*:\s*"(?:checkpoint|build|local-build-preparation-failure)"'){continue}
+      try{$event=$line|ConvertFrom-Json -ErrorAction Stop}catch{throw 'Local preparation history contains an incomplete release record.'}
+      if($event.type -ceq 'checkpoint'){throw 'Local preparation failure conflicts with an existing release checkpoint.'}
+      if($event.type -cne 'local-build-preparation-failure'){continue}
+      if($history){throw 'Conflicting local preparation history records.'}
+      $history=$event
+    }
+  } finally {$reader.Dispose()}
+  if($history){
+    foreach($name in @('contract','binding','receiptSha256','receiptBase64','checkpointPrefixLength','checkpointPrefixSha256')){
+      if(!$history.PSObject.Properties[$name]){throw 'Local preparation history record is incomplete.'}
+    }
+    if($history.contract -cne $contract -or $history.binding -cne $binding -or $history.receiptSha256 -cne $receiptHash -or
+      $history.receiptBase64 -cne [Convert]::ToBase64String($raw) -or
+      (Get-LocalCheckpointPrefixHash $script:statusLog $history.checkpointPrefixLength) -cne $history.checkpointPrefixSha256){
+      throw 'Conflicting local preparation history; preserve and inspect.'
+    }
+    return $true
+  }
+  $prefixLength=(Get-Item -LiteralPath $script:statusLog).Length
+  $prefixHash=Get-LocalCheckpointPrefixHash $script:statusLog $prefixLength
+  Write-RunEvent @{type='local-build-preparation-failure';contract=$contract;at=[DateTime]::UtcNow.ToString('o');
+    binding=$binding;receiptSha256=$receiptHash;receiptBase64=[Convert]::ToBase64String($raw);
+    checkpointPrefixLength=$prefixLength;checkpointPrefixSha256=$prefixHash}
+  $durable=[IO.File]::Open($script:statusLog,'Open','Write','Read')
+  try{$durable.Flush($true)}finally{$durable.Dispose()}
+  return $true
+}
+
 function Initialize-ReactCompilerCache([string]$Source) {
   # The admitted Vite config already keys compiled output by module text,
   # relative module path, lockfile, compiler helper, config and NODE_ENV.
@@ -2477,6 +2650,11 @@ function Build-CommitPackage {
     throw 'This tooling-only version reservation was cancelled. Resume the application source commit and its original run instead.'
   }
   if($ToolingQualification -and !$record){throw 'Tooling transition cannot create a reservation.'}
+  if($record -and !$ToolingQualification -and (Test-LocalCommitRecoveryMode) -and
+    ($record.stage -ceq 'built' -or ($record.stage -ceq 'reserved' -and (Test-Path -LiteralPath $record.request -PathType Leaf)))){
+    # Residue recovery verifies BuildId before Build-CommitPackage returns the retained request.
+    $script:BuildId=Resolve-LocalReservedBuildId $record $BuildId $script:ExplicitBuildId
+  }
   $source=if($record){[string]$record.source}else{$BuildSource}
   $null=Assert-LocalWindowsPath $source
   Initialize-LocalBuildSource $source $Commit
@@ -2931,11 +3109,24 @@ if($saved) {
       $previous.sha256 -cne $ExpectedInputSha256 -or $unsignedPath -ine [IO.Path]::GetFullPath($Msix)){
       throw 'Unsigned build receipt does not match the fixed signed input.'
     }
+  } elseif($Commit -and (Preserve-LocalBuildPreparationFailure $previous $built)){
+    Report-Status 'Reusing the exact rebuilt unsigned MSIX; retained pre-signing failure history, no signed checkpoint imported.'
   } elseif(!(Preserve-ToolingPreparationFailure $previous)){
+    if(!$previous.PSObject.Properties['unsignedSha256'] -or !$previous.PSObject.Properties['plan'] -or
+      !$previous.plan -or !$previous.plan.PSObject.Properties['sourceCommit'] -or
+      !$previous.PSObject.Properties['sha256']){throw 'Older run has no verified release receipt; preserve and inspect.'}
     if($previous.unsignedSha256 -cne $ExpectedInputSha256 -or $previous.plan.sourceCommit -cne $SourceCommit){throw 'Older run source mismatch.'}
-    if($previous.sha256 -and (Test-Path -LiteralPath (Get-DeploymentPath $Output 'SemantierAgent.msix')) -and
-      (Hash (Get-DeploymentPath $Output 'SemantierAgent.msix')) -ceq $previous.sha256) {
+    $legacySigned=Get-DeploymentPath $Output 'SemantierAgent.msix'
+    Assert-NoReparseAncestor $legacySigned
+    $hasLegacyPath=$previous.PSObject.Properties['signedMsix'] -and $previous.signedMsix
+    if($previous.sha256){
+      if($previous.sha256 -cnotmatch '^[a-f0-9]{64}$' -or !(Test-Path -LiteralPath $legacySigned -PathType Leaf) -or
+        (Hash $legacySigned) -cne $previous.sha256 -or ($hasLegacyPath -and $previous.signedMsix -ine $legacySigned)){
+        throw 'Older run signed artifact differs from its verified receipt; preserve and inspect.'
+      }
       $receipt.sha256=$previous.sha256;$script:checkpoints['signed']='imported-verified-hash'
+    } elseif($hasLegacyPath -or (Test-Path -LiteralPath $legacySigned) -or (Test-Path -LiteralPath ($legacySigned+'.sha256'))){
+      throw 'Older run has ambiguous signed artifact state; preserve and inspect.'
     }
   }
 }

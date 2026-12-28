@@ -246,7 +246,7 @@ try {
   function git.exe {$global:LASTEXITCODE=0;return $Commit}
   function Assert-LocalWindowsPath([string]$Path){return $Path}
   function Initialize-LocalBuildSource {throw 'NATIVE_SOURCE_BOUNDARY_REACHED'}
-  $PublicBase=$record.publicBase;$NewRun=$false;$WhatIfPreference=$false
+  $PublicBase=$record.publicBase;$NewRun=$false;$WhatIfPreference=$false;$ElectronDist=''
   $script:explicitOutput=$true;$script:nativePreflight=$null
   if($BuildOperator){
     $base=[Management.Automation.Language.Parser]::ParseFile($BuildOperator,[ref]$null,[ref]$null)
