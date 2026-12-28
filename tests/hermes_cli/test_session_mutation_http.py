@@ -118,9 +118,11 @@ async def test_http_import_and_delete_keep_atomic_receipts(tmp_path, monkeypatch
 
 @pytest.mark.asyncio
 async def test_delete_reports_already_absent_only_for_rows_that_are_gone(tmp_path, monkeypatch):
-    """M3: the authority also answers ``not_found`` for an EXISTING cold row it cannot restore
-    (an API-server row with no binding). That is not an idempotent success — Desktop would drop
-    the row and it reappears on reload. Only a genuinely absent id is ``already_absent``."""
+    """A cold row is not absent. Only a verified operator may retire it without restoration."""
+    from dataclasses import replace
+
+    from hermes_cli import web_server_sessions
+    from hermes_state_mutation_retirement import retired_session
     from hermes_cli.web_routers.sessions import manage_router
     from hermes_cli import web_server as web
     monkeypatch.setattr(web, '_SESSION_TOKEN', 'fixture-token')
@@ -136,8 +138,32 @@ async def test_delete_reports_already_absent_only_for_rows_that_are_gone(tmp_pat
         query = {'request_id': 'delete', 'expected_revision': 0, 'expected_generation': 0}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://localhost',
                                      headers={'Authorization': 'Bearer fixture-token'}) as client:
-            unrestorable = await client.delete('/api/sessions/cold-api', params=query)
+            path = '/api/sessions/cold-api'
+            context = web_server_sessions._session_mutation_context
+
+            def without_operator(request, profile):
+                authority, actor = context(request, profile)
+                return authority, replace(actor, capabilities=actor.capabilities - {'session:operator'})
+
+            # Keep the real HTTP gate and store. Restrict only the principal for the
+            # negative case, since a verified legacy token normally grants operator.
+            with monkeypatch.context() as restricted:
+                restricted.setattr(web_server_sessions, '_session_mutation_context', without_operator)
+                unrestorable = await client.delete(path, params=query)
+                assert unrestorable.status_code == 404 and unrestorable.json()['detail'] == 'not_found', unrestorable.text
+                assert db.get_session('cold-api') is not None
+
+            denied = await client.delete(path, params=query, headers={'Authorization': 'Bearer invalid-fixture'})
+            assert denied.status_code == 401
+            for field, reason in [('expected_revision', 'revision_conflict'), ('expected_generation', 'stale_generation')]:
+                stale = await client.delete(path, params={**query, field: 1})
+                assert stale.status_code == 409 and stale.json()['detail'] == reason, stale.text
+                assert db.get_session('cold-api') is not None
+
+            deleted = await client.delete(path, params=query)
+            assert deleted.status_code == 200 and deleted.json()['deleted_ids'] == ['cold-api'], deleted.text
+            assert db.get_session('cold-api') is None and retired_session(db, 'cold-api')
+            replay = await client.delete(path, params=query)
+            assert replay.status_code == 200 and replay.json() == deleted.json()
             gone = await client.delete('/api/sessions/never-existed', params=query)
-        assert unrestorable.status_code == 404 and unrestorable.json()['detail'] == 'not_found', unrestorable.text
-        assert db.get_session('cold-api') is not None
         assert gone.status_code == 200 and gone.json() == {'ok': True, 'already_absent': True}, gone.text
