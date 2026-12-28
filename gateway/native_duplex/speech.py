@@ -37,10 +37,21 @@ _WITHHELD = re.compile(
 )
 
 
+# A turn can begin with a request to pause and then replace it explicitly.
+# Check the replacement clause for a withheld request too. Never rewrite
+# what the model proposed or drop any constraints from the actual admission.
+_CORRECTION = re.compile(
+    r"^(?:(?:等等|等一?[下会]|稍等)\s*[,。.!]\s*我改(?:变)?主意了"
+    r"|(?:wait|hold on)\s*[,!.]\s*i(?:'ve| have)? changed my mind)"
+    r"\s*[,。.!]\s*(?:请|麻烦|只(?!是)|改[成为]|(?:please|just|only)\b)[,\s]*", re.IGNORECASE,
+)
+
+
 def task_text(value: object) -> str:
     text = trusted_text(value)
     normalized = unicodedata.normalize("NFKC", text).lstrip(" ，,。.!！?？")
-    if not normalized or normalized.startswith("/") or _WITHHELD.search(normalized):
+    normalized = _CORRECTION.sub("", normalized, count=1)
+    if not normalized.strip(" ,。.!?") or normalized.startswith("/") or _WITHHELD.search(normalized):
         raise ValueError("withheld or incomplete voice request")
     return text
 

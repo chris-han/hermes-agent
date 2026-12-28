@@ -129,6 +129,7 @@ class Conversation:
         text, status = self.delegate_result
         tokens = self.thinker.interaction_result(text, status)
         self.delegate_result = self.delegate_origin = None
+        self.resuming = True
         if status != "done":
             return None
         self.words = ForcedReply()

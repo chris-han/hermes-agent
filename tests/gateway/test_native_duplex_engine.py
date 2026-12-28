@@ -311,17 +311,26 @@ def test_local_presentation_only_replaces_unverified_speaker_claims(message, exp
     assert not speech.pending and not speech.replaced
 
 
-@pytest.mark.parametrize("pending", ["partial", "in_chat"])
+@pytest.mark.parametrize("pending", ["partial", "in_chat", "completed", "failed"])
 def test_silence_never_forces_a_correction_and_resume_bias_is_turn_scoped(pending):
     c, model = conversation({21: TOOL_OPEN})
     if pending == "partial":
         slow_tool(c, model, 48)
     input_turn(c)
     c.ingest(21, SILENCE)
-    if pending == "in_chat":
-        assert c.take_delegate(20, 21)
-    else:
+    if pending == "partial":
         assert c.dialogue.call is not None
+    else:
+        assert c.take_delegate(20, 21)
+    if pending in {"completed", "failed"}:
+        status = "done" if pending == "completed" else "failed"
+        assert c.receive_delegate_result(20, "Done" if status == "done" else "No result", status)
+        model.step = lambda *args: .001 if args else None
+        for _ in range(6):
+            frame = c.ingest(c.turn.sequence, SILENCE)
+            if frame.finished is not None:
+                assert c.drained(frame.finished)
+        assert c.playing is c.words is c.delegate_origin is None
     biases = []
     original = model.interaction_step
 

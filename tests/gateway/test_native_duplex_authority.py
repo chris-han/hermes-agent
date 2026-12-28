@@ -216,6 +216,11 @@ async def test_typed_successor_invalidates_settled_voice_result(fixture):
 
 @pytest.mark.parametrize("proposal", [
     "先别操作，等我说完。", "请暂时不要搜索。", "我还没有说完", "等一下，先停止。",
+    "等等。", "等等，我改变主意了。", "等等，我改变主意了，先别发。",
+    "等一下，我改变主意了，请不要继续。", "等等，改成，等我说完。",
+    "等等，我改变主意了，/approve", "等等，我改变主意了，我还没有问完。",
+    "等等，我改变主意了，只是不想继续。", "等等，我改变主意了，请。",
+    "Wait, I changed my mind, please do not send this.", "Wait, I changed my mind.",
     "Do not look it up.", "Please don't send this yet.", "Wait a second.", "I'm not finished.",
 ])
 @pytest.mark.asyncio
@@ -246,3 +251,17 @@ def test_backend_name_is_resolved_only_from_the_authenticated_chat(fixture, monk
     owner.sessions["chat"].subscribers.clear()
     with pytest.raises(PermissionError):
         route.backend_model()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proposal", [
+    "等等，我改变主意了，只说火车的优点。",
+    "等一下，我改主意了，请只列出作者，不要联网。",
+    "Wait, I changed my mind. Please summarize the first paragraph only.",
+])
+async def test_explicit_correction_keeps_its_full_context_and_limits(fixture, proposal):
+    db, _, route, _, _ = fixture
+    route.start("voice", "zh")
+    await route.submit([1, 17, 30], proposal, frame=31)
+    row, = list_session_admissions(db, session_id="chat")
+    assert row["payload"]["text"] == proposal
