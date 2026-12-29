@@ -324,3 +324,53 @@ async def test_stale_stamp_and_second_proposal_cannot_dispatch():
     await host.waiting.wait()
     assert len(host.requests) == 1 and host.requests[0][-1] == 24
     await stream.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut", ["none", "same-frame", "onset", "settled", "abort", "yield"])
+async def test_review_is_actionable_only_after_the_matching_playback_drains(cut):
+    host, stream = create()
+    host.done.clear()
+    host.frames[26][0]["onset"] = True
+    host.frames[48][0]["complete"] = [26, 35, 48]
+    host.frames[50 if cut == "same-frame" else 49][0]["started"] = 1
+    host.frames[50][0]["interaction"] = [dict(
+        kind="delegate_proposal", generation=2,
+        proposal=dict(kind="cancel", text="请取消刚才的任务。"),
+    )]
+    host.frames[52][0]["finished"] = 1
+    if cut == "onset":
+        host.frames[51][0]["onset"] = True
+    if cut == "yield":
+        host.frames[51][0]["interrupted"] = [1, "user_talk_over"]
+    await stream.control(command("start"), "zh")
+    try:
+        for frame in range(51):
+            await stream.audio(packet(frame))
+            if frame == 24:
+                await asyncio.wait_for(host.waiting.wait(), 1)
+        review = command("review", origin=48, text="请取消刚才的任务。")
+        assert review not in host.sent
+        await stream.control(command("confirm", origin=48), "zh")
+        if cut == "settled":
+            host.done.set()
+            await stream.pending
+        if cut == "abort":
+            await stream.control(command("abort"), "zh")
+        for frame in (51, 52):
+            await stream.audio(packet(frame))
+        await stream.control(command("drained", generation=0), "zh")
+        assert review not in host.sent
+        await stream.control(command("drained", generation=1), "zh")
+        if cut in ("none", "same-frame"):
+            assert host.sent[-1] == review
+            await stream.control(command("drained", generation=1), "zh")
+            assert host.sent.count(review) == 1
+            await stream.control(command("reject", origin=48), "zh")
+            assert host.sent[-1] == command("listening")
+        else:
+            assert review not in host.sent
+        assert stream.review is None
+        assert len(host.requests) == 1
+    finally:
+        await stream.stop()

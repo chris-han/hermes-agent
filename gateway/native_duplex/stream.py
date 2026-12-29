@@ -104,8 +104,8 @@ class VoiceStream:
             return await self._start(language)
         self._require_live()
         if op in ("voice.confirm", "voice.reject") and extra == {"origin"}:
-            if (self.review is not None and type(msg["origin"]) is int
-                    and self.review == (msg["origin"], self.delegated_origin)):
+            if (not self.playing and self._current_review() and type(msg["origin"]) is int
+                    and self.review[0] == msg["origin"]):
                 self.review = None
                 if op == "voice.confirm":
                     await self._cancel_task()
@@ -122,9 +122,22 @@ class VoiceStream:
                 meta, _ = await self.service.call(self.client, "drained", generation=self.generation)
                 if meta["accepted"]:
                     self.playing = self.finished = False
-                    await self.event("listening")
+                    await self._present_review_or_listen()
             return
         raise ValueError("unknown voice command")
+
+    def _current_review(self):
+        return (self.review is not None and self.review[1] == self.delegated_origin
+                and self.response is not None and not self.response.done())
+
+    async def _present_review_or_listen(self):
+        # Desktop clears prior controls when playback drains. Offer the live
+        # decision after that boundary, never underneath its spoken reply.
+        if self._current_review():
+            origin, _, words = self.review
+            return await self.event("review", origin=origin, text=words)
+        self.review = None
+        await self.event("listening")
 
     async def _cancel_task(self):
         from hermes_state_runtime import RuntimeStoreError
@@ -153,8 +166,10 @@ class VoiceStream:
         if proposal["kind"] in ("cancel", "interrupt") and self.response is not None:
             # Model control intent is only a suggestion. Use the existing
             # explicit review before affecting a specific executing task.
-            self.review = (stamp[2], self.delegated_origin)
-            return await self.event("review", origin=stamp[2], text=words)
+            self.review = (stamp[2], self.delegated_origin, words)
+            if not self.playing:
+                await self._present_review_or_listen()
+            return
         if proposal["kind"] != "task" or words.startswith(("/", "／")):
             return await self.event("delegateRejected")
         if self.response is not None:
@@ -225,6 +240,7 @@ class VoiceStream:
         if result["interrupted"]:
             generation, reason = result["interrupted"]
             if self.playing and generation == self.generation:
+                self.review = None
                 self.playing = self.finished = False
                 await self.event("yield", generation=generation, reason=reason)
         if "complete" in result:
@@ -245,6 +261,12 @@ class VoiceStream:
         await self.flush()
 
     async def _direct_interaction(self, result):
+        if "started" in result:
+            if self.playing or result["started"] != self.generation + 1:
+                raise ValueError("unexpected native local generation")
+            self.generation += 1
+            self.playing, self.finished, self.index = True, False, 0
+            await self.event("reply", generation=self.generation, preparationUs=0)
         for interaction in result.get("interaction", ()):
             kind = interaction.get("kind")
             if kind == "reply_text":
@@ -256,12 +278,6 @@ class VoiceStream:
                 await self._delegate(interaction.get("proposal"), result["frame"])
             elif kind == "delegate_rejected":
                 await self.event("delegateRejected")
-        if "started" in result:
-            if self.playing or result["started"] != self.generation + 1:
-                raise ValueError("unexpected native local generation")
-            self.generation += 1
-            self.playing, self.finished, self.index = True, False, 0
-            await self.event("reply", generation=self.generation, preparationUs=0)
 
     async def _output(self, pair, block):
         if not self.playing or pair != [self.generation, self.index] or len(block) != PLAY_BYTES:
