@@ -161,13 +161,13 @@ class Conversation:
         value, remainder = ready_sentence(self.direct_text)
         if value and (self.playing is None or self.direct_stream):
             self.direct_text = remainder
-            return self._speak_local(value, sequence, final=False)
+            return self._speak_local(self.speech.for_talker(value), sequence, final=False)
         return None
 
     def _local_reply_close(self, _event, sequence):
         # Speak emitted model acknowledgment or completed local text, not tool JSON.
         value, self.direct_text = self.direct_text, ""
-        return self._speak_local(value, sequence, final=True)
+        return self._speak_local(self.speech.for_talker(value), sequence, final=True)
 
     def _local_delegate(self, event, sequence):
         self.delegate_proposal = (self.origin.completed, sequence)

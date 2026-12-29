@@ -6,7 +6,7 @@ import unicodedata
 
 from .assets import MODEL_LABEL
 from .interaction import InteractionEvent, prompts
-from .speech import ready_sentence, trusted_text
+from .speech import mandarin_model_label, ready_sentence, trusted_text
 
 # Checks on generated statements only. They cannot create a task, select a
 # provider, interpret microphone input, or alter actual terminal receipts.
@@ -47,10 +47,24 @@ class LocalSpeech:
     def __init__(self, language, backend):
         self.language = language
         self.copy = prompts()["languages"][language]
-        self.identity = self.copy["local"].format(local=MODEL_LABEL)
-        if backend:
-            self.identity += " " + self.copy["backend"].format(backend=trusted_text(backend))
+        backend = trusted_text(backend) if backend else ""
+        self.identity = self._identity(MODEL_LABEL, backend)
+        self.spoken_identity = self.identity
+        if language == "zh":
+            self.spoken_identity = self._identity(
+                mandarin_model_label(MODEL_LABEL), mandarin_model_label(backend)
+            )
         self.reset()
+
+    def _identity(self, local, backend):
+        result = self.copy["local"].format(local=local)
+        if backend:
+            result += " " + self.copy["backend"].format(backend=backend)
+        return result
+
+    def for_talker(self, text):
+        """Only the complete local model declaration has a trusted spoken spelling."""
+        return self.spoken_identity if text == self.identity else text
 
     def reset(self):
         self.pending = ""

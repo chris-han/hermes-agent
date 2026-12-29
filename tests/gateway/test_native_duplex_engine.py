@@ -271,10 +271,12 @@ def test_untrusted_speech_and_history_cannot_report_identity_capability_or_succe
     input_turn(c)
     turns = [c.ingest(i, SILENCE) for i in range(21, 40)]
     retained = "".join(e.delta for f in turns for e in f.interaction if e.kind == "reply_text")
-    assert retained == "".join(model.spoken)
     assert fragment in retained and candidate not in retained
     if "AmphionLive" in fragment:
         assert "gpt-test" in retained
+        assert "".join(model.spoken) == retained.replace("AmphionLive 4B", "Amphion Live 四 B")
+    else:
+        assert retained == "".join(model.spoken)
     c.end()
 
 
@@ -366,3 +368,26 @@ def test_mandarin_only_changes_talker_tokens_for_correlated_numeric_result():
     [chunks] = [row[1] for row in model.calls if row[0] == "start" and len(row) == 2]
     assert "".join(chr(code) for chunk in chunks for code in chunk.tokens[:-1]) == "五千五百三十五。"
     c.end()
+
+
+@pytest.mark.parametrize(("backend", "sound"), [
+    ("gpt-5.6-luna", "gpt 五点六 luna"),
+    ("lab/version-01.20-test", "lab/version 零一点二零 test"),
+    ("team/ordinary", "team/ordinary"),
+    ("", ""),
+])
+def test_only_authenticated_mandarin_model_declaration_uses_spoken_digits(backend, sound):
+    from gateway.native_duplex.presentation import LocalSpeech
+
+    speech = LocalSpeech("zh", backend)
+    retained = speech.identity
+    expected = retained.replace("AmphionLive 4B", "Amphion Live 四 B")
+    if backend:
+        expected = expected.replace(backend, sound)
+    assert speech.for_talker(retained) == expected
+    assert speech.identity == retained
+    assert "AmphionLive 4B" in retained and backend in retained
+    for other in ("编号 123。", "gpt-5.6-luna", "AmphionLive 4B", "转述 " + retained):
+        assert speech.for_talker(other) == other
+    english = LocalSpeech("en", backend)
+    assert english.for_talker(english.identity) == english.identity

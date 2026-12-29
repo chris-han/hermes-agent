@@ -103,6 +103,16 @@ def _pronounce_decimal(match: re.Match) -> str:
     return sign + _whole_number(integer) + suffix
 
 
+def mandarin_model_label(label: str) -> str:
+    """Spell version digits in verified labels without treating '-' as a minus."""
+    if not re.search(r"[0-9]", label):
+        return label
+    label = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[0-9])(?=[A-Za-z])", " ", label)
+    label = re.sub(r"(?<=[0-9])\.(?=[0-9])", "点", label)
+    label = re.sub(r"(?<=[A-Za-z])-(?=[0-9])|(?<=[0-9])-(?=[A-Za-z])", " ", label)
+    return label.translate(_DIGITS)
+
+
 def _mandarin_numbers(text: str) -> str:
     if len(text) > 64 or not _ARITHMETIC.fullmatch(text):
         return text
