@@ -134,7 +134,13 @@ def test_native_source_composition_preserves_committed_resource_paths_and_bytes(
     agent.mkdir()
     _git(agent, "init", "-q")
     licenses = "docs/operational/evidence/windows-cpu-sensevoice-package-v1/"
+    registry = {
+        "bootstrap/__init__.py", "bootstrap/industry_simulator/__init__.py",
+        "bootstrap/industry_simulator/registry.py",
+    }
     for key in [
+        *registry, "bootstrap/industry_simulator/excluded/plugin.py",
+        "bootstrap/industry_simulator/excluded/dataset_manifest.json",
         "src/plugins/sensevoice_stt/provider.py", "src/prompts/chat/voice.json",
         "bootstrap/common_knowledge/a", "docs/workshop/materials/b", "pyproject.toml",
         *(licenses + name for name in ("FunASR-MODEL-LICENSE.txt", "export-LICENSE.txt",
@@ -147,6 +153,8 @@ def test_native_source_composition_preserves_committed_resource_paths_and_bytes(
     destination = stage_parent_composition(source, agent)
     metadata = verify(destination)
     assert metadata["parent_commit"] == revision
+    assert {entry["path"] for entry in metadata["files"]
+            if entry["path"].startswith("bootstrap/")} == registry | {"bootstrap/common_knowledge/a"}
     assert not (destination / "composition.json").read_bytes().count(b"\r")
     for entry in metadata["files"]:
         name = entry["path"]

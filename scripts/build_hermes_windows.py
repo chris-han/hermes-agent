@@ -141,7 +141,13 @@ def stage_parent_composition(parent: Path, hermes: Path) -> Path:
 
     git = "git.exe" if os.name == "nt" else "/usr/bin/git"
 
-    paths = ['src', 'bootstrap/common_knowledge', 'docs/workshop/materials', 'pyproject.toml']
+    # Gateway identity imports the profile registry even when no demo profiles
+    # are installed. Package the import chain without the simulation datasets.
+    paths = [
+        'src', 'bootstrap/common_knowledge', 'docs/workshop/materials', 'pyproject.toml',
+        'bootstrap/__init__.py', 'bootstrap/industry_simulator/__init__.py',
+        'bootstrap/industry_simulator/registry.py',
+    ]
     licenses = 'docs/operational/evidence/windows-cpu-sensevoice-package-v1'
     paths += [f'{licenses}/{name}' for name in
               ('FunASR-MODEL-LICENSE.txt', 'export-LICENSE.txt', 'SenseVoice-model-card.md', 'license-provenance.json')]
