@@ -10,6 +10,7 @@ from .speech import mandarin_model_label, ready_sentence, trusted_text
 
 # Checks on generated statements only. They cannot create a task, select a
 # provider, interpret microphone input, or alter actual terminal receipts.
+_ACK = re.compile(r"^\s*(好的|okay|ok)[,，]\s*(?=\w)", re.IGNORECASE)
 _IDENTITY = re.compile(
     r"(?:我|本地|后台|当前|语音|助手|系统).{0,14}(?:用的?是|使用|运行|基于|搭载|模型|训练|开发)"
     r"|我是.{0,30}(?:助手|智能|机器人|开发|训练|AI|GPT)|(?:模型|引擎|后台)是"
@@ -66,9 +67,26 @@ class LocalSpeech:
         """Only the complete local model declaration has a trusted spoken spelling."""
         return self.spoken_identity if text == self.identity else text
 
-    def reset(self):
+    def reset(self, *, interrupted=False):
+        self.cut = self.opening if interrupted and self.proposing else None
+        self._begin()
+
+    def _begin(self):
         self.pending = ""
-        self.replaced = False
+        self.replaced = self.proposing = False
+        self.opening = None
+
+    def _first_phrase(self, generation, text):
+        # A heard lead-in can outlive an abandoned proposal. The very next
+        # answer may repeat it. Never edit a complete answer or a tool payload.
+        match = _ACK.match(text)
+        opening = match[1].casefold() if match else ""
+        self.opening = (generation, opening)
+        if match and self.cut == (generation - 1, opening):
+            self.opening = (generation, "")
+            text = text[match.end():]
+        self.cut = None
+        return text
 
     def _check(self, text):
         normalized = unicodedata.normalize("NFKC", trusted_text(text))
@@ -84,8 +102,12 @@ class LocalSpeech:
 
     def present(self, events):
         for event in events:
-            if event.kind in ("header", "invalid_prediction", "yield"):
+            if event.kind == "header":
+                self._begin()
+            elif event.kind in ("invalid_prediction", "yield"):
                 self.reset()
+            elif event.kind in ("tool_started", "delegate_proposal", "delegate_rejected"):
+                self.proposing = event.kind == "tool_started"
             text = ""
             if event.kind == "reply_text" and not self.replaced:
                 self.pending += event.delta
@@ -103,6 +125,8 @@ class LocalSpeech:
                 if approved != text:
                     self.replaced = True
                     self.pending = ""
+                elif self.opening is None:
+                    approved = self._first_phrase(event.generation, approved)
                 yield InteractionEvent("reply_text", event.generation, delta=approved)
             if event.kind != "reply_text":
                 yield event

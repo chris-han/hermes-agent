@@ -288,6 +288,61 @@ def test_only_completed_tool_only_header_leaves_live_physical_context_intact(evi
     assert thinker.position == 1492 - evicted
 
 
+@pytest.mark.parametrize("header", [False, True])
+@pytest.mark.parametrize("evicted", [0, 428])
+def test_discard_pending_tool_before_physical_input(header, evicted):
+    from types import SimpleNamespace
+    thinker = Thinker.__new__(Thinker)
+    history = Buffer((1, 36, 1024), "last live frame")
+    thinker.fusion = SimpleNamespace(i={"history": history})
+    thinker.tool_history = Buffer(history.shape)
+    thinker.tool_start = None
+    thinker.keep, thinker.position, thinker.offset, thinker.physical = 320, 1490, 80, 108
+    thinker.lexical = SimpleNamespace(predict=lambda *a, **kw: SimpleNamespace(token=TOOL_OPEN))
+
+    def advance(token, yielded, closed, dense):
+        assert not yielded and not closed and dense is None
+        thinker.position += 1
+        history.payload = token
+
+    thinker._advance = advance
+    if header:
+        thinker.interaction_header(delegate_enabled=True)
+    thinker.interaction_tool_step(TOOL_OPEN)
+    thinker.offset += evicted
+    thinker.position -= evicted
+    thinker.interaction_tool_step(42)
+    assert history.payload == 42
+    thinker.discard_tool()
+    assert history.payload == "last live frame"
+    assert thinker.position == 1490 - evicted
+    assert thinker.offset == 80 + evicted and thinker.physical == 108
+    history.payload = "correction"
+    thinker.discard_tool()
+    assert history.payload == "correction"
+
+
+def test_rejected_tool_only_followup_preserves_live_history():
+    from types import SimpleNamespace
+    thinker = Thinker.__new__(Thinker)
+    history = Buffer((1, 36, 1024), "after END")
+    thinker.fusion = SimpleNamespace(i={"history": history})
+    thinker.tool_history = Buffer(history.shape)
+    thinker.keep, thinker.position, thinker.offset = 220, 260, 0
+    thinker.lexical = SimpleNamespace(predict=lambda *a, **kw: SimpleNamespace(token=25))
+
+    def advance(token, yielded, closed, dense):
+        thinker.position += 1
+        history.payload = token
+
+    thinker._advance = advance
+    assert thinker.interaction_header(delegate_enabled=True, tool_only=True).token == 25
+    assert thinker.position == 260 and history.payload == "after END"
+    assert thinker.tool_start is None
+    assert thinker.interaction_header(delegate_enabled=True).token == 25
+    assert thinker.position == 260 + len(HEADER) and history.payload == HEADER[-1]
+
+
 def test_interrupt_and_real_input_cannot_roll_back_an_abandoned_tool():
     from types import SimpleNamespace
     thinker = Thinker.__new__(Thinker)

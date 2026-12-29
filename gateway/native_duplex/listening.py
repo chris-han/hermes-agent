@@ -55,8 +55,12 @@ class Listener:
         self.reset()
 
     def reset(self):
-        self.encoder.feed(**self.prime)
+        self.reprime()
         self.mel.reset()
+
+    def reprime(self):
+        """Restore only the encoder cache. Keep the live mel tail and two-frame phase."""
+        self.encoder.feed(**self.prime)
 
     def push(self, packet):
         signal = self.mel.push(packet)

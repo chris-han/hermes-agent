@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from gateway.native_duplex.listening import MelStream
+from gateway.native_duplex.listening import Listener, MelStream
 
 
 def stream():
@@ -35,3 +35,26 @@ def test_frame_alignment_and_utterance_reset():
         s.push(bytes(2558))
     s.reset()
     np.testing.assert_array_equal(s.push(bytes(2560)), before)
+
+@pytest.mark.parametrize("tail_frames", [1, 2])
+def test_encoder_reprime_preserves_the_next_mel_window_and_frame_phase(tail_frames):
+    from unittest.mock import Mock
+
+    listener = Listener.__new__(Listener)
+    listener.encoder = Mock()
+    listener.prime = {"cache_last_channel": object(), "cache_last_time": object()}
+    listener.mel = stream()
+    reference = stream()
+    packet = np.arange(1280, dtype="<i2").tobytes()
+    for _ in range(tail_frames):
+        reference.push(packet)
+        listener.mel.push(packet)
+    listener.reprime()
+    listener.encoder.feed.assert_called_once_with(**listener.prime)
+    for _ in range(4):
+        expected = reference.push(packet)
+        actual = listener.mel.push(packet)
+        if expected is None:
+            assert actual is None
+        else:
+            np.testing.assert_array_equal(actual, expected)

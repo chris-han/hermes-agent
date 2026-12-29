@@ -43,6 +43,8 @@ class SyntheticInteraction(Native):
     def interaction_tool_step(self, token):
         self.calls.append(("tool_slot", token))
         return SimpleNamespace(token={TOOL_OPEN:28, 28:TOOL_CLOSE, TOOL_CLOSE:END}[token])
+    def discard_tool(self):
+        self.calls.append(("discard_tool",))
     def finish_tool(self):
         self.interaction_tool_step(TOOL_CLOSE)
         return END
