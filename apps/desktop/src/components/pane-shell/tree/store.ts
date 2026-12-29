@@ -51,7 +51,7 @@ import {
 import { isTreePaneParked } from './parked-panes'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
 import { tabStripVisibleForZone } from './renderer/strip-visibility'
-import { fixedTrackSize, paneChrome, resolveCssPx, subtreeGone, type TrackContext } from './renderer/track-model'
+import { dockSideWidths, type TrackContext } from './renderer/track-model'
 
 // v2: v1 trees were saved against placeholder panes with index-order zone
 // assignment (chat could land in a corner cell). Retire them wholesale.
@@ -1452,30 +1452,17 @@ export function refreshAsimovDockFit() {
       const hidden = $hiddenTreePanes.get()
       const dismissed = $dismissedPanes.get()
       const collapsed = $collapsedTreeSides.get()
-      const container = asimovDockContainer ?? document.body
+      const container = asimovDockContainer
       const ctx: TrackContext = {
         paneFor: id => registered.find(pane => pane.id === id),
         paneGone: id => hidden.has(id) || dismissed.has(id) || !registered.some(pane => pane.id === id),
         overrides: $paneStates.get()
       }
-      const px = (css: string | null | undefined): number | null => {
-        if (!css) {return null}
-        if (/^\d+(?:\.\d+)?px$/.test(css)) {return Number.parseFloat(css)}
-        return container ? resolveCssPx(container, css, true) : null
-      }
-      const demand = (child: LayoutNode): number => {
-        if (subtreeGone(child, ctx) || (child.type === 'group' && child.minimized)) {return 0}
-        // Flex browser tiles can be physically in the right lane without a
-        // declared sidebar width. Use the existing rail fallback, not a new
-        // route-specific width or a stale override for a flex-at-heart pane.
-        const fixed = px(fixedTrackSize(child, 'row', ctx)) ?? SIDEBAR_DEFAULT_WIDTH
-        const minima = allPaneIds(child).filter(id => !ctx.paneGone(id))
-          .map(id => px(paneChrome(ctx.paneFor(id)).minWidth) ?? 0)
-        return Math.max(fixed, ...minima)
-      }
-      const left = collapsed.has('left') ? 0 : root.children.slice(0, middle).reduce((sum, child) => sum + demand(child), 0)
-      const right = collapsed.has('right') ? 0 : root.children.slice(middle + 1).reduce((sum, child) => sum + demand(child), 0)
-      narrow = requiresAsimovDockOverlay(viewport, left, right)
+
+      const left = dockSideWidths(collapsed.has('left') ? [] : root.children.slice(0, middle), ctx, container, SIDEBAR_DEFAULT_WIDTH)
+      const right = dockSideWidths(collapsed.has('right') ? [] : root.children.slice(middle + 1), ctx, container, SIDEBAR_DEFAULT_WIDTH)
+
+      narrow = requiresAsimovDockOverlay(viewport, left.width, right.width, left.flexMin + right.flexMin)
     }
   }
   if ($narrowViewport.get() !== narrow) {$narrowViewport.set(narrow)}

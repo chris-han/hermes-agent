@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 
 import hermes_yaml as yaml
 
-from agent import model_metadata_http
+from agent import model_metadata_http, openai_account_binding
 from agent.model_metadata_llamacpp import llamacpp_context
 
 from utils import atomic_json_write, atomic_yaml_write, base_url_host_matches, base_url_hostname
@@ -426,10 +426,10 @@ def _normalize_base_url(base_url: str) -> str:
     return (base_url or "").strip().rstrip("/")
 
 
-def _auth_headers(api_key: object = "") -> dict[str, str]:
+def _auth_headers(api_key: object = "", *, base_url: str = "") -> dict[str, str]:
     from agent.command_token_source import materialize_probe_api_key
     token = materialize_probe_api_key(api_key)
-    return {"Authorization": f"Bearer {token}"} if token else {}
+    return openai_account_binding.headers_for_token(token, base_url)
 
 
 def _is_custom_endpoint(base_url: str) -> bool:
@@ -1004,12 +1004,6 @@ def _apply_llamacpp_props(cache: dict[str, dict[str, Any]], request_candidate: s
             cache[child_id]["context_length"] = child_ctx
 
 
-def _endpoint_memo_key(normalized: str, api_key: object) -> tuple[str, str]:
-    from agent.credential_persistence import fingerprint_secret_value
-    # Callable (minted) keys are not fingerprinted here: doing so would mint on every cache hit.
-    return normalized, (fingerprint_secret_value(api_key) or "") if isinstance(api_key, str) else ""
-
-
 def _remember_endpoint_models(memo_key: tuple[str, str], cache: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     _endpoint_model_metadata_cache[memo_key] = cache
     _endpoint_model_metadata_cache_time[memo_key] = time.time()
@@ -1031,12 +1025,12 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: str = "", force_refres
     if not normalized or base_url_host_matches(normalized, "openrouter.ai"):
         return {}
     local = is_local_endpoint(normalized)
-    memo_key = _endpoint_memo_key(normalized, api_key)
-    if not force_refresh:
+    official_openai, headers, memo_key, memo_allowed = openai_account_binding.catalog_identity(normalized, api_key)
+    if not force_refresh and memo_allowed:
         cached = _endpoint_model_metadata_cache.get(memo_key)
         if cached is not None and (time.time() - _endpoint_model_metadata_cache_time.get(memo_key, 0)) < _ENDPOINT_MODEL_CACHE_TTL:
             return cached
-        memo = _endpoint_disk_cache_get(normalized) if not local else None
+        memo = _endpoint_disk_cache_get(normalized) if not local and not official_openai else None
         if memo is not None:
             return _remember_endpoint_models(memo_key, memo)
     # Blackholed: return empty WITHOUT caching so it is retried once the entry expires.
@@ -1044,7 +1038,8 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: str = "", force_refres
         return {}
     alternate = normalized[:-3].rstrip("/") if normalized.endswith("/v1") else normalized + "/v1"
     candidates = [normalized] + ([alternate] if alternate != normalized else [])
-    headers = _auth_headers(api_key)
+    if headers is None:
+        headers = _auth_headers(api_key, base_url=normalized)
     verify = model_metadata_http.resolve_verify(normalized)
     last_error: Optional[Exception] = None
     if local:
@@ -1063,6 +1058,8 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: str = "", force_refres
         url = request_candidate.rstrip("/") + "/models"
         try:
             with model_metadata_http.stream(url, headers=headers, timeout=(5, 10), verify=verify) as response:
+                if official_openai and not openai_account_binding.official_catalog_response(response):
+                    return {}
                 if response.status_code in (401, 403):
                     logger.debug("Model metadata probe received HTTP %s from %s; stopping candidate probing", response.status_code, url)
                     break
@@ -1073,15 +1070,15 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: str = "", force_refres
             if any(m.get("owned_by") == "llamacpp" for m in payload.get("data", []) if isinstance(m, dict)):
                 with contextlib.suppress(Exception):
                     _apply_llamacpp_props(cache, request_candidate, headers, verify)
-            if cache and not local:
+            if cache and not local and not official_openai:
                 _endpoint_disk_cache_put(normalized, cache)
-            return _remember_endpoint_models(memo_key, cache)
+            return _remember_endpoint_models(memo_key, cache) if memo_allowed else cache
         except Exception as exc:
             last_error = exc
             _note_if_connect_timeout(exc, normalized)
     if last_error:
         logger.debug("Failed to fetch model metadata from %s/models: %s", normalized, last_error)
-    return _remember_endpoint_models(memo_key, {})
+    return _remember_endpoint_models(memo_key, {}) if memo_allowed else {}
 
 
 def _resolve_endpoint_context_length(model: str, base_url: str, api_key: str = "") -> Optional[int]:
