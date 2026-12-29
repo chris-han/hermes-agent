@@ -555,3 +555,63 @@ async def test_short_choice_cannot_become_fresh_work_or_repeat_a_rejected_stop(l
         assert stream.review is None and len(host.requests) == 1
     finally:
         await stream.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["continue", "steer", "settled", "onset", "rejected"])
+async def test_spoken_change_of_mind_waits_for_pending_task_review(outcome):
+    host, stream = create()
+    host.done.clear()
+    for i in range(70, 117):
+        host.frames[i] = dict(host.frames[69][0], frame=i), b""
+    host.frames[24][0].update(started=1)
+    host.frames[75][0].update(onset=True)
+    host.frames[78][0].update(interrupted=(1, "user_talk_over"))
+    host.frames[111][0].update(complete=[75, 98, 111])
+    host.frames[112][0].update(started=2, interaction=[
+        dict(kind="reply_text", delta="好的，我等你。"), dict(kind="text_finished")])
+    host.frames[114][0].update(finished=2)
+    proposal = dict(kind="delegate_proposal", proposal=dict(kind="task", text="改查明天的天气。"))
+    if outcome == "steer":
+        host.frames[113][0].update(interaction=[dict(kind="tool_started")])
+    if outcome == "onset":
+        host.frames[113][0].update(onset=True)
+    if outcome == "rejected":
+        host.frames[112] = dict(host.frames[69][0], frame=112, interaction=[dict(kind="delegate_rejected")]), b""
+    if outcome in ("steer", "settled", "continue"):
+        host.frames[115][0].update(interaction=[proposal])
+
+    hint = command("controlHint", frame=111)
+    await stream.control(command("start"), "zh")
+    try:
+        for i in range(115):
+            await stream.audio(packet(i))
+            if i == 24:
+                await asyncio.wait_for(host.waiting.wait(), 2)
+            if i == 111:
+                await stream.control(command("reviewCancel", frame=111), "zh")
+                assert stream.review is None and hint not in host.sent
+        assert command("yield", generation=1, reason="user_talk_over", taskInChat=True) in host.sent
+        if outcome != "rejected":
+            assert hint not in host.sent
+        if outcome == "settled":
+            host.done.set()
+            await asyncio.wait_for(stream.pending, 2)
+            await stream.flush()
+        await stream.control(command("drained", generation=2), "zh")
+        if outcome in ("continue", "rejected"):
+            assert host.sent.count(hint) == 1
+            await stream.control(command("reviewCancel", frame=111), "zh")
+            assert host.sent[-1] == command("cancelReview", frame=111)
+            await stream.control(command("reject", frame=111), "zh")
+        await stream.audio(packet(115))
+        if outcome == "steer":
+            assert command("steerReview", origin=111, text="改查明天的天气。") in host.sent
+        else:
+            assert stream.review is None
+        if outcome not in ("continue", "rejected"):
+            assert hint not in host.sent
+        assert sum(op == "delegate" for op, _ in host.calls) == 1
+        assert not any(op == "abort" for op, _ in host.calls)
+    finally:
+        await stream.stop()

@@ -23,6 +23,7 @@ class Playback:
     audible: bool = False
     state: str = "unknown"
     cut: bool = False
+    drain_pending: bool = False
 
     def observe(self, msg, *, sent, finished):
         queued, played = msg["queuedSamples"], msg["playedSamples"]
@@ -33,7 +34,8 @@ class Playback:
                 or type(audible) is not bool or (audible and played < 480)
                 or (self.audible and not audible)
                 or state not in ("playing", "drained", "interrupted")
-                or (state == "drained" and not finished)):
+                or (state == "drained" and (not (finished or self.drain_pending)
+                                            or not queued or queued != sent * (PLAY_BYTES // 2)))):
             raise ValueError("invalid native presentation feedback")
         if self.state in ("drained", "interrupted"):
             return False
@@ -47,7 +49,8 @@ class Playback:
     def snapshot(self, epoch):
         return dict(epoch=epoch, origin=self.origin, generation=self.generation, kind=self.kind,
                     queued_samples=self.queued, played_samples=self.played, sample_rate=48000,
-                    device_clock=self.clock, audible=self.audible, state="interrupted" if self.cut else self.state)
+                    device_clock=self.clock, audible=self.audible,
+                    state="interrupted" if self.cut and self.state != "drained" else self.state)
 
 
 class ReceiptWriter:

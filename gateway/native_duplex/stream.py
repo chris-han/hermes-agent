@@ -34,7 +34,7 @@ class VoiceStream:
         self.delegation_counts = dict(proposals=0, delegateSubmitted=0, delegateRejected=0, delegateBusy=0)
         self.writer = ReceiptWriter(chat)
         self.terminal = self.playback = self.history_origin = None
-        self.control_hint = None
+        self.offer_after = self.control_hint = None
         self._settlement = asyncio.Lock()
         self.terminal_at = 0
         self.history_reply = ""
@@ -53,7 +53,8 @@ class VoiceStream:
         return self.response
 
     async def _discard(self):
-        self.control_hint = self.stamp = self.review = self.delegated_origin = self.submitted_origin = None
+        self._retire_hint()
+        self.review = self.delegated_origin = self.submitted_origin = None
         self.terminal = None
         self.chat.invalidate()
         if self.response:
@@ -74,11 +75,16 @@ class VoiceStream:
             self.playback = self.history_origin = None
             self.history_reply = ""
 
-    def _cut(self):
-        if self.playback:
-            self.playback.cut = True
-            # The renderer reports its final cursor *after* a remote yield.
-            self._stage_history(close=self.playback.state == "interrupted")
+    def _cut(self, *, remote=False):
+        if playback := self.playback:
+            playback.cut = True
+            # The renderer can drain after receiving finished but before seeing
+            # the yield. Do not persist a conflicting terminal receipt in between.
+            playback.drain_pending = remote and self.finished and self.index > 0
+            if playback.state in ("drained", "interrupted"):
+                self._stage_history(close=True)
+            elif not playback.drain_pending:
+                self._stage_history()
         elif self.history_reply:
             self._stage_history(close=True)
 
@@ -89,7 +95,8 @@ class VoiceStream:
         playback = self.playback
         if not playback or playback.generation != generation:
             return
-        if playback.cut and msg["state"] != "interrupted":
+        if playback.cut and msg["state"] != "interrupted" and not (
+                playback.drain_pending and msg["state"] == "drained"):
             return
         first = playback.observe(msg, sent=self.index, finished=self.finished)
         if first:
@@ -169,6 +176,7 @@ class VoiceStream:
                     self._stage_history(close=True)
                     self.playing = self.finished = False
                     await self._present_review_or_listen()
+                    await self._offer_follow_up()
             return
         raise ValueError("unknown voice command")
 
@@ -183,12 +191,18 @@ class VoiceStream:
             self.control_hint = (self.delegated_origin, frame)
             await self.event("controlHint", frame=frame)
 
+    async def _offer_follow_up(self):
+        if self.offer_after is None or self.playing or self.sequence <= self.offer_after:
+            return
+        self.offer_after = None
+        if (self.stamp and not self.control_hint and self.delegated_origin is not None
+                and self.delegated_origin < self.stamp[0]):
+            await self._offer_controls(self.stamp[2])
+
     def _retire_hint(self):
-        # A delayed proposal from the same short utterance must not reopen a
-        # choice or become new work once its original task has settled.
-        if self.control_hint and self.stamp and self.control_hint[1] == self.stamp[2]:
-            self.stamp = None
-        self.control_hint = None
+        # A proposal pending at settlement still belongs to that task, even if
+        # its spoken acknowledgement has not drained. Never admit it as new work.
+        self.offer_after = self.control_hint = self.stamp = None
 
     async def _review_cancel(self, frame):
         hint = self.control_hint
@@ -377,13 +391,14 @@ class VoiceStream:
             synthesisUs=result.get("synthesis_us", 0), first="audio" in result and result["audio"][1] == 0,
         )
         if result["onset"]:
-            self.control_hint = self.stamp = self.review = None
+            self._retire_hint()
+            self.review = None
             if not self.playing:
                 await self.event("listening")
         if result["interrupted"]:
             generation, reason = result["interrupted"]
             if self.playing and generation == self.generation:
-                self._cut()
+                self._cut(remote=True)
                 self.review = None
                 self.playing = self.finished = False
                 in_chat = self.response is not None or self.terminal is not None
@@ -409,6 +424,7 @@ class VoiceStream:
         if self.playing and result["finished"] == self.generation:
             self.finished = True
             await self.event("finished", generation=self.generation)
+        await self._offer_follow_up()
         await self.flush()
 
     async def _begin_reply(self, result):
@@ -465,7 +481,13 @@ class VoiceStream:
                 self.history_reply += interaction.get("delta", "")
                 continue
             if kind in ("tool_started", "delegate_proposal"):
+                self.offer_after = None
                 await self._progress()
+            elif kind == "text_finished" and self.playing and self.playback.kind == "direct":
+                # Preserve the model's one post-acknowledgement tool slot.
+                self.offer_after = result["frame"] + 1
+            elif kind == "delegate_rejected":
+                self.offer_after = result["frame"]
             if kind in ("tool_started", "text_finished"):
                 self._stage_history()
             elif kind == "delegate_proposal":

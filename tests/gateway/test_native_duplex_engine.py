@@ -177,6 +177,80 @@ def test_confirmed_interruption_keeps_correction_and_cuts_old_audio():
     c.end()
 
 
+@pytest.mark.parametrize(("proposal", "allowed"), [
+    ("本地语音使用 MFoneLive", False),
+    ("本地语音使用 AmphionLive 4B。", False),
+    ("本地语音使用 AmphionLive", False),
+    ("本地语音使用ＡＭＰＨＩＯＮ Live 四 B。", False),
+    ("本地语音使用什么模型？", True),
+    ("请检查本地语音使用 AmphionLive 的情况。", True),
+    ("本地语音使用 AmphionLive 有什么限制？", True),
+    ("请帮我查明天上海的天气。", True),
+])
+def test_interrupted_playback_is_never_a_source_of_its_own_background_request(proposal, allowed):
+    c, model = conversation({21: START, 22: END})
+    model.start_stream = lambda chunks: model.start(chunks)
+    model.append_stream = lambda chunks, final: None
+    c.dialogue.decode = lambda ids: (c.speech.spoken_identity
+                                    if ids[0] != TOOL_OPEN else model.decode_interaction(ids))
+    input_turn(c)
+    assert [c.ingest(i, SILENCE) for i in range(21, 24)][-1].audio
+    assert c.presented(1)
+    model.delegate_words = proposal
+    frames = input_turn(c, 18)
+    assert frames[3].interrupted and frames[-1].complete
+    opening = c.turn.sequence
+    model.predictions[opening] = TOOL_OPEN
+    events = c.ingest(opening, SILENCE).interaction
+    assert events[-1].kind == ("delegate_proposal" if allowed else "delegate_rejected")
+    if allowed:
+        assert events[-1].proposal.text == proposal
+    else:
+        assert not c.take_delegate(opening - 1, opening)
+        # Overlap is scoped to the actual interrupted turn. Do not keep a
+        # word blacklist or deny an unrelated later request.
+        input_turn(c)
+        model.predictions[c.turn.sequence] = TOOL_OPEN
+        assert c.ingest(c.turn.sequence, SILENCE).interaction[-1].kind == "delegate_proposal"
+    c.end()
+
+
+@pytest.mark.parametrize(("played", "opening", "proposal"), [
+    (False, "本地语音使用 AmphionLive 4B。", "本地语音使用 MFoneLive"),
+    (True, "请帮我查明天北京的天气。", "请帮我查明天上海的天气。"),
+    (True, "Please compare totals for 2024.", "Please compare totals for 2025."),
+])
+def test_unheard_output_or_a_new_correction_cannot_block_a_proposal(played, opening, proposal):
+    c, model = conversation({21: START, 22: END})
+    model.start_stream = lambda chunks: model.start(chunks)
+    model.append_stream = lambda chunks, final: None
+    c.dialogue.decode = lambda ids: opening if ids[0] != TOOL_OPEN else model.decode_interaction(ids)
+    input_turn(c)
+    assert [c.ingest(i, SILENCE) for i in range(21, 24)][-1].audio
+    if played:
+        assert c.presented(1)
+    model.delegate_words = proposal
+    assert input_turn(c, 18)[3].interrupted
+    model.predictions[c.turn.sequence] = TOOL_OPEN
+    assert c.ingest(c.turn.sequence, SILENCE).interaction[-1].proposal.text == proposal
+    c.end()
+
+
+def test_task_settling_after_a_short_barge_cannot_open_an_unverified_answer():
+    c, _ = conversation({21: TOOL_OPEN, 39: START, 40: END})
+    input_turn(c)
+    c.ingest(21, SILENCE)
+    assert c.take_delegate(20, 21) and c.receive_delegate_progress(20)
+    c.playing = 1
+    frames = input_turn(c, 4)
+    assert frames[3].interrupted and frames[-1].short
+    assert not c.receive_delegate_result(20, "Settled elsewhere.")
+    response = [c.ingest(i, SILENCE) for i in range(39, 43)]
+    assert not any(f.interaction or f.started or f.audio for f in response)
+    assert c.review_origin is None
+    c.end()
+
+
 @pytest.mark.parametrize("next_token", [START, TOOL_OPEN])
 def test_independent_delegation_header_follows_spoken_ack_once(next_token):
     from types import SimpleNamespace
@@ -329,6 +403,19 @@ def test_untrusted_speech_and_history_cannot_report_identity_capability_or_succe
     ("I have already submitted your request.", "pending"),
     ("I can't confirm the order.", None),
     ("我来查一下。", "listening"),
+    ("好的，我这就停止。", "pending"),
+    ("好的，已切换为本地语音模式。", "pending"),
+    ("The lights changed automatically.", None),
+    ("好的，那我就不查了。", "pending"),
+    ("好的，我重新查一下。", "pending"),
+    ("I will stop that task.", "pending"),
+    ("I won't send it.", "pending"),
+    ("等一下，我改变主意了。", None),
+    ("我就不再重复题目了。", None),
+    ("The bus will stop at noon.", None),
+    ("I will stop by the library.", None),
+    ("We will stop at noon.", None),
+    ("我不查字典也会读这个词。", None),
     ("你发过来吧。", "listening"),
     ("火车可以直接到市中心。", None),
     ("我刚说的是三和七。", None),
@@ -580,6 +667,54 @@ def test_only_one_follow_up_can_read_a_pending_submission(cut):
     assert [row for row in observed if row[1] is not None] == (
         [(close + 1, 20, -3.5)] if cut == "live" else []
     )
+    c.end()
+
+
+@pytest.mark.parametrize("voiced", [3, 4, 7, 8])
+@pytest.mark.parametrize("pending", [True, False])
+def test_ambiguous_follow_up_can_offer_controls_without_narrating_the_task(voiced, pending):
+    opening = 22 + voiced + 13
+    c, model = conversation({21: TOOL_OPEN, opening: START, opening + 1: END,
+                             opening + 3: START, opening + 4: END})
+    input_turn(c)
+    c.ingest(21, SILENCE)
+    assert c.take_delegate(20, 21) and c.receive_delegate_progress(20)
+    if not pending:
+        assert c.abort()
+    options = []
+    header = model.interaction_header
+
+    def observe(**kw):
+        options.append(kw.get("tool_only", False))
+        return header(**kw)
+
+    model.interaction_header = observe
+    assert input_turn(c, voiced)[-1].short
+    frames = [c.ingest(i, SILENCE) for i in range(opening, opening + 6)]
+    if pending and voiced < 8:
+        assert options == [True]
+        assert not any(frame.interaction or frame.started or frame.audio for frame in frames)
+        assert c.review_origin == 20 and c.origin is None
+    else:
+        assert not options[0]
+        assert any(event.delta == "Local answer." for frame in frames for event in frame.interaction)
+    c.end()
+
+
+def test_brief_follow_up_native_tool_header_can_still_offer_cancel():
+    from types import SimpleNamespace
+
+    c, model = conversation({21: TOOL_OPEN, 39: START})
+    input_turn(c)
+    c.ingest(21, SILENCE)
+    assert c.take_delegate(20, 21) and c.receive_delegate_progress(20)
+    assert input_turn(c, 4)[-1].short
+    model.interaction_header = lambda **_: SimpleNamespace(token=TOOL_OPEN)
+    model.delegate_kind, model.delegate_words = "cancel", "取消"
+    frame = c.ingest(39, SILENCE)
+    assert [event.proposal.kind for event in frame.interaction if event.proposal] == ["cancel"]
+    assert not frame.started and not frame.audio
+    assert not c.take_delegate(38, 39)
     c.end()
 
 

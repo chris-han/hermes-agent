@@ -10,7 +10,7 @@ from .acoustic import Completed, EchoGuard, Utterance
 from .floor import END, PAD, START, Floor, ForcedReply
 from .interaction import TOOL_OPEN, InteractionEvent, NativeDialogue
 from .preparation import ReplyPreparation
-from .presentation import LocalSpeech
+from .presentation import LocalSpeech, repeats_playback
 from .speech import FRAME_BYTES, WAIT, SpeechQueue, ready_sentence, speech_chunks, trusted_text
 
 
@@ -80,6 +80,8 @@ class Conversation:
         self.playing = self.next_audio = None
         self.generation = self.index = 0
         self.audible = None
+        self.playback_opening = self.overlap_opening = ""
+        self.pending_at_onset = False
         self.output = SpeechQueue()
         self.active = True
 
@@ -98,7 +100,10 @@ class Conversation:
         # also withdraws the fragment already in the microphone queue.
         self.preparation.discard()
         self.prepared_events.clear()
+        self.playback_opening = ""
         if not barge:
+            self.overlap_opening = ""
+            self.pending_at_onset = False
             self.review_origin = None
         self.suppressed = self.turn.active and not barge
         self.progress_origin = self.resumed_origin = None
@@ -196,6 +201,7 @@ class Conversation:
         else:
             self.talker.start_stream(chunks)
             self.direct_stream = True
+        self.playback_opening = value[:256]
         self.generation = self.playing = self.output.open()
         self.index = 0
         self.next_audio = sequence + 1
@@ -228,11 +234,16 @@ class Conversation:
         # In v5.1 a brief spoken acknowledgment may be followed immediately
         # by a separate tool-only message while its audio is still playing.
         follow_up = self.origin is not None and dialogue.previous == END
-        if follow_up and token == START:
+        # A brief sound while Chat is working may request a review. It is
+        # insufficient evidence to announce a new answer about that task.
+        brief = self.pending_at_onset and self.origin is not None and self.origin.voiced < 8
+        if (follow_up or brief) and token == START:
             first = self.thinker.interaction_header(delegate_enabled=True, tool_only=True)
-            # END already entered the physical clock. Consume a rejected
-            # follow-up as silence rather than sending the same END twice.
+            # The native tool-only path rolls back an unspoken lexical prefix.
+            # Retire its opening so a later quiet tick cannot retry it.
             token = TOOL_OPEN if first.token == TOOL_OPEN else PAD
+            if brief and token == PAD:
+                self.origin = None
         events, self.prepared_events = self.prepared_events, []
         current = dialogue.consume(token) if token is not None else ()
         events.extend(current)
@@ -273,6 +284,8 @@ class Conversation:
 
     def _can_propose(self, proposal):
         if self.origin is None or self.turn.active:
+            return False
+        if proposal.kind == "task" and repeats_playback(proposal.text, self.overlap_opening, self.speech):
             return False
         # A short correction cannot admit work. Only a model-proposed cancel
         # for a live Chat task can be offered for explicit Desktop review.
@@ -347,6 +360,10 @@ class Conversation:
         return PAD, score, started
 
     def _onset(self, sequence):
+        heard = self.playing is not None and self.audible == self.playing
+        self.overlap_opening = self.playback_opening if heard else ""
+        # A terminal race may remove permission, never expand a short review into an answer.
+        self.pending_at_onset = self.review_origin is not None
         self.resumed_origin = None
         if self.delegate_origin is None:
             self.progress_origin = None
