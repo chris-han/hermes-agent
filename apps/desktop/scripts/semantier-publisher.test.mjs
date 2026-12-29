@@ -45,3 +45,22 @@ test('Setup packaging identifies Semantier as publisher', () => {
   assert.match(config.bundle.copyright, /Semantier Technology$/)
   assert.match(config.identifier, /^com\.semantier\./)
 })
+
+test('only the managed Windows bundle uses the protected native Electron launch settings', () => {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    !/^(HERMES_|SEMANTIER_DESKTOP_VERSION$|_HERMES_|AZURE_)/.test(key)))
+  const settings = fields => JSON.parse(execFileSync(process.execPath, ['-e',
+    "console.log(JSON.stringify(require('./apps/desktop/electron-builder.config.cjs').electronFuses ?? null))"
+  ], { cwd: root, env: { ...env, ...fields }, encoding: 'utf8' }))
+
+  assert.equal(settings({ HERMES_DESKTOP_VARIANT: 'bundled' }), null)
+  assert.deepEqual(settings({
+    HERMES_DESKTOP_VARIANT: 'bundled', SEMANTIER_DESKTOP_VERSION: '1.2.3', HERMES_BUILD_COMMIT: 'a'.repeat(40)
+  }), {
+    runAsNode: false,
+    enableNodeOptionsEnvironmentVariable: false,
+    enableNodeCliInspectArguments: false,
+    enableEmbeddedAsarIntegrityValidation: true,
+    onlyLoadAppFromAsar: true
+  })
+})

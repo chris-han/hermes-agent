@@ -5,7 +5,7 @@ param(
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $ast=[Management.Automation.Language.Parser]::ParseFile($Operator,[ref]$null,[ref]$null)
-foreach($name in @('Initialize-PinnedWorkspaceAgentDependencies','Initialize-PinnedWorkspaceRenderer','Initialize-CommitInputs')){
+foreach($name in @('Assert-NoReparseAncestor','Initialize-PinnedWorkspaceAgentDependencies','Initialize-PinnedWorkspaceRenderer','Initialize-CommitInputs')){
   $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
   if($fn){. ([scriptblock]::Create($fn.Extent.Text))}
 }
@@ -41,6 +41,11 @@ function Must-Refuse([scriptblock]$Action,[string]$Message){
   Require $refused $Message
 }
 $root=Join-Path ([IO.Path]::GetTempPath()) ('pinned-workspace-deps-'+[guid]::NewGuid().ToString('N'))
+$BuildCache=Join-Path $root 'cache'
+$npm=Join-Path $BuildCache 'tools/npm-12.0.2-win32-x64/node_modules/npm'
+$npmCli=Join-Path $npm 'bin/npm-cli.js'
+$npmManifest=Join-Path $npm 'package.json'
+$priorNpm=$env:NPM_EXECPATH
 $RuntimeRoot=Join-Path $root 'runtime'
 $agent=Join-Path $RuntimeRoot 'hermes-agent'
 $workspace=Join-Path $RuntimeRoot 'hermes-workspace'
@@ -53,6 +58,10 @@ $script:calls=@();$script:preflightPassed=$true
 try{
   New-Repo $RuntimeRoot
   New-Repo $agent
+  Put (Join-Path $agent 'pm/lock.json') '{"packages":{"npm":{"version":"12.0.2"}}}'
+  Put $npmManifest '{"version":"12.0.2"}'
+  Put $npmCli 'throw new Error("fixture must not contact a registry")'
+  $env:NPM_EXECPATH=Join-Path $root 'unrelated/npm-cli.js'
   Put $importer 'export {};'
   Put (Join-Path $agent '.gitignore') "node_modules/"
   # npm/registry are the external boundary. A tiny installer verifies arguments
@@ -62,6 +71,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 const [flag, source, reuse, ...selected] = process.argv.slice(2);
+assert.equal(process.env.NPM_EXECPATH.replaceAll('\\', '/'), '$($npmCli.Replace('\','/'))');
 assert.equal(flag, '--source');
 assert.equal(source.replaceAll('\\', '/'), '$($agent.Replace('\','/'))');
 assert.equal(reuse, '--reuse');
@@ -101,6 +111,10 @@ writeFileSync(join(dir,'index.js'), 'module.exports = {};');
   Initialize-CommitInputs $record $null
   Require (Test-Path $module -PathType Leaf) 'Cold canonical Agent dependency installation missing'
   Require ((Get-Item -LiteralPath $sibling).LinkType -ceq 'Junction') 'Exact Workspace junction missing'
+  Require ($env:NPM_EXECPATH -ceq (Join-Path $root 'unrelated/npm-cli.js')) 'Preparation leaked the pinned npm override'
+  Put $npmManifest '{"version":"11.19.0"}'
+  Must-Refuse {Initialize-PinnedWorkspaceAgentDependencies} 'Wrong npm cache was accepted'
+  Put $npmManifest '{"version":"12.0.2"}'
   Require ($script:calls.Count -eq 2) 'Expected locked dependency command and real resolution probe'
   Require ($script:calls[0][2] -ceq $agent -and $script:calls[0][2] -cne $source) 'Dependency source not real pinned sibling'
   Require (!(Test-Path (Join-Path $source 'node_modules'))) 'Wrong transient dependency destination'
@@ -119,6 +133,7 @@ writeFileSync(join(dir,'index.js'), 'module.exports = {};');
   Git @('-C',$agent,'restore','--',$importer)
   Write-Output 'PASS: cold canonical sibling dependencies, actual Node resolution, pin and dirty refusal, WhatIf, and true Workspace junction'
 }finally{
+  $env:NPM_EXECPATH=$priorNpm
   if(Test-Path -LiteralPath $sibling){$item=Get-Item -LiteralPath $sibling -Force;if($item.LinkType -ceq 'Junction'){[IO.Directory]::Delete($sibling,$false)}}
   if(Test-Path -LiteralPath $root){
     $resolved=(Resolve-Path -LiteralPath $root).ProviderPath

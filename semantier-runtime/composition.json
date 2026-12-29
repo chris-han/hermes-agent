@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "parent_commit": "a0a0c670ab967d4c2b86eee99cc991472ccd17a5",
+  "parent_commit": "cac874f9526b0a70baba9c4c84de086d67e5b05f",
   "files": [
     {
       "path": "MODEL-NOTICE.txt",
@@ -456,7 +456,7 @@
     },
     {
       "path": "src/agents/hermes_sdk.py",
-      "sha256": "207f647e62d29ad95827a214132fa029e3525d179fe1f8e28c5eb1b087674102"
+      "sha256": "e99c37142f0b02159ba3884d9b5a1e774ae91339764308697d573950fee769e5"
     },
     {
       "path": "src/agents/hermes_sdk_worker.py",
@@ -524,7 +524,7 @@
     },
     {
       "path": "src/agents/managed_model_socket.py",
-      "sha256": "7041141eaa1f0ff63e7899e214cff2d6f9028cbaa10f6da352d5fab8f3171050"
+      "sha256": "3af22e1fdcf9f18e7f5ea45380215163b5f3abfd967ff1128887f22e31de7fcf"
     },
     {
       "path": "src/agents/meeting_api_origin.py",
@@ -800,7 +800,7 @@
     },
     {
       "path": "src/agents/route_policy.py",
-      "sha256": "7a99dca5b28284c4b5d38559fc8f21cbeb5bdf4a3a4a7ed084c5fc55b4c0dcd6"
+      "sha256": "7ff9394b5f3875019cd312082c2403fbe0f272fd0daec2f9394f5d03904a7126"
     },
     {
       "path": "src/agents/runtime_feedback_to_candidate.py",
@@ -1116,7 +1116,7 @@
     },
     {
       "path": "src/agents/webapi/inventory_routes.py",
-      "sha256": "fc8b5708f5e47cdee4ebea73812b966005c0444557c7d627657c04ffc9e5e174"
+      "sha256": "2f3a5a054dd7e89a5165bc91db9c704037b6bffe1c2059de309c4c90532a8c84"
     },
     {
       "path": "src/agents/webapi/inventory_service.py",
@@ -1220,7 +1220,7 @@
     },
     {
       "path": "src/agents/webapi/plugin_extensions.py",
-      "sha256": "7a5007e69490727e1c4a30d5e60a75a3bbfbb20292efa3c2b95e08ace01fe7f2"
+      "sha256": "deaa8d61bcb669ef7cf0a176fc5467a63d44ae76cf3613652f4593c2e8b57499"
     },
     {
       "path": "src/agents/webapi/policy_rule_routes.py",
@@ -1235,8 +1235,16 @@
       "sha256": "3a6a26696a3dfa9741fb3242d31d890e03b44f20982fc1b9e83816418f9a4aeb"
     },
     {
+      "path": "src/agents/webapi/project_file_owner.py",
+      "sha256": "96d332ce1be089274c2b91091b93607ea16f1c42874fed2fdb5c82c3f683bf32"
+    },
+    {
+      "path": "src/agents/webapi/project_folder_routes.py",
+      "sha256": "71fc4ca4ddca4bc7b05f4ca0a12be12ac48aabc0aa1e21bd0f7b038883aead99"
+    },
+    {
       "path": "src/agents/webapi/router.py",
-      "sha256": "df960378ddad2e5c371166662a812c0ce9250fbe00e2cc649f3c0aca48e558b5"
+      "sha256": "5e345308a49c3a6d56a6faf1e4d825bdebc245cc2c9143eefc6387dcbd860043"
     },
     {
       "path": "src/agents/webapi/runtime_context_authority_routes.py",
@@ -1280,11 +1288,11 @@
     },
     {
       "path": "src/agents/webapi/system_skill_routes.py",
-      "sha256": "7f419641312cb099165791e8096b62aefabd5a4bfd83584ffdadb804c1533e66"
+      "sha256": "19ef2663a53136bffb96dcd280b8fac60990d27daa26dcf7cbc1bcb27ead06ca"
     },
     {
       "path": "src/agents/webapi/system_skill_service.py",
-      "sha256": "4c06dfd6a584c92ffb1f5f74fe7c52d82115acd8b2b5963779a8644b1c3d31b4"
+      "sha256": "422d1078826e3b889b3ba090d121628bc9e84971dec67df3bc19d0985e681cb0"
     },
     {
       "path": "src/agents/webapi/tender_document_review_routes.py",
@@ -1468,7 +1476,7 @@
     },
     {
       "path": "src/agents/workspace_session_logs.py",
-      "sha256": "30ff50cbfe517c2ca2b722b8a5ffde4de8ad32ed0a173ecc79bc9f0b3595de8f"
+      "sha256": "8f63afad8bf973747040a1673ead824a6c6bc92ba79a5ff49195de2fda86a9ad"
     },
     {
       "path": "src/agents/workspace_storage_provisioning.py",
@@ -3640,7 +3648,7 @@
     },
     {
       "path": "src/plugins/sensevoice_stt/provider.py",
-      "sha256": "5c612e59f77ca315f1449872390dad2c435bffb449d4da0affcb719be66b3804"
+      "sha256": "dbb53cfb54840493103e71bd818bf8a3a0bd9f7652aa14ed1e72b271e89c53fe"
     },
     {
       "path": "src/plugins/sensevoice_stt/requirements.txt",
@@ -3891,8 +3899,12 @@
       "sha256": "1e048cf98c5396da0c29a2cc91cd345b96e3ea1c251cf4cca828aad799e2dff9"
     },
     {
+      "path": "src/prompts/chat/native-duplex-interaction.json",
+      "sha256": "7176ba97316dac165bcb5adc6e23cdcbbf44d952b0d9d350447c9d092e55d8df"
+    },
+    {
       "path": "src/prompts/chat/native-duplex-voice.json",
-      "sha256": "cdc55cb93a2a0f51521617c275cbef4d7ce99add35105f21af1e300cb0070be5"
+      "sha256": "ec3ace9e41e1762e2e81c11f5cf5ad98f7687c2a0628cbbe813d1fe082b8a8a4"
     },
     {
       "path": "src/prompts/chat/presentation-context.md",
@@ -6944,7 +6956,7 @@
     },
     {
       "path": "src/storage/governed_file_io.py",
-      "sha256": "8652a9013443601df8e2c0528454f345897c32405c897e9a48822b0168ca9bc2"
+      "sha256": "035b1692455d415bd87bebc51bd4922f96b86f81527d512815d7ccef1bec11ff"
     },
     {
       "path": "src/storage/governed_frame_finding_correction_store.py",
@@ -7260,7 +7272,7 @@
     },
     {
       "path": "src/storage/workspace_artifact_blob_store.py",
-      "sha256": "355e772686e692f04bd405b745334f98293bb96b36294ec7c1622a08f22cb461"
+      "sha256": "89a956b44ffd4e7a3d2a8d377766391b94c55d04a361f8d12510225126cbfd3b"
     },
     {
       "path": "src/type_system.py",

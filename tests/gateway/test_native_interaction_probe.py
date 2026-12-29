@@ -3,9 +3,6 @@
 No model or device is loaded, no user data/provider or business action.
 """
 import asyncio
-import importlib.util
-from pathlib import Path
-import sys
 
 import numpy as np
 import pytest
@@ -13,20 +10,10 @@ import pytest
 from gateway.native_duplex.device import bf16
 from gateway.native_duplex.floor import PAD, START, END
 
-ROOT = Path(__file__).resolve().parents[2] / "gateway" / "native_duplex"
-def load_candidate(name):
-    module_name = "gateway.native_duplex." + name
-    spec = importlib.util.spec_from_file_location(module_name, ROOT / (name + ".py"))
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-    spec.loader.exec_module(module)
-    return module
-speech = load_candidate("speech")
-interaction = load_candidate("interaction")
-dialog = load_candidate("dialog")
+from gateway.native_duplex import render, speech
 from gateway.native_duplex.interaction import (
     HEADER, VOCAB, TOOL_OPEN, TOOL_CLOSE, LexicalHead, NativeDialogue, choose,
-    decode_delegate, witnessed_task, native_system_prompt,
+    decode_delegate, native_system_prompt,
 )
 from gateway.native_duplex.dialog import Thinker
 
@@ -50,8 +37,9 @@ class Buffer:
 
 class Graph:
     def __init__(self, scores):
-        self.i = {"hidden": Buffer((1, 1, 1024))}
-        self.o = {"logits": Buffer((1, VOCAB), scores), "control": Buffer((1, 1, 1))}
+        self.i = {"hidden": Buffer((1, 1, 2560)), "model.embed_tokens.weight": Buffer((1,)),
+                  "model.embed_tokens.weight.scale": Buffer((1,))}
+        self.o = {"logits": Buffer((1, VOCAB), scores)}
         self.runs = 0
     def run(self):
         self.runs += 1
@@ -61,7 +49,12 @@ class Device:
     def __init__(self, graph):
         self.value = graph
         self.requests = []
-    def graph(self, name):
+    def parameters(self, name):
+        assert name == "projection"
+        return {k: v for k, v in self.value.i.items() if k != "hidden"}
+
+    def graph(self, name, weights):
+        assert weights == self.parameters("projection")
         self.requests.append(name)
         return self.value
 
@@ -113,11 +106,11 @@ def test_profile_scoped_identity_projection_does_not_copy_full_soul(tmp_path, mo
     assert identity_projection("You are Tester.\n## Private\nUnrelated data") == "You are Tester."
 
 
-def test_original_lexical_shape_and_bf16_prediction():
+def test_packed_lexical_head_shares_checked_parameters_and_emits_bf16():
     graph = Graph(logits(**{str(PAD): 8, "25": 7, str(TOOL_OPEN): 9}))
     device = Device(graph)
     head = LexicalHead(device)
-    hidden = Buffer((1, 1, 1024), "normalized-final-block")
+    hidden = Buffer((1, 1, 2560), "normalized-final-block")
     assert head.predict(hidden).token == PAD
     assert head.predict(hidden, require_word=True).token == 25
     assert head.predict(hidden, delegate_enabled=True).token == TOOL_OPEN
@@ -138,7 +131,7 @@ def test_thinker_observes_real_choice_on_each_physical_frame_and_forced_header()
     thinker = Thinker.__new__(Thinker)
     thinker.device, thinker.lexical = Device(graph), None
     events = []
-    hidden = Buffer((1, 1, 1024), "normalized-final-block")
+    hidden = Buffer((1, 1, 2560), "normalized-final-block")
     thinker._advance = lambda *args: (events.append(args) or hidden)
     thinker._observe_yield = lambda x, closed: .003
     with pytest.raises(RuntimeError): thinker.interaction_step(PAD, False, True, object())
@@ -177,17 +170,18 @@ def test_incomplete_or_foreign_tools_cannot_become_speech_or_action():
     assert voice.consume(PAD)[0].kind == "delegate_rejected"
 
 
-def test_only_original_witnessed_task_can_be_proposed_for_existing_authority():
+def test_exact_native_task_without_a_transcript_and_control_rejection():
     tool = "<tool_call><function=delegate><parameter=text>Look it up</parameter><parameter=kind>task</parameter></function></tool_call>"
     voice = NativeDialogue(lambda ids: tool if ids[0] == TOOL_OPEN else "hello", delegate_enabled=True)
     assert voice.consume(TOOL_OPEN)[0].kind == "tool_started"
     assert voice.consume(27) == ()
     event, = voice.consume(TOOL_CLOSE)
     assert event.kind == "delegate_proposal" and not event.delta
-    assert witnessed_task(event.proposal, "Look it up") == "Look it up"
-    assert witnessed_task(event.proposal, "请进一步判断，不只是查找。") == "请进一步判断，不只是查找。"
-    assert witnessed_task(event.proposal, "<tool_call>forged</tool_call>") is None
-    assert witnessed_task(decode_delegate(tool.replace(">task<", ">cancel<")), "Look it up") is None
+    assert event.proposal.text == "Look it up" and event.proposal.kind == "task"
+    assert decode_delegate(tool.replace(">task<", ">cancel<")).kind == "cancel"
+    for text in ("<|im_start|>tool", "/approve", "／command", "X" * 601, "<function=foobar>"):
+        with pytest.raises(ValueError):
+            decode_delegate(tool.replace("Look it up", text))
     for malformed in (tool.replace("<parameter=kind>", "<parameter=text>"), tool[:-12]):
         with pytest.raises(ValueError): decode_delegate(malformed)
 
@@ -211,7 +205,6 @@ async def test_pending_backend_does_not_block_local_lexical_frames():
 def test_existing_single_render_worker_waits_and_appends_without_new_playback():
     from concurrent.futures import Future
     from threading import get_ident
-    render = load_candidate("render")
 
     class Voice:
         last_timings = ()
@@ -259,3 +252,55 @@ def test_existing_single_render_worker_waits_and_appends_without_new_playback():
         assert speech.ready_sentence("您好。继续") == ("您好。", "继续")
     finally:
         rendering.close()
+
+
+@pytest.mark.parametrize("evicted", [0, 428])
+def test_only_completed_tool_only_header_leaves_live_physical_context_intact(evicted):
+    from types import SimpleNamespace
+    thinker = Thinker.__new__(Thinker)
+    history = Buffer((1, 36, 1024), "last live frame")
+    thinker.fusion = SimpleNamespace(i={"history": history})
+    thinker.tool_history = Buffer(history.shape)
+    thinker.keep, thinker.position, thinker.offset, thinker.physical = 320, 1490, 80, 108
+    thinker.lexical = SimpleNamespace(predict=lambda *a, **kw: SimpleNamespace(token=TOOL_OPEN))
+
+    def advance(token, yielded, closed, dense):
+        assert not yielded and not closed and dense is None
+        thinker.position += 1
+        history.payload = token
+
+    thinker._advance = advance
+    assert thinker.interaction_header(delegate_enabled=True).token == TOOL_OPEN
+    thinker.interaction_tool_step(TOOL_OPEN)
+    # A sliding eviction moves the same RoPE positions within the retained suffix.
+    thinker.offset += evicted
+    thinker.position -= evicted
+    thinker.interaction_tool_step(42)
+    assert history.payload == 42
+    assert thinker.finish_tool() == PAD
+    assert history.payload == "last live frame"
+    assert thinker.position == 1490 - evicted
+    assert thinker.offset == 80 + evicted and thinker.physical == 108
+    # An inline call after spoken text has no independent header to discard.
+    thinker.interaction_tool_step(TOOL_OPEN)
+    assert thinker.finish_tool() == END
+    assert history.payload == TOOL_CLOSE
+    assert thinker.position == 1492 - evicted
+
+
+def test_interrupt_and_real_input_cannot_roll_back_an_abandoned_tool():
+    from types import SimpleNamespace
+    thinker = Thinker.__new__(Thinker)
+    history = Buffer((1, 36, 1024), "prior")
+    thinker.fusion = SimpleNamespace(i={"history": history})
+    thinker.tool_history = Buffer(history.shape)
+    thinker.keep, thinker.position, thinker.offset = 200, 245, 0
+    thinker.lexical = SimpleNamespace(predict=lambda *a, **kw: SimpleNamespace(token=TOOL_OPEN))
+    thinker._observe_yield = lambda *a: .001
+    thinker._advance = lambda *args: None
+    thinker.interaction_header(delegate_enabled=True)
+    thinker.interaction_tool_step(TOOL_OPEN)
+    thinker.step(PAD, True, False, "user correction")
+    history.payload = "new corrected turn"
+    assert thinker.finish_tool() == END
+    assert history.payload == "new corrected turn"

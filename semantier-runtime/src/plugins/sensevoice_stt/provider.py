@@ -85,11 +85,9 @@ class SenseVoiceProvider(TranscriptionProvider):
         except (ImportError, ValueError, OSError):
             return False
 
-    def _recognizer(self, *, duplex=False):
+    def _recognizer(self):
         path = self._asset_dir()
-        # The foreground Desktop duplex lease runs a local check in parallel
-        # with the native audio clock. Keep batch and dictation policy intact.
-        threads = 6 if duplex else (4 if _is_cpu_distribution() else 1)
+        threads = 4 if _is_cpu_distribution() else 1
         key = (str(path), threads, 'auto', False, tuple((name, (path/name).stat().st_size,
                                 (path/name).stat().st_mtime_ns) for name in ASSETS))
         if self._key == key and self._model is not None:
@@ -109,14 +107,6 @@ class SenseVoiceProvider(TranscriptionProvider):
         rec = sherpa_onnx.OfflineRecognizer.from_sense_voice(
             model=str(path/'model.int8.onnx'), tokens=str(path/'tokens.txt'),
             num_threads=threads, provider='cpu', language='auto', use_itn=False)
-        if duplex:
-            # Pay the first CPU graph execution cost before Desktop reports
-            # ready. This private stream has no microphone or session input.
-            import numpy as np
-
-            warmup = rec.create_stream()
-            warmup.accept_waveform(16000, np.zeros(32 * 1280, dtype=np.float32))
-            rec.decode_stream(warmup)
         self._model, self._key = rec, key
         return rec
 

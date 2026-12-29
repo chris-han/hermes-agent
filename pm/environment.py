@@ -263,7 +263,8 @@ def _base_environment(env: Mapping[str, str] | None = None) -> dict[str, str]:
 def managed_environment(destination: Path, *, python: Path | None = None,
                         cache: Path | None = None, env: Mapping[str, str] | None = None,
                         offline: bool = False, explicit: bool = False,
-                        output: TextIO | None = None, realize: bool = True) -> PythonEnvironment:
+                        output: TextIO | None = None, realize: bool = True,
+                        copy_files: bool = False) -> PythonEnvironment:
     from pm._uv import _toolchain
     from pm.packages import uv_cache_dir
 
@@ -280,7 +281,7 @@ def managed_environment(destination: Path, *, python: Path | None = None,
     return PythonEnvironment(
         uv=uv, python=python,
         destination=destination.absolute(), cache=uv_cache_dir() if cache is None else cache.absolute(),
-        env=build_env, offline=offline, output=output,
+        env=build_env, offline=offline, output=output, copy_files=copy_files,
     )
 
 
@@ -311,6 +312,7 @@ class PythonEnvironment:
     offline: bool = False
     output: TextIO | None = None
     no_config: bool = False
+    copy_files: bool = False
 
     @property
     def executable(self) -> Path:
@@ -338,6 +340,10 @@ class PythonEnvironment:
         # or the venv it writes would record the extended-length one in pyvenv.cfg.
         env.update(UV_PYTHON=native(self.python), UV_PROJECT_ENVIRONMENT=native(self.destination),
                    UV_CACHE_DIR=native(self.cache), UV_PYTHON_DOWNLOADS="never")
+        if self.copy_files:
+            # Sealed payloads must own their bytes even when uv's cache is on
+            # the same volume. Ambient UV_* settings were stripped above.
+            env["UV_LINK_MODE"] = "copy"
         with tempfile.TemporaryDirectory(prefix="pm-uv-config-") as config:
             env.update(XDG_CONFIG_HOME=config, XDG_CONFIG_DIRS=config)
             command = [native(self.uv), *map(native, args)]

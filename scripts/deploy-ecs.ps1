@@ -38,7 +38,8 @@
   -ChannelRecoveryMsix binds the signed ECS predecessor separately when a local pilot is newer than the published channel.
   -ToolingQualification <signed JSON> allows only the versioned same-run v129 tooling transition.
   The detached <JSON>.p7s must be signed by the pinned release authority; saved inputs stay immutable.
-  -BuildSource must equal <selected Output>\source; detached worktrees share Hermes objects.
+  Local Prod and unsigned Prod reuse an exclusive desktop-native-x64\source checkout.
+  Other modes use <selected Output>\source. Both share Hermes Git objects.
   -Latest consumes source already published by WSL: native Git fetches origin/main,
   fast-forwards Runtime only, and checks out the exact Hermes gitlink. Dirty or
   divergent Windows source is preserved and refused for WSL reconciliation.
@@ -152,6 +153,7 @@ $script:ExplicitSshTarget = $PSBoundParameters.ContainsKey('SshTarget')
 $script:ExplicitBuildId = $PSBoundParameters.ContainsKey('BuildId')
 $script:releaseEnvironment = @{}
 $script:sourceLease = $null
+$script:retainedLease = $null
 $script:sourceOwner = $null
 $script:sourceRecreated = $false
 $script:nativePreflight=$null
@@ -635,7 +637,8 @@ function Read-LocalCommitReservation($Record) {
   }
   if($Record.stage -cnotin @('reserved','built') -or $Record.commit -cne $Commit -or
     $Record.version -cnotmatch '^0\.0\.[1-9][0-9]*$' -or [Version]$Record.version -gt [Version]'0.0.65535' -or
-    $Record.source -ine $BuildSource -or $Record.source -ine (Get-DeploymentPath $Output 'source') -or
+    $Record.source -ine $BuildSource -or
+    ($Record.source -ine (Get-DeploymentPath $Output 'source') -and $Record.source -ine (Get-RetainedSourcePath $Output)) -or
     $Record.publicBase -cne $PublicBase -or $Record.cache -ine $BuildCache){
     throw 'Local recovery reservation identity mismatch.'
   }
@@ -838,19 +841,95 @@ function Assert-NoReparseAncestor([string]$Path) {
     $cursor=[IO.Path]::GetDirectoryName($cursor)
   }
 }
-function Set-RunBuildSource {
+function Get-RetainedSourcePath([string]$Run) {
+  return (Join-Path ([IO.Path]::GetDirectoryName($Run)) 'desktop-native-x64\source')
+}
+function Save-RetainedOwner($Owner,[string]$State,[string]$From) {
+  if(!$script:retainedLease){throw 'Cross-version source lease missing.'}
+  $journal=Join-Path (Split-Path -Parent $Owner.source) 'owner.json'
+  foreach($item in @($journal,($journal+'.tmp'),($journal+'.previous'))){
+    Assert-NoReparseAncestor $item
+    if((Test-Path -LiteralPath $item) -and (Get-Item -LiteralPath $item -Force).LinkType){throw 'Linked source ownership record.'}
+  }
+  Save-Json ([ordered]@{state=$State;owner=$Owner;from=$From;at=[DateTime]::UtcNow.ToString('o')}) $journal
+}
+function Open-RetainedSource($Owner) {
+  # Keep absolute editable paths stable. Every invocation also holds the per-run
+  # lease through packaging, signing and acceptance. No object/database copies.
+  $source=$Owner.source
+  if($source -ine (Get-RetainedSourcePath $Output) -or !$script:sourceLease){throw 'Expected the local retained source and run lease.'}
+  $root=Split-Path -Parent $source
+  Assert-NoReparseAncestor $root
+  $null=[IO.Directory]::CreateDirectory($root)
+  $lock=Join-Path $root '.source.lock'
+  $journal=Join-Path $root 'owner.json'
+  Assert-NoReparseAncestor $lock
+  $script:retainedLease=[IO.File]::Open($lock,'OpenOrCreate','ReadWrite','None')
+  Assert-NoReparseAncestor $journal
+  $from=''
+  if(Test-Path -LiteralPath $journal -PathType Leaf){
+    $record=Get-Content -LiteralPath $journal -Raw | ConvertFrom-Json -ErrorAction Stop
+    $last=$record.owner
+    if($record.state -cnotin @('active','idle') -or !$last -or
+       !(Test-DeploymentDirectoryName $last.run) -or
+       [IO.Path]::GetDirectoryName($last.run) -ine [IO.Path]::GetDirectoryName($Output) -or
+       $last.commit -cnotmatch '^[a-f0-9]{40}$' -or
+       ($record.state -ceq 'active' -and ($last.run -ine $Output -or $last.commit -cne $Owner.commit))){
+      throw 'Unproven cross-run ownership or interrupted prior run. Resume its exact run before transfer.'
+    }
+    Assert-SourceOwner $last $source $last.commit $last.run
+    $priorLog=Get-DeploymentPath $last.run 'checkpoints.jsonl'
+    Assert-NoReparseAncestor $priorLog
+    $prior=Read-SourceOwner $priorLog
+    Assert-SourceOwner $prior $source $last.commit $last.run
+    if($prior.pid -ne $last.pid -or $prior.started -ne $last.started){
+      # A retry can exit between appending its checkpoint and atomically
+      # replacing the journal. Only the same inactive run may close the gap.
+      if($last.run -ine $Output){throw 'Retained owner no longer matches its run.'}
+      Assert-StageInactive $prior
+      $witness=Read-SourceOwner $priorLog $last
+      Assert-SourceOwner $witness $source $last.commit $last.run
+    }
+    Assert-StageInactive $last
+    if(Test-Path -LiteralPath $source){
+      Assert-NoReparseAncestor (Join-Path $source '.git')
+      $from=Get-SourceGit $source @('rev-parse','HEAD')
+      if($from -cne $last.commit -and !($record.state -ceq 'active' -and $from -ceq $record.from)){
+        throw 'Unexpected retained Git revision.'
+      }
+      $null=Assert-RegisteredSource $source $from
+      if(Get-SourceGit $source @('-c','core.autocrlf=false','status','--porcelain','--untracked-files=all')){
+        throw 'Dirty retained checkout. Preserve it for inspection.'
+      }
+    } elseif($record.state -ceq 'idle' -or $record.from){
+      throw 'Retained checkout missing. Preserve its ownership evidence.'
+    }
+  } elseif(@(Get-ChildItem -LiteralPath $root -Force | Where-Object {$_.Name -ne '.source.lock'}).Count){
+    throw 'Unowned retained checkout. Preserve it for inspection.'
+  }
+  if(!$from -and (Get-SourceRegistration $source $Owner.commit)){throw 'Retained registration exists without a checkout.'}
+  Write-RunEvent @{type='source-owner';owner=$Owner}
+  Save-RetainedOwner $Owner 'active' $from
+  if($from -and $from -cne $Owner.commit){
+    Run 'git.exe' @('-C',$source,'-c','core.autocrlf=false','checkout','--detach','--no-overwrite-ignore',$Owner.commit,'--')
+    $script:sourceRecreated=$true
+  }
+  Write-RunEvent @{type='source-transfer';previous=$from;commit=$Owner.commit;source=$source;at=[DateTime]::UtcNow.ToString('o')}
+}
+function Set-RunBuildSource([switch]$Reuse) {
   $run=Assert-LocalWindowsPath $Output
   $work=[IO.Path]::GetFullPath('D:\repo\deliverables\work')
   if([IO.Path]::GetDirectoryName($run) -ine $work -or !(Test-DeploymentDirectoryName $run)){
     throw 'Commit builds require an approved release directory directly under D:\repo\deliverables\work.'
   }
-  $expected=Join-Path $run 'source'
-  if($BuildSource -and [IO.Path]::GetFullPath($BuildSource) -ine $expected){throw '-BuildSource must equal the selected run Output\source.'}
+  $expected=if($Reuse){Get-RetainedSourcePath $run}else{Join-Path $run 'source'}
+  if($BuildSource -and [IO.Path]::GetFullPath($BuildSource) -ine $expected){throw 'BuildSource differs from the selected source layout.'}
   Assert-NoReparseAncestor $expected
   foreach($protected in @($Repository,$BuildCache,$VersionState,$SetupExe,$UserProfile,$CredentialsEnv,$AcceptanceNodeModules,$BuildPython,$Node,$SignTool)){
     if(!$protected){continue}
     $full=[IO.Path]::GetFullPath($protected)
-    if($full -ieq $run -or $full.StartsWith($run+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){
+    if($full -ieq $run -or $full.StartsWith($run+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase) -or
+        $full -ieq $expected -or $full.StartsWith($expected+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){
       throw 'Source retirement cannot contain a protected source/cache/ledger/release input.'
     }
   }
@@ -1013,17 +1092,20 @@ function Remove-SupersededUnsignedInput([string]$Run) {
   } finally {foreach($lease in $leases){$lease.Dispose()}}
 }
 
-function Read-SourceOwner([string]$Log=$script:statusLog) {
+function Read-SourceOwner([string]$Log=$script:statusLog,$Witness=$null) {
   $last=$null
   foreach($line in [IO.File]::ReadLines($Log)){
     if($line -notmatch '"type"\s*:\s*"source-owner"\s*[,}]'){continue}
     try{$event=$line | ConvertFrom-Json -ErrorAction Stop}catch{continue}
-    if($event.type -ceq 'source-owner'){$last=$event.owner}
+    if($event.type -ceq 'source-owner' -and (!$Witness -or
+       ($event.owner.pid -eq $Witness.pid -and $event.owner.started -eq $Witness.started))){
+      $last=$event.owner
+    }
   }
   return $last
 }
-function Assert-SourceOwner($Owner,[string]$Source,[string]$Revision) {
-  if(!$Owner -or $Owner.kind -cne 'native-git-worktree-v1' -or $Owner.run -ine $Output -or
+function Assert-SourceOwner($Owner,[string]$Source,[string]$Revision,[string]$Run=$Output) {
+  if(!$Owner -or $Owner.kind -cne 'native-git-worktree-v1' -or $Owner.run -ine $Run -or
     $Owner.source -ine $Source -or $Owner.repository -ine $Repository -or $Owner.cache -ine $BuildCache -or $Owner.commit -cne $Revision){
     throw 'Source ownership differs; preserve the foreign stage and inspect the run.'
   }
@@ -1220,6 +1302,7 @@ function Restore-OwnedSourceResidue($Owner,[string]$Source,[string]$Revision) {
 }
 function Initialize-LocalBuildSource([string]$Source,[string]$Revision) {
   if($WhatIfPreference){return}
+  $preparing=Start-DeploymentTimer
   if($Revision -cnotmatch '^[a-f0-9]{40}$'){throw 'Exact source SHA required.'}
   if($Source -ine $BuildSource){throw 'Stage must be the selected run source.'}
   Assert-NoReparseAncestor $Source
@@ -1231,9 +1314,10 @@ function Initialize-LocalBuildSource([string]$Source,[string]$Revision) {
     $script:sourceLease=[IO.File]::Open($lock,'OpenOrCreate','ReadWrite','None')
     if(!(Test-Path -LiteralPath $script:statusLog)){[IO.File]::WriteAllText($script:statusLog,'')}
     Assert-NoReparseAncestor $script:statusLog
+    $retained=$Source -ieq (Get-RetainedSourcePath $Output)
     $previous=Read-SourceOwner
     if($previous){Assert-SourceOwner $previous $Source $Revision;Assert-StageInactive $previous}
-    elseif((Test-Path -LiteralPath $Source) -or (Get-Item -LiteralPath $script:statusLog).Length -gt 0 -or
+    elseif((!$retained -and (Test-Path -LiteralPath $Source)) -or (Get-Item -LiteralPath $script:statusLog).Length -gt 0 -or
       @(Get-ChildItem -LiteralPath $Output -Force | Where-Object {$_.Name -notin @('.source.lock','checkpoints.jsonl') -and !(
           (Get-ReleaseDirectoryVersion $Output) -and $_.Name -in @('packaging','product','records','baseline') -and
           !@(Get-ChildItem -LiteralPath $_.FullName -Force | Where-Object {
@@ -1241,19 +1325,21 @@ function Initialize-LocalBuildSource([string]$Source,[string]$Revision) {
           }).Count)}).Count){
       throw 'Occupied run/source has no workflow ownership; preserve it.'
     }
-    if($previous -and ((Test-Path -LiteralPath (Get-DeploymentPath $Output 'source-residue')) -or
+    if(!$retained -and $previous -and ((Test-Path -LiteralPath (Get-DeploymentPath $Output 'source-residue')) -or
       ((Test-Path -LiteralPath $Source) -and !(Test-Path -LiteralPath (Join-Path $Source '.git'))))){
       if(Get-AuthenticatedToolingContinuation){Restore-ToolingContinuationResidue $previous $Source $Revision}
       else {Restore-OwnedSourceResidue $previous $Source $Revision}
     }
-    if(Test-Path -LiteralPath $Source){
+    if(!$retained -and (Test-Path -LiteralPath $Source)){
       $null=Assert-RegisteredSource $Source $Revision
       if(Get-SourceGit $Source @('status','--porcelain','--untracked-files=all')){throw 'Recovered stage has source changes; preserve and inspect.'}
     }
     $self=Get-Process -Id $PID
-    $script:sourceOwner=[ordered]@{kind='native-git-worktree-v1';run=$Output;source=$Source;repository=$Repository;
+    $owner=[ordered]@{kind='native-git-worktree-v1';run=$Output;source=$Source;repository=$Repository;
       commit=$Revision;cache=$BuildCache;pid=$PID;started=$self.StartTime.ToUniversalTime().ToString('o')}
-    Write-RunEvent @{type='source-owner';owner=$script:sourceOwner}
+    if($retained){Open-RetainedSource $owner}
+    else{Write-RunEvent @{type='source-owner';owner=$owner}}
+    $script:sourceOwner=$owner
   }
   Assert-SourceOwner $script:sourceOwner $Source $Revision
   if(Test-Path -LiteralPath $Source){
@@ -1263,7 +1349,10 @@ function Initialize-LocalBuildSource([string]$Source,[string]$Revision) {
   } else {
     # Repair only this owned, exact-SHA registration after an interrupted
     # retirement. Never prune unrelated registrations.
-    if(Get-SourceRegistration $Source $Revision){Run 'git.exe' @('-C',$Repository,'worktree','remove','--force',$Source)}
+    if(Get-SourceRegistration $Source $Revision){
+      if($script:retainedLease){throw 'Shared worktree registration cannot be retired during preparation.'}
+      Run 'git.exe' @('-C',$Repository,'worktree','remove','--force',$Source)
+    }
     Run 'git.exe' @('-C',$Repository,'-c','core.autocrlf=false','worktree','add','--detach',$Source,$Revision)
     # A submodule repository can carry a maintained-checkout core.worktree in
     # its common config. Give this linked stage its own root before validating
@@ -1275,7 +1364,8 @@ function Initialize-LocalBuildSource([string]$Source,[string]$Revision) {
     $script:sourceRecreated=$true
   }
   $common=Assert-RegisteredSource $Source $Revision
-  Write-RunEvent @{type='source-verified';source=$Source;commit=$Revision;commonDir=$common;binding=$script:SourceBinding}
+  Write-RunEvent @{type='source-verified';source=$Source;commit=$Revision;commonDir=$common;binding=$script:SourceBinding;
+    operation=(Stop-DeploymentTimer $preparing)}
 }
 function Remove-FailedPreparationFiles([string]$Run,[string]$Revision,[switch]$Unpacked) {
   # Reclaim only ignored generated files of an unpublished failed preparation.
@@ -1381,6 +1471,11 @@ function Remove-OwnedBuildSource {
       $null=Assert-RegisteredSource $BuildSource $Commit
       $trackedChanges=Get-SourceGit $BuildSource @('status','--porcelain','--untracked-files=no')
       if($trackedChanges){throw 'Owned build worktree has tracked changes.'}
+      if($BuildSource -ieq (Get-RetainedSourcePath $Output)){
+        if(Get-SourceGit $BuildSource @('status','--porcelain','--untracked-files=all')){throw 'Untracked work in retained source.'}
+        Save-RetainedOwner $script:sourceOwner 'idle' $Commit
+        return 'RETAINED'
+      }
       Run 'git.exe' @('-C',$Repository,'worktree','remove','--force',$BuildSource)
     }
     $listed=Get-SourceGit $Repository @('worktree','list','--porcelain')
@@ -1748,9 +1843,20 @@ function Save-Json($Value, [string]$Path) {
   [IO.File]::WriteAllText($temporary, (ConvertTo-Json -InputObject $Value -Depth 32), $utf8)
   if ([IO.File]::Exists($Path)) {[IO.File]::Replace($temporary,$Path,$Path+'.previous')} else {[IO.File]::Move($temporary,$Path)}
 }
-function Complete-Checkpoint([string]$Stage) {
+function Start-DeploymentTimer {
+  return @{startedAt=[DateTime]::UtcNow.ToString('o');clock=[Diagnostics.Stopwatch]::StartNew()}
+}
+function Stop-DeploymentTimer($Timer) {
+  $Timer.clock.Stop()
+  return @{startedAt=$Timer.startedAt;seconds=[math]::Round($Timer.clock.Elapsed.TotalSeconds,3)}
+}
+function Complete-Checkpoint([string]$Stage,[hashtable]$Operation) {
+  # A checkpoint interval can include earlier build work or a resumed check.
+  # Only time the concrete operation when this invocation executed it.
   $seconds=[math]::Round($script:milestoneClock.Elapsed.TotalSeconds,3)
-  Write-RunEvent @{type='milestone-timing';stage=$Stage;seconds=$seconds;mode=$BuildMode;at=[DateTime]::UtcNow.ToString('o')}
+  $timing=@{type='milestone-timing';stage=$Stage;seconds=$seconds;mode=$BuildMode;at=[DateTime]::UtcNow.ToString('o')}
+  if($Operation){$timing.operation=$Operation}
+  Write-RunEvent $timing
   Report-Status ("Milestone {0}: {1:N3}s since previous checkpoint" -f $Stage,$seconds)
   $script:milestoneClock.Restart()
   Save-Json $receipt (Get-DeploymentPath $Output 'result.json')
@@ -2476,7 +2582,25 @@ function Initialize-PinnedWorkspaceAgentDependencies {
   if($LASTEXITCODE -ne 0 -or $tracked){throw 'Shared renderer Agent checkout has tracked changes.'}
   $driver=Join-Path $agent 'scripts/build/node-deps.mjs'
   if(!(Test-Path -LiteralPath $driver -PathType Leaf)){throw 'Pinned Agent dependency driver is missing.'}
-  Run $Node @($driver,'--source',$agent,'--reuse','--workspace','apps/desktop','--workspace','ui-tui','--workspace','web')
+  # VS replaces PATH. Use the same PM-pinned npm as the isolated builder.
+  $lock=Get-Content -LiteralPath (Join-Path $agent 'pm\lock.json') -Raw | ConvertFrom-Json
+  $npmVersion=$lock.packages.npm.version
+  $npm=Join-Path $BuildCache "tools\npm-$npmVersion-win32-x64\node_modules\npm"
+  $cli=Join-Path $npm 'bin\npm-cli.js'
+  $manifest=Join-Path $npm 'package.json'
+  Assert-NoReparseAncestor $cli
+  Assert-NoReparseAncestor $manifest
+  if(!(Test-Path -LiteralPath $cli -PathType Leaf) -or !(Test-Path -LiteralPath $manifest -PathType Leaf) -or
+     (Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).version -cne $npmVersion){
+    throw "Pinned npm $npmVersion is missing or inconsistent in the Desktop tool cache."
+  }
+  $savedNpm=$env:NPM_EXECPATH
+  try{
+    $env:NPM_EXECPATH=$cli
+    Run $Node @($driver,'--source',$agent,'--reuse','--workspace','apps/desktop','--workspace','ui-tui','--workspace','web')
+  }finally{
+    $env:NPM_EXECPATH=$savedNpm
+  }
   # Probe the actual cross-checkout importer rather than the build working dir.
   $probe="const p=require('node:path'),root=process.argv[1],resolved=require('node:module').createRequire(p.join(root,'apps/desktop/src/components/asimov/asimov-allocated-rail.tsx')).resolve('@phosphor-icons/react'),rel=p.relative(root,resolved);if(p.isAbsolute(rel)||rel.split(p.sep)[0]==='..')throw Error('Shared renderer dependency escaped pinned Agent checkout')"
   Run $Node @('-e',$probe,$agent)
@@ -2580,6 +2704,7 @@ function Initialize-CommitInputs($record,$ElectronIdentity) {
     Report-Status 'Preparing dependencies through the existing native builder; its receipts determine cache HIT/MISS.'
     $electronArgs=@()
     if($ElectronIdentity){$electronArgs=@('--electron-dist',$ElectronIdentity.path)}
+    if($source -ieq (Get-RetainedSourcePath $Output)){$electronArgs+='--clean'}
     Run $BuildPython (@('-B',$builder,'--repo',$source,'--channel-request',$record.request,'--variant','bundled',
       '--prepare-only','--work',(Split-Path -Parent $record.prepared),'--cache',$BuildCache)+$electronArgs)
   }
@@ -2923,7 +3048,8 @@ if($Commit){
       }
     }
   }
-  Set-RunBuildSource
+  $reuse=$BuildMode -ceq 'Prod' -and ($BuildOnly -or (Test-LocalCommitRecoveryMode))
+  Set-RunBuildSource -Reuse:$reuse
 }
 if($DesktopOnly){
   if(!$Commit){throw '-DesktopOnly requires an exact -Commit.'}
@@ -3139,6 +3265,7 @@ Write-RunEvent @{type='checkpoint';stage='resume-ready';binding=$script:runBindi
 try {
   Save-Json $receipt (Get-DeploymentPath $Output 'result.json')
   $signed=Get-DeploymentPath $Output 'SemantierAgent.msix'
+  $signingTime=$null
   Report-Status $(if($ForwardOnly){'Verifying and copying the existing signed MSIX.'}else{'Signing and verifying the distribution MSIX copy.'})
   if($script:checkpoints.ContainsKey('signed')) {
     if($BuildMode -eq 'Prod' -and (Hash $signed) -cne $receipt.sha256){throw 'Checkpoint signed MSIX hash changed.'}
@@ -3148,12 +3275,16 @@ try {
     Require-Signature $Msix
     Copy-Item -LiteralPath $Msix -Destination $signed
     if((Hash $signed) -cne $ExpectedInputSha256){throw 'Copied signed MSIX differs from verified input.'}
-  } else {Sign-Copy $Msix $signed}
+  } else {
+    $signing=Start-DeploymentTimer
+    Sign-Copy $Msix $signed
+    $signingTime=Stop-DeploymentTimer $signing
+  }
   $hash=Hash $signed
   $receipt.signedMsix=$signed; $receipt.sha256=$hash
   $sidecar=$signed+'.sha256'
   [IO.File]::WriteAllText($sidecar, "$hash  $([IO.Path]::GetFileName($signed))`n",[Text.Encoding]::ASCII)
-  Complete-Checkpoint 'signed'
+  Complete-Checkpoint 'signed' $signingTime
 
   # Setup has its own release run; routine MSIX publication never builds it.
   . (Join-Path $PSScriptRoot 'deploy-ecs-channel1.ps1')
@@ -3215,6 +3346,7 @@ try {
   Complete-Checkpoint 'backup'
   }
   Report-Status 'Preparing clean local installation; preserving the backed-up user profile.'
+  $installTime=$null
   if(!$script:checkpoints.ContainsKey('installed')) {
     $existing=@(Get-AppxPackage -Name $identity)
     $volumes=@(Get-AppxVolume)
@@ -3227,12 +3359,15 @@ try {
     if($BuildMode -eq 'Prod' -and (Test-Path -LiteralPath $backup)){Preserve-Databases 'verify'}
     Report-Status ('Installing on explicit AppX volume: '+$installVolume[0].PackageStorePath)
     if($LocalOnly){
+      $installing=Start-DeploymentTimer
       Install-LocalPilotPackage $signed $installVolume[0]
     } else {
       Remove-ExistingAcceptancePackage
       Complete-Checkpoint 'uninstalled'
+      $installing=Start-DeploymentTimer
       Add-AppxPackage -Path $signed -Volume $installVolume[0] -ForceApplicationShutdown -ForceUpdateFromAnyVersion
     }
+    $installTime=Stop-DeploymentTimer $installing
   }
   if($BuildMode -eq 'Prod'){
   $registered=@(Get-AppxPackage -Name $identity)
@@ -3245,7 +3380,7 @@ try {
   } finally {$archive.Dispose()}
   if ((Hash (Join-Path $registered[0].InstallLocation 'AppxSignature.p7x')) -cne $expectedSignature) {throw 'Windows retained different same-version package bytes.'}
   $receipt.installedSignature=$expectedSignature
-  Complete-Checkpoint 'installed'
+  Complete-Checkpoint 'installed' $installTime
   if(!$ExpressLocalUpdate){
   $binding=Get-DeploymentPath $Output 'installed-binding.json';$uiOutput=Join-Path $Output ('acceptance-'+[Guid]::NewGuid().ToString('N'))
   # Isolated credential/profile state needs the same private NTFS DACL as native
@@ -3277,7 +3412,7 @@ try {
   Save-Json $receipt (Get-DeploymentPath $Output 'result.json')
   Complete-Checkpoint 'local'
   } else {
-    $receipt.localAcceptance='SKIPPED_BETA';Complete-Checkpoint 'installed';Complete-Checkpoint 'local'
+    $receipt.localAcceptance='SKIPPED_BETA';Complete-Checkpoint 'installed' $installTime;Complete-Checkpoint 'local'
   }
   } elseif($BuildMode -eq 'Prod') {
     $registered=@(Get-AppxPackage -Name $identity)
@@ -3480,6 +3615,7 @@ try {
       }
     }
   } finally {
+    if($script:retainedLease){$script:retainedLease.Dispose();$script:retainedLease=$null}
     if($script:sourceLease){$script:sourceLease.Dispose();$script:sourceLease=$null}
     foreach($name in $script:releaseEnvironment.Keys){
       if($null -eq $script:releaseEnvironment[$name]){[Environment]::SetEnvironmentVariable($name,[NullString]::Value,'Process')}

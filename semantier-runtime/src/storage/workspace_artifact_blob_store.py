@@ -1,19 +1,43 @@
 """Workspace-stable original bytes; callers supply governed context and limits."""
 
-from contextlib import contextmanager
-from datetime import datetime, timedelta
 import hashlib
+import json
 import os
-from pathlib import Path
 import re
 import stat
+import zipfile
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from pathlib import Path
 from typing import BinaryIO
 from uuid import uuid4
-import zipfile
 from xml.etree import ElementTree
 
 from agents.auth_session import RequestContext
 from contracts.ontology_workbench_context import StagedWorkspaceArtifactV1
+
+
+def _regular_file(metadata):
+    return stat.S_ISREG(metadata.st_mode) and not (
+        os.name == "nt" and metadata.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def _sync_parent(parent, name):
+    if parent is None:
+        from storage.governed_file_io import sync_directory
+
+        sync_directory(name.parent)
+    else:
+        os.fsync(parent)
+
+
+def _read_fd(parent, name):
+    if parent is None:
+        from storage.governed_file_io import open_windows_entry
+
+        return open_windows_entry(name, directory=False)
+    return os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
 
 
 class WorkspaceArtifactBlobStore:
@@ -45,10 +69,10 @@ class WorkspaceArtifactBlobStore:
         try:
             with self._parent(stage_ref) as (parent, name):
                 metadata = os.stat(name, dir_fd=parent, follow_symlinks=False)
-                if not stat.S_ISREG(metadata.st_mode):
+                if not _regular_file(metadata):
                     raise ValueError("staging reference is not a regular file")
                 os.unlink(name, dir_fd=parent)
-                os.fsync(parent)
+                _sync_parent(parent, name)
         except FileNotFoundError:
             return
 
@@ -64,18 +88,20 @@ class WorkspaceArtifactBlobStore:
         try:
             with self._parent("artifacts/workspace-originals/.staging/scan") as (
                 parent,
-                _,
+                scan,
             ):
-                for name in os.listdir(parent):
+                for name in os.listdir(parent if parent is not None else scan.parent):
                     if (
                         name in referenced
                         or re.fullmatch(r"[0-9a-f]{32}", name) is None
                     ):
                         continue
+                    if parent is None:
+                        name = scan.parent / name
                     try:
                         metadata = os.stat(name, dir_fd=parent, follow_symlinks=False)
                         if (
-                            not stat.S_ISREG(metadata.st_mode)
+                            not _regular_file(metadata)
                             or metadata.st_nlink != 1
                             or metadata.st_mtime >= older_than.timestamp()
                         ):
@@ -99,7 +125,7 @@ class WorkspaceArtifactBlobStore:
                     except FileNotFoundError:
                         continue
                 if removed:
-                    os.fsync(parent)
+                    _sync_parent(parent, scan)
         except FileNotFoundError:
             return 0
         return removed
@@ -114,6 +140,16 @@ class WorkspaceArtifactBlobStore:
             or any(part in ("", ".", "..") for part in parts)
         ):
             raise ValueError("invalid governed byte reference")
+        if os.name == "nt":
+            from storage.governed_file_io import pinned_windows_directory
+
+            # dir_fd is unavailable. Supply a verified full name under the
+            # pinned chain. Keep both the source and destination pinned for link.
+            with pinned_windows_directory(
+                self._root, parts[:-1], create=create, allow_flush=True,
+            ) as (_, folder):
+                yield None, folder / parts[-1]
+            return
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         fd = os.open(self._root, flags)
         try:
@@ -149,14 +185,91 @@ class WorkspaceArtifactBlobStore:
     @staticmethod
     def _verify(stream: BinaryIO, expected_hash: str, expected_size: int):
         metadata = os.fstat(stream.fileno())
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size != expected_size:
+        if not _regular_file(metadata) or metadata.st_size != expected_size:
             raise ValueError("ARTIFACT_PIN_MISMATCH")
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
         if "sha256:" + digest != expected_hash:
             raise ValueError("ARTIFACT_PIN_MISMATCH")
         stream.seek(0)
 
-    def _detect(self, stream: BinaryIO, name: str, declared: str) -> str:
+    def _valid_docx(self, stream: BinaryIO) -> bool:
+        try:
+            with zipfile.ZipFile(stream) as archive:
+                names = set(archive.namelist())
+                valid = {
+                    "[Content_Types].xml",
+                    "word/document.xml",
+                } <= names and not any(
+                    "vbaproject" in name.lower() for name in names
+                )
+                if valid:
+
+                    class NoDoctype(ElementTree.TreeBuilder):
+                        def doctype(self, name, pubid, system):
+                            raise ValueError("INVALID_MEDIA_TYPE")
+
+                    roots = []
+                    for member in ("[Content_Types].xml", "word/document.xml"):
+                        if archive.getinfo(member).file_size > self._max_bytes:
+                            raise ValueError("INVALID_BYTE_LENGTH")
+                        parser = ElementTree.XMLParser(target=NoDoctype())
+                        roots.append(
+                            ElementTree.fromstring(
+                                archive.read(member), parser=parser
+                            )
+                        )
+                    types, document = roots
+                    package_ns = "http://schemas.openxmlformats.org/package/2006/content-types"
+                    valid = (
+                        types.tag == f"{{{package_ns}}}Types"
+                        and document.tag
+                        == "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document"
+                        and any(
+                            item.tag == f"{{{package_ns}}}Override"
+                            and item.get("PartName") == "/word/document.xml"
+                            and item.get("ContentType")
+                            == "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+                            for item in types
+                        )
+                    )
+        except (zipfile.BadZipFile, ElementTree.ParseError, RuntimeError):
+            valid = False
+        return valid
+
+    def _valid_html(self, stream: BinaryIO) -> bool:
+        from services.original_html_source import decode
+
+        try:
+            decode(stream.read(self._max_bytes + 1))
+        except (ValueError, UnicodeError, LookupError):
+            return False
+        return True
+
+    @staticmethod
+    def _valid_generated_json(stream: BinaryIO) -> bool:
+        def invalid_constant(value):
+            raise ValueError("INVALID_MEDIA_TYPE")
+
+        try:
+            payload = stream.read().decode("utf-8")
+            return isinstance(json.loads(payload, parse_constant=invalid_constant), dict)
+        except (UnicodeError, ValueError, RecursionError):
+            return False
+
+    def _valid_xlsx(self, stream: BinaryIO) -> bool:
+        try:
+            with zipfile.ZipFile(stream) as archive:
+                names = set(archive.namelist())
+                return (
+                    {"[Content_Types].xml", "xl/workbook.xml"} <= names
+                    and not any("vbaproject" in name.lower() for name in names)
+                    and sum(item.file_size for item in archive.infolist()) <= self._max_bytes * 4
+                    and all(item.file_size <= self._max_bytes for item in archive.infolist())
+                )
+        except zipfile.BadZipFile:
+            return False
+
+    def _detect(self, stream: BinaryIO, name: str, declared: str, *, generated_json: bool = False) -> str:
         if not name or any(char in name for char in ("/", "\\", "\x00", ":")):
             raise ValueError("INVALID_MEDIA_TYPE")
         suffix = Path(name).suffix.lower()
@@ -173,71 +286,25 @@ class WorkspaceArtifactBlobStore:
             ".xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",),
             ".ipynb": ("application/x-ipynb+json",),
         }
+        if generated_json:
+            if suffix != ".json" or declared != "application/json":
+                raise ValueError("INVALID_MEDIA_TYPE")
+            allowed[".json"] = ("application/json",)
         if declared not in allowed.get(suffix, ()):
             raise ValueError("INVALID_MEDIA_TYPE")
         magic = stream.read(8)
         stream.seek(0)
-        if suffix in {".html", ".htm"}:
-            from services.original_html_source import decode
-            try:
-                decode(stream.read(self._max_bytes + 1))
-                valid = True
-            except (ValueError, UnicodeError, LookupError):
-                valid = False
-            stream.seek(0)
+        validators = {
+            ".html": self._valid_html,
+            ".htm": self._valid_html,
+            ".json": self._valid_generated_json,
+            ".xlsx": self._valid_xlsx,
+            ".docx": self._valid_docx,
+        }
+        if suffix in validators:
+            valid = validators[suffix](stream)
         elif suffix == ".pdf":
             valid = magic.startswith(b"%PDF-")
-        elif suffix == ".xlsx":
-            try:
-                with zipfile.ZipFile(stream) as archive:
-                    names = set(archive.namelist())
-                    valid = {"[Content_Types].xml", "xl/workbook.xml"} <= names and not any("vbaproject" in name.lower() for name in names)
-                    valid = valid and sum(item.file_size for item in archive.infolist()) <= self._max_bytes * 4
-                    valid = valid and all(item.file_size <= self._max_bytes for item in archive.infolist())
-            except zipfile.BadZipFile:
-                valid = False
-        elif suffix == ".docx":
-            try:
-                with zipfile.ZipFile(stream) as archive:
-                    names = set(archive.namelist())
-                    valid = {
-                        "[Content_Types].xml",
-                        "word/document.xml",
-                    } <= names and not any(
-                        "vbaproject" in name.lower() for name in names
-                    )
-                    if valid:
-
-                        class NoDoctype(ElementTree.TreeBuilder):
-                            def doctype(self, name, pubid, system):
-                                raise ValueError("INVALID_MEDIA_TYPE")
-
-                        roots = []
-                        for member in ("[Content_Types].xml", "word/document.xml"):
-                            if archive.getinfo(member).file_size > self._max_bytes:
-                                raise ValueError("INVALID_BYTE_LENGTH")
-                            parser = ElementTree.XMLParser(target=NoDoctype())
-                            roots.append(
-                                ElementTree.fromstring(
-                                    archive.read(member), parser=parser
-                                )
-                            )
-                        types, document = roots
-                        package_ns = "http://schemas.openxmlformats.org/package/2006/content-types"
-                        valid = (
-                            types.tag == f"{{{package_ns}}}Types"
-                            and document.tag
-                            == "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}document"
-                            and any(
-                                item.tag == f"{{{package_ns}}}Override"
-                                and item.get("PartName") == "/word/document.xml"
-                                and item.get("ContentType")
-                                == "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
-                                for item in types
-                            )
-                        )
-            except (zipfile.BadZipFile, ElementTree.ParseError, RuntimeError):
-                valid = False
         else:
             valid = not magic.startswith((b"MZ", b"PK", b"%PDF-", b"\x7fELF"))
             try:
@@ -267,6 +334,7 @@ class WorkspaceArtifactBlobStore:
         expected_size: int,
         original_name: str,
         declared_media_type: str,
+        generated_json: bool = False,
     ) -> StagedWorkspaceArtifactV1:
         self._digest(expected_hash)
         if type(expected_size) is not int or not 0 <= expected_size <= self._max_bytes:
@@ -275,7 +343,7 @@ class WorkspaceArtifactBlobStore:
         with self._parent(ref, create=True) as (parent, name):
             fd = os.open(
                 name,
-                os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW,
+                os.O_CREAT | os.O_EXCL | os.O_RDWR | (os.O_BINARY if parent is None else os.O_NOFOLLOW),
                 0o600,
                 dir_fd=parent,
             )
@@ -290,9 +358,9 @@ class WorkspaceArtifactBlobStore:
                     stream.flush()
                     stream.seek(0)
                     self._verify(stream, expected_hash, expected_size)
-                    media = self._detect(stream, original_name, declared_media_type)
+                    media = self._detect(stream, original_name, declared_media_type, generated_json=generated_json)
                     os.fsync(stream.fileno())
-                os.fsync(parent)
+                _sync_parent(parent, name)
             except BaseException:
                 os.unlink(name, dir_fd=parent)
                 raise
@@ -319,12 +387,7 @@ class WorkspaceArtifactBlobStore:
         ):
             raise ValueError("ARTIFACT_PIN_MISMATCH")
         with self._parent(byte_owner_ref) as (parent, name):
-            stream = os.fdopen(
-                os.open(
-                    name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent
-                ),
-                "rb",
-            )
+            stream = os.fdopen(_read_fd(parent, name), "rb")
         try:
             self._verify(stream, expected_hash, expected_size)
             return stream
@@ -339,14 +402,7 @@ class WorkspaceArtifactBlobStore:
         digest = self._digest(stage.content_hash)
         ref = self._published_ref(digest)
         with self._parent(stage.stage_ref) as (source_parent, source_name):
-            with os.fdopen(
-                os.open(
-                    source_name,
-                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                    dir_fd=source_parent,
-                ),
-                "rb",
-            ) as source:
+            with os.fdopen(_read_fd(source_parent, source_name), "rb") as source:
                 self._verify(source, stage.content_hash, stage.byte_size)
             with self._parent(ref, create=True) as (target_parent, target_name):
                 try:
@@ -365,7 +421,7 @@ class WorkspaceArtifactBlobStore:
                     expected_size=stage.byte_size,
                 ):
                     pass
-                os.fsync(target_parent)
+                _sync_parent(target_parent, target_name)
             os.unlink(source_name, dir_fd=source_parent)
-            os.fsync(source_parent)
+            _sync_parent(source_parent, source_name)
         return ref

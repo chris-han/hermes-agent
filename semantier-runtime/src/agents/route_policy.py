@@ -44,8 +44,10 @@ class RouteAuthorizationClass(str, Enum):
 #   docs/derived/gateway-unified-multitenant-design.md section 8.1.1.
 # - Until then, they remain target contract surfaces, not callable gateway routes.
 ROUTE_POLICY_MAP: dict[tuple[str, str], RoutePolicy] = {
+    ("*", "/api/plugins/{name}/v1/{operation}/{path:path}"): RoutePolicy.AUTHENTICATED,
     ("GET", "/system/plugins/{name}/ui-module/{sha256}"): RoutePolicy.AUTHENTICATED,
     ("GET", "/system/skills/hub-search"): RoutePolicy.PUBLIC,
+    ("GET", "/system/skills/plugin-catalog"): RoutePolicy.AUTHENTICATED,
     ("POST", "/system/skills/install"): RoutePolicy.AUTHENTICATED,
     ("POST", "/api/system/skills/install"): RoutePolicy.AUTHENTICATED,
     ("*", "/api/file-sync/engine/{path:path}"): RoutePolicy.PUBLIC,  # Mandatory scoped filex credential in handler.
@@ -317,6 +319,17 @@ ROUTE_POLICY_MAP: dict[tuple[str, str], RoutePolicy] = {
     ("POST", "/api/ontology-builds"): RoutePolicy.AUTHENTICATED,
     ("POST", "/api/workbench/actions"): RoutePolicy.AUTHENTICATED,
     ("POST", "/api/workbench-contexts/resolve"): RoutePolicy.AUTHENTICATED,
+    ("GET", "/api/workspace/projects"): RoutePolicy.AUTHENTICATED,
+    ("POST", "/api/workspace/projects"): RoutePolicy.AUTHENTICATED,
+    ("POST", "/api/workspace/projects/folders"): RoutePolicy.AUTHENTICATED,
+    ("GET", "/api/workspace/projects/folders/list"): RoutePolicy.AUTHENTICATED,
+    ("GET", "/api/workspace/projects/{project_id}"): RoutePolicy.AUTHENTICATED,
+    ("POST", "/api/workspace/projects/{project_id}/binding"): RoutePolicy.AUTHENTICATED,
+    ("GET", "/api/workspace/projects/{project_id}/root"): RoutePolicy.AUTHENTICATED,
+    ("GET", "/api/workspace/projects/{project_id}/files/list"): RoutePolicy.AUTHENTICATED,
+    ("GET", "/api/workspace/projects/{project_id}/files/read"): RoutePolicy.AUTHENTICATED,
+    ("POST", "/api/workspace/projects/{project_id}/tasks/{session_ref}"): RoutePolicy.AUTHENTICATED,
+    ("GET", "/api/workspace/projects/{project_id}/tasks/{session_ref}"): RoutePolicy.AUTHENTICATED,
     ("GET", "/api/workbench/projects"): RoutePolicy.AUTHENTICATED,
     ("GET", "/api/workbench/projects/materials"): RoutePolicy.AUTHENTICATED,
     ("POST", "/api/workbench/projects"): RoutePolicy.AUTHENTICATED,
@@ -929,6 +942,7 @@ ROUTE_POLICY_PROXY_PATHS: frozenset[str] = frozenset(
 # This mapping is intentionally scoped to tenant-facing handlers where role
 # semantics must be explicit and testable.
 ROUTE_AUTHZ_CLASS_MAP: dict[tuple[str, str], RouteAuthorizationClass] = {
+    ("*", "/api/plugins/{name}/v1/{operation}/{path:path}"): RouteAuthorizationClass.SELF_ONLY,
     ("GET", "/system/plugins/{name}/ui-module/{sha256}"): RouteAuthorizationClass.SELF_ONLY,
     ('PATCH', '/api/task-provider'): RouteAuthorizationClass.TENANT_ADMIN,
     ('GET', '/api/task-provider'): RouteAuthorizationClass.TENANT_MEMBER,
@@ -1150,6 +1164,17 @@ ROUTE_AUTHZ_CLASS_MAP: dict[tuple[str, str], RouteAuthorizationClass] = {
     ("POST", "/api/ontology-builds"): RouteAuthorizationClass.TENANT_MEMBER,
     ("POST", "/api/workbench/actions"): RouteAuthorizationClass.TENANT_MEMBER,
     ("POST", "/api/workbench-contexts/resolve"): RouteAuthorizationClass.TENANT_MEMBER,
+    ("GET", "/api/workspace/projects"): RouteAuthorizationClass.SELF_ONLY,
+    ("POST", "/api/workspace/projects"): RouteAuthorizationClass.SELF_ONLY,
+    ("POST", "/api/workspace/projects/folders"): RouteAuthorizationClass.SELF_ONLY,
+    ("GET", "/api/workspace/projects/folders/list"): RouteAuthorizationClass.SELF_ONLY,
+    ("GET", "/api/workspace/projects/{project_id}"): RouteAuthorizationClass.SELF_ONLY,
+    ("POST", "/api/workspace/projects/{project_id}/binding"): RouteAuthorizationClass.SELF_ONLY,
+    ("GET", "/api/workspace/projects/{project_id}/root"): RouteAuthorizationClass.SELF_ONLY,
+    ("GET", "/api/workspace/projects/{project_id}/files/list"): RouteAuthorizationClass.SELF_ONLY,
+    ("GET", "/api/workspace/projects/{project_id}/files/read"): RouteAuthorizationClass.SELF_ONLY,
+    ("POST", "/api/workspace/projects/{project_id}/tasks/{session_ref}"): RouteAuthorizationClass.SELF_ONLY,
+    ("GET", "/api/workspace/projects/{project_id}/tasks/{session_ref}"): RouteAuthorizationClass.SELF_ONLY,
     ("GET", "/api/workbench/projects"): RouteAuthorizationClass.SELF_ONLY,
     ("GET", "/api/workbench/projects/materials"): RouteAuthorizationClass.SELF_ONLY,
     ("POST", "/api/workbench/projects"): RouteAuthorizationClass.SELF_ONLY,

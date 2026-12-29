@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { DesktopAudio } from './native-duplex-audio'
+import { playbackLead } from './native-duplex-contract'
 
 function rig() {
   const node = () => ({ connect: vi.fn(), disconnect: vi.fn() })
@@ -69,7 +70,20 @@ afterEach(() => {
 })
 
 describe('one native duplex input clock', () => {
-  it('starts at the noise floor only once, with a full block in reserve before any audible sample', async () => {
+  it('keeps up to 60 ms of the leading quiet without inserting silence or cutting speech', () => {
+    const block = new Float32Array(7680)
+    expect(playbackLead(block)).toBe(4800)
+    block[2881] = .1
+    expect(playbackLead(block)).toBe(1)
+    block[2880] = .1
+    expect(playbackLead(block)).toBe(0)
+    block[2400] = .1
+    expect(playbackLead(block)).toBe(0)
+    block[0] = .1
+    expect(playbackLead(block)).toBe(0)
+  })
+
+  it('keeps a prefetched block and a scheduling margin only at the start', async () => {
     const r = rig()
     await r.audio.open(r.collect, r.lost)
     const speaker = r.contexts[1]
@@ -83,13 +97,15 @@ describe('one native duplex input clock', () => {
     r.audio.play(voice)
     expect(r.starts).toHaveLength(1)
     const first = r.starts[0]
-    expect(first.start).toHaveBeenCalledWith(1.04, .14)
+    expect(first.start).toHaveBeenCalledWith(1.04, .09)
     const pcm = first.buffer!.getChannelData(0)
     expect(pcm.length).toBe(15360)
     expect(pcm[7200]).toBe(17 / 32768)
     expect(pcm[7680]).toBeCloseTo(.1)
+    // 160 ms native cadence plus 40 ms delivery jitter still leaves a gap-free queue.
+    speaker.currentTime = 1.24
     r.audio.play(leading)
-    expect(r.starts[1].start.mock.calls[0][0]).toBeCloseTo(1.22)
+    expect(r.starts[1].start.mock.calls[0][0]).toBeCloseTo(1.27)
     expect(r.starts[1].start.mock.calls[0][1]).toBe(0)
     r.audio.stop()
     expect(first.stop).toHaveBeenCalledOnce()

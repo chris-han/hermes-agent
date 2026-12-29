@@ -106,3 +106,117 @@ def test_only_warm_fixed_gpu_graphs_can_defer_per_call_synchronization():
         graph.run()
         graph.run()
         assert observed == [{}, {"disable_synchronize_execution_providers": "1"} if captured else {}]
+
+
+def test_tail_is_demand_paged_and_returned_at_stop_and_drain():
+    from collections import deque
+    from gateway.native_duplex.synthesis import AcousticFlow, Talker
+
+    idle = []
+    cold = []
+    hot = []
+    def allocate(pool, shape):
+        assert shape == [72, 16, 128, 64]
+        pool.append(object())
+        return pool[-1]
+
+    dev = SimpleNamespace(
+        allocate=lambda shape: allocate(hot, shape),
+        pinned=lambda shape: allocate(cold, shape),
+        free=lambda: 3 << 30,
+        release_pinned=lambda pages: idle.append(list(pages)),
+    )
+    flow = object.__new__(AcousticFlow)
+    flow.pages, flow.device = [], dev
+    flow._extend()
+    speaker = object.__new__(Talker)
+    speaker.flow, speaker.queue = flow, deque()
+    speaker.cancel()
+    assert not cold and not idle and len(hot) == 10
+    flow._extend()
+    flow._extend()
+    assert speaker.step() is None
+    assert idle == [cold] and flow.pages == [hot]
+    flow._extend()
+    speaker.cancel()
+    speaker.cancel()
+    assert idle == [cold[:20], cold[20:]] and flow.pages == [hot]
+
+
+def test_release_pinned_fences_only_owned_staging_pages_and_wipes_them():
+    import ctypes
+    from gateway.native_duplex.device import Device
+
+    events = []
+    owner = object.__new__(Device)
+    owner.sync = lambda: events.append("sync")
+    def release(ptr):
+        assert not any(ctypes.string_at(ptr, 64))
+        events.append(ptr)
+        return 0
+
+    raw = [ctypes.create_string_buffer(b"x" * 63) for _ in range(2)]
+    addresses = list(map(ctypes.addressof, raw))
+    owner._pinned = [(ptr, 64) for ptr in addresses]
+    owner.cuda = SimpleNamespace(cudaFreeHost=release)
+    pages = [SimpleNamespace(d=owner, host=True, ptr=ptr, size=64) for ptr in addresses]
+    with pytest.raises(ValueError):
+        owner.release_pinned([pages[0], pages[0]])
+    assert not events
+    owner.release_pinned(pages)
+    assert events == ["sync", *addresses]
+    assert not owner._pinned
+    with pytest.raises(ValueError):
+        owner.release_pinned(pages)
+
+
+def test_long_scene_preserves_prompt_and_recent_keys_across_eviction():
+    from gateway.native_duplex.dialog import Thinker
+
+    thinker = object.__new__(Thinker)
+    thinker.keep, thinker.position, thinker.offset = 890, 1520, 3
+    read, write = [], []
+    scratch = thinker.scratch = SimpleNamespace(
+        insert=lambda source, start, count, *, skip: read.append((source, start, count, skip)))
+    def view(shape, pos):
+        assert shape == (2, 8, 1536, 128)
+        def insert(source, start, count):
+            assert source is scratch
+            write.append((pos, start, count))
+
+        return SimpleNamespace(insert=insert)
+
+    thinker.past = SimpleNamespace(view=view)
+    thinker._room(32)
+    assert thinker.keep == 890 and thinker.position == 1472
+    assert thinker.offset + thinker.position == 1523
+    assert [entry[1:] for entry in read] == [(0, 582, 938)] * 36
+    assert write == [(i * 2 * 8 * 1536 * 128 * 2, 890, 582) for i in range(36)]
+
+
+def test_batch_visible_positions_match_step_attention():
+    from gateway.native_duplex.dialog import Thinker
+
+    thinker = object.__new__(Thinker)
+    thinker.position, thinker.offset = 2, 40
+    thinker.freq = np.ones(64, "<f4")
+    updates = []
+    thinker.past = SimpleNamespace(insert=lambda *args: updates.append(args))
+    copies, masks = [], []
+    for width in (1, 32):
+        step = SimpleNamespace(
+            i={"x": SimpleNamespace(shape=(1, width, 2560),
+                                    copy=lambda x, **kw: copies.append(kw))},
+            o={"hidden": "values", "delta": "new"},
+            feed=lambda **kw: masks.append(kw), run=lambda: None)
+        thinker.position = 2
+        assert thinker._forward(step, object(), 1, 0) == "values"
+        assert thinker.position == 3
+        valid = np.isfinite(masks[-1]["mask"][0, 0])
+        assert valid.shape == (width, 1536 + width)
+        assert valid[:, :2].all() and not valid[:, 2:1536].any()
+        assert np.array_equal(valid[:, 1536:], np.tri(width, dtype=bool))
+    assert copies == [{"offset": 0, "size": size} for size in (5120, 163840)]
+    assert updates == [("new", 2, 1)] * 2
+    assert np.array_equal(masks[0]["sin"][0], masks[1]["sin"][0])
+    assert np.array_equal(masks[0]["cos"][0], masks[1]["cos"][0])

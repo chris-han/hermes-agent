@@ -7,8 +7,9 @@ from dataclasses import dataclass
 import numpy as np
 
 from .acoustic import Completed, EchoGuard, Utterance
-from .floor import END, PAD, Floor, ForcedReply
-from .interaction import InteractionEvent, NativeDialogue, witnessed_task
+from .floor import END, PAD, START, Floor, ForcedReply
+from .interaction import TOOL_OPEN, InteractionEvent, NativeDialogue
+from .presentation import LocalSpeech
 from .speech import FRAME_BYTES, WAIT, SpeechQueue, ready_sentence, speech_chunks, trusted_text
 
 
@@ -21,7 +22,6 @@ class Frame:
     onset: bool = False
     echo: bool = False
     probability: float = 0.
-    preview: Completed | None = None
     interaction: tuple[InteractionEvent, ...] = ()
     started: int | None = None
 
@@ -29,167 +29,116 @@ class Frame:
 class Conversation:
     """One explicitly started epoch on an exclusive worker lease.
 
-    Physical frames always advance the native state, including during generation
-    and while a result is pending. Only the parent's authenticated terminal path
-    can supply words. Model text and control proposals never leave this process.
+    Physical frames always advance, including during synthesis and background
+    work. Only the scoped Gateway can send a correlated terminal result.
     """
 
-    def __init__(self, listener, detector, thinker, talker, encode, *, direct=False, delegate_enabled=False):
+    def __init__(self, listener, detector, thinker, talker, encode):
         self.listener = listener
         self.detector = detector
         self.thinker = thinker
         self.talker = talker
         self.encode = encode
-        self.direct = direct
-        self.delegate_enabled = delegate_enabled
-        self.dialogue = None
-        self.direct_text = ""
         self.active = False
-        self.output = SpeechQueue()
         self.features = deque()
+        self.deferred = deque()
 
-    def start(self, language, history, persona=""):
+    def start(self, language, history, persona="", *, backend=""):
         if self.active or language not in ("zh", "en"):
             raise ValueError("invalid voice start")
         self.features.clear()
         self.listener.reset()
         self.detector.reset()
-        if self.direct:
-            self.thinker.enable_interaction(delegate_enabled=self.delegate_enabled)
+        self.thinker.enable_interaction(delegate_enabled=True)
+        self.speech = LocalSpeech(language, backend)
+        # Present the verified model labels at the output boundary. Provider
+        # metadata in the acoustic prompt displaced language preferences.
         if persona:
             self.thinker.start(language, history, persona)
         else:
             self.thinker.start(language, history)
         self.turn = Utterance()
-        self.unconfirmed = False
         self.floor = Floor()
-        self.words = ForcedReply()
-        self.direct_text = ""
-        self.direct_stream = False
-        # A new epoch may carry read-only history, never an instruction to
-        # speak it. The same current-user witness gate as barge-in applies
-        # before the first lexical output of every epoch.
-        self.reorient = self.direct
-        self.delegate_proposal = self.delegate_origin = self.delegate_result = None
-        if self.direct:
-            self.dialogue = NativeDialogue(self.thinker.decode_interaction, delegate_enabled=self.delegate_enabled)
-        else:
-            self.dialogue = None
         self.echo = EchoGuard()
-        self.candidate = self.origin = self.playing = self.next_audio = None
+        self.dialogue = NativeDialogue(self.thinker.decode_interaction, delegate_enabled=True)
+        self.words = None
+        self.direct_text = ""
+        self.direct_stream = self.suppressed = self.resuming = False
+        self.origin = self.delegate_proposal = self.delegate_origin = self.delegate_result = None
+        self.playing = self.next_audio = None
         self.generation = self.index = 0
-        self.pending = ()
         self.output = SpeechQueue()
         self.active = True
 
     def end(self):
         self.active = False
         self.abort()
-        # A new session must not inherit a retiring synthesis future. Cuts
-        # during a live conversation remain asynchronous; ending the epoch is
-        # the hard boundary before another lease can reuse this worker.
         self.talker.synchronize()
         self.features.clear()
-        self.turn = self.echo = self.words = self.dialogue = None
-        self.delegate_proposal = self.delegate_origin = self.delegate_result = None
+        self.deferred.clear()
+        self.turn = self.echo = self.dialogue = self.speech = None
         self.listener.reset()
         self.detector.reset()
 
-    def resolve_candidate(self, origin, accepted, *, words=None):
-        """Only a verified utterance supersedes the preceding answer slot."""
-        if (not self.active or self.turn.active or type(origin) is not int
-                or origin != self.candidate or type(accepted) is not bool):
-            return False
-        if self.direct and self.reorient and accepted:
-            try:
-                self.thinker.interaction_user(trusted_text(words))
-            except ValueError:
-                return False
-        self.candidate = None
-        if accepted:
-            self.reorient = False
-            self.origin = origin
-        return True
-
-    def answer(self, generation, origin, text):
-        """Consume the exact one-shot physical origin delivered to the Gateway."""
-        if (self.direct or not self.active or self.playing is not None or self.turn.active
-                or self.candidate is not None or type(origin) is not int or self.origin != origin
-                or type(generation) is not int or generation != self.generation + 1):
-            return False
-        self.origin = None
-        value = trusted_text(text)
-        self.pending = tuple(speech_chunks(value, self.encode))
-        # Identical trusted text drives both native streams. No sample is
-        # released until its insertion and forced header have both succeeded.
-        self.talker.start(self.pending)
-        self.words.prepare(self.thinker.result(value))
-        self.generation = self.playing = self.output.open()
-        self.index = 0
-        self.next_audio = None
-        return True
-
-    def abort(self):
-        # Keep the frame clock continuous but discard the interrupted audio.
-        # The Gateway has already withdrawn its decoder for this utterance.
-        if self.turn.active:
-            self.unconfirmed = True
-        self.candidate = self.origin = self.next_audio = None
-        self.pending = ()
-        self.reorient = self.direct and self.active
+    def abort(self, *, barge=False):
+        # An acoustic cut preserves the incoming correction. An explicit Stop
+        # also withdraws the fragment already in the microphone queue.
+        self.suppressed = self.turn.active and not barge
+        self.resuming = barge and (self.resuming or self.delegate_origin is not None)
+        self.origin = self.delegate_proposal = self.delegate_origin = self.delegate_result = None
         self.talker.cancel()
         self.output.cancel()
-        if self.playing is not None:
-            self.words.cancel()
-        self.playing = None
-        if self.dialogue is not None:
-            self.dialogue.interrupt()
-            self.direct_text = ""
-            self.direct_stream = False
-            self.delegate_proposal = None
+        self.dialogue.interrupt()
+        self.speech.reset()
+        self.floor.clear()
+        self.direct_text = ""
+        self.direct_stream = False
+        self.playing = self.next_audio = self.words = None
         return True
 
     def drained(self, generation):
-        if self.playing != generation or self.pending or self.next_audio is not None:
+        if self.playing != generation or self.next_audio is not None:
             return False
         self.playing = None
         self.output.cancel()
         return True
 
-    def take_delegate(self, origin, words):
-        """Only a current, complete spoken witness may consume a model proposal."""
-        if (not self.direct or not self.active or self.turn.active
-                or self.delegate_origin is not None or type(origin) is not int or origin != self.origin
-                or self.delegate_proposal is None or self.delegate_proposal[0] != self.turn.start):
+    def take_delegate(self, origin, frame):
+        """Register the one proposal emitted at this frame, never client text."""
+        if (not self.active or self.turn.active or self.delegate_origin is not None
+                or type(origin) is not int or type(frame) is not int
+                or self.delegate_proposal != (origin, frame) or frame != self.turn.sequence - 1):
             return False
-        _, proposal = self.delegate_proposal
         self.delegate_proposal = None
-        if witnessed_task(proposal, words) is None:
-            return False
-        self.origin = None
         self.delegate_origin = origin
         return True
 
     def receive_delegate_result(self, origin, text, status="done"):
-        """Keep a matching task result pending; never force it into spoken audio."""
-        if (not self.direct or not self.active or type(origin) is not int
-                or origin != self.delegate_origin or self.delegate_result is not None):
-            return False
-        if status not in ("done", "failed", "stopped"):
+        if (not self.active or type(origin) is not int or origin != self.delegate_origin
+                or self.delegate_result is not None or status not in ("done", "failed", "stopped")):
             return False
         self.delegate_result = (trusted_text(text), status)
         return True
 
-    def _refresh_context(self):
-        # A completed result may arrive while the user is talking. Consume only
-        # at an idle native lexical boundary, never block the microphone loop.
-        if (self.delegate_result is not None and not self.turn.active and self.candidate is None
-                and self.playing is None and self.dialogue.reply is None and self.dialogue.call is None):
-            self.thinker.interaction_result(*self.delegate_result)
-            self.delegate_result = self.delegate_origin = None
+    def _refresh_context(self, sequence):
+        if (self.delegate_result is None or self.turn.active or self.playing is not None
+                or self.dialogue.reply is not None or self.dialogue.call is not None):
+            return None
+        # Feed the checkpoint's terminal tool role. Only authenticated short
+        # conclusions enter its verbatim speech carrier. No rewritten outcome.
+        text, status = self.delegate_result
+        tokens = self.thinker.interaction_result(text, status)
+        self.delegate_result = self.delegate_origin = None
+        self.resuming = True
+        if status != "done":
+            return None
+        self.words = ForcedReply()
+        self.words.prepare(tokens)
+        self.thinker.header(self.words.advance())
+        return self._speak_local(text, sequence, final=True)
 
     def _speak_local(self, value, sequence, *, final):
-        chunks = tuple(speech_chunks(value, self.encode)) if value.strip() else ()
+        chunks = tuple(speech_chunks(value, self.encode, language=self.speech.language)) if value.strip() else ()
         if self.direct_stream:
             self.talker.append_stream(chunks, final=final)
             if final:
@@ -212,44 +161,43 @@ class Conversation:
         value, remainder = ready_sentence(self.direct_text)
         if value and (self.playing is None or self.direct_stream):
             self.direct_text = remainder
-            return self._speak_local(value, sequence, final=False)
+            return self._speak_local(self.speech.for_talker(value), sequence, final=False)
         return None
 
     def _local_reply_close(self, _event, sequence):
         # Speak emitted model acknowledgment or completed local text, not tool JSON.
         value, self.direct_text = self.direct_text, ""
-        return self._speak_local(value, sequence, final=True)
+        return self._speak_local(self.speech.for_talker(value), sequence, final=True)
 
-    def _local_delegate(self, event, _sequence):
-        self.delegate_proposal = (self.turn.start, event.proposal)
+    def _local_delegate(self, event, sequence):
+        self.delegate_proposal = (self.origin.completed, sequence)
 
     def _local_rejected(self, _event, sequence):
         self.direct_text = ""
         if self.direct_stream:
             self._speak_local("", sequence, final=True)
 
-    def _interact(self, choice, sequence):
+    def _interact(self, token, sequence):
         dialogue = self.dialogue
-        events = list(dialogue.consume(choice.token))
+        # In v5.1 a brief spoken acknowledgment may be followed immediately
+        # by a separate tool-only message while its audio is still playing.
+        follow_up = self.origin is not None and dialogue.previous == END
+        if follow_up and token == START:
+            first = self.thinker.interaction_header(delegate_enabled=True)
+            if first.token != TOOL_OPEN:
+                self.origin = None
+                return (), None
+            token = TOOL_OPEN
+        events = list(dialogue.consume(token)) if token is not None else []
         if events and events[-1].kind == "header":
             self.direct_text = ""
             # The fixed assistant header is not an additional microphone tick.
-            first = self.thinker.interaction_header(delegate_enabled=self.delegate_enabled)
+            first = self.thinker.interaction_header(delegate_enabled=True)
             events.extend(dialogue.consume(first.token))
-        # The pinned model writes a complete tool body in nonacoustic slots.
-        # The next physical frame still advances exactly once; parser bounds
-        # every request and a foreign/malformed call has no execution authority.
         if dialogue.call is not None:
-            while dialogue.call is not None:
-                next_choice = self.thinker.interaction_tool_step(dialogue.previous)
-                events.extend(dialogue.consume(next_choice.token))
-            if events[-1].kind == "delegate_proposal":
-                # The v5.1 fused call-after-reply contract consumes closing tool
-                # marker before the next frame's END input.
-                self.thinker.interaction_tool_step(dialogue.previous)
-                dialogue.previous = END
-                dialogue.reply = None
+            events.extend(self._tool_slots())
         started = None
+        events = list(self.speech.present(events))
         handlers = {
             "reply_text": self._local_reply_text,
             "tool_started": self._local_reply_close,
@@ -258,7 +206,10 @@ class Conversation:
             "yield": self._local_rejected,
             "text_finished": self._local_reply_close,
         }
-        for event in events:
+        for i, event in enumerate(events):
+            if event.kind == "delegate_proposal" and (
+                    self.origin is None or self.turn.active or self.origin.voiced < 8):
+                event = events[i] = InteractionEvent("delegate_rejected", event.generation)
             handler = handlers.get(event.kind)
             if handler is None:
                 continue
@@ -267,7 +218,52 @@ class Conversation:
             except ValueError:
                 self._local_rejected(event, sequence)
                 events.append(InteractionEvent("invalid_prediction", dialogue.generation))
+        if (follow_up and dialogue.call is None) or any(e.kind in ("invalid_prediction", "delegate_proposal",
+                                       "delegate_rejected", "yield") for e in events):
+            self.origin = None
         return tuple(events), started
+
+    def _tool_slots(self):
+        """Amortize native non-acoustic slots without stalling capture or playback."""
+        dialogue = self.dialogue
+        if len(self.deferred) >= 32:
+            dialogue.interrupt()
+            return (InteractionEvent("delegate_rejected", dialogue.generation),)
+        for _ in range(3):
+            choice = self.thinker.interaction_tool_step(dialogue.previous)
+            events = dialogue.consume(choice.token)
+            if dialogue.call is None:
+                if events[-1].kind == "delegate_proposal":
+                    dialogue.previous = self.thinker.finish_tool()
+                dialogue.reply = None
+                return events
+        return ()
+
+    def _defer(self, dense):
+        # v5.1 tool slots are contiguous in the model context. Keep the actual
+        # dense frames in order, bounded by the call limit. VAD, echo rejection,
+        # overlap detection and PCM output run on every real microphone tick.
+        if self.dialogue.call is None:
+            for _ in range(min(2, len(self.deferred))):
+                self.thinker.step(*self.dialogue.input(), self.deferred.popleft())
+                self.dialogue.consume(PAD)
+            if not self.deferred:
+                return False
+        self.deferred.append(dense)
+        return True
+
+    def _think(self, sequence, dense):
+        if self._defer(dense):
+            return None, 0., None
+        started = self._refresh_context(sequence)
+        if self.words is None:
+            token, score = self._prediction(sequence, dense, self.dialogue.reply is not None)
+            return token, score, started
+        score = self.thinker.step(*self.words.input(), dense)
+        self.words.advance()
+        if self.words.input()[0] == PAD:
+            self.words = None
+        return PAD, score, started
 
     def ingest(self, sequence, packet):
         if not self.active:
@@ -280,52 +276,37 @@ class Conversation:
         evidence = self.detector.measure(np.zeros_like(samples) if echo else samples)
         onset = not self.turn.active and evidence.audible and not echo
         if onset:
-            # Hold the confirmed origin across noise and a possible correction.
-            self.candidate = None
-            if self.direct:
-                self.delegate_proposal = None
-            self.unconfirmed = self.playing is not None
-        complete = self.turn.observe(sequence, bytes(FRAME_BYTES) if echo else packet, evidence)
-
-        self.features.extend(self.listener.push(packet))
+            if self.dialogue.call is not None:
+                self.resuming = True
+                self.dialogue.interrupt()
+            self.origin = self.delegate_proposal = None
+            self.suppressed = False
+        clean = bytes(FRAME_BYTES) if echo else packet
+        complete = self.turn.observe(sequence, clean, evidence)
+        if self.turn.active and self.turn.voiced >= 8:
+            # A substantial new voice turn defers the previous result to Chat.
+            if self.delegate_origin is not None:
+                self.resuming = True
+                self.delegate_result = self.delegate_origin = None
+        self.features.extend(self.listener.push(clean))
         if len(self.features) not in (1, 2):
             raise RuntimeError("invalid native input clock")
         dense = self.features.popleft()
-        direct_events, started = (), None
-        if self.dialogue is None:
-            score = self.thinker.step(*self.words.input(), dense)
-        else:
-            self._refresh_context()
-            choice, score = self.thinker.interaction_step(
-                *self.dialogue.input(), dense, delegate_enabled=self.delegate_enabled)
-        interrupted = None
-        writing = bool(self.dialogue and self.dialogue.reply is not None and self.dialogue.sent)
+        interrupted, direct_events = None, ()
+        token, score, started = self._think(sequence, dense)
+        writing = self.dialogue.reply is not None
         if self.floor.update(evidence, score, playing=self.playing is not None or writing):
             if self.playing is not None:
                 interrupted = (self.playing, self.floor.source)
-            self.abort()
-            self.unconfirmed = False
-            self.floor.clear()
-        elif self.dialogue is not None:
-            if self.reorient:
-                # Keep acoustic frames live but never resume a cut reply before
-                # the new complete utterance has an independent witness.
-                self.dialogue.consume(PAD)
-            else:
-                direct_events, started = self._interact(choice, sequence)
-        else:
-            header = self.words.advance()
-            if header:
-                self.thinker.header(header)
-                self.pending = ()
-                self.next_audio = sequence
+            self.abort(barge=True)
+        elif self.words is None and started is None:
+            direct_events, started = self._interact(token, sequence)
 
         if complete is not None:
-            # Unconfirmed fragments during playback cannot acquire a result slot.
-            if (self.direct or self.playing is None) and not self.unconfirmed:
-                self.candidate = complete.completed
-            else:
+            if self.suppressed or self.playing is not None or self.dialogue.reply is not None:
                 complete = None
+            else:
+                self.origin = complete
         finished = None
         if sequence == self.next_audio:
             pcm = self.talker.step()
@@ -341,6 +322,31 @@ class Conversation:
                 # The precomputed second block can follow on the next input
                 # tick. Then resume the 160 ms native sample cadence.
                 self.next_audio = sequence + (1 if self.index == 1 else 2)
-        preview = None if self.unconfirmed or (self.playing and not self.direct) else self.turn.preview()
-        return Frame(complete, self.output.pop(), interrupted, finished, onset, echo, score, preview,
+        return Frame(complete, self.output.pop(), interrupted, finished, onset, echo, score,
                      direct_events, started)
+
+    def _prediction(self, sequence, dense, writing):
+        # A pause alone cannot start a reply. Only the checkpoint can open
+        # one, on a completed turn or its single post-acknowledgment slot.
+        follow_up = self.origin is not None and self.dialogue.previous == END
+        opening = self.origin is not None and self.playing is None and not writing and not follow_up
+        quiet = sequence - self.turn.last
+        # Resume only a substantial new turn after a background request.
+        # Bias against PAD, never force a token or retry an expired origin.
+        resume = opening and self.resuming and self.origin.voiced >= 8
+        bias = -3.5 if resume else -1.5
+        choice, score = self.thinker.interaction_step(
+            *self.dialogue.input(), dense, delegate_enabled=True,
+            pad_bias=bias if opening and 10 <= quiet <= 38 else 0.)
+        token = choice.token
+        if not writing:
+            if not (opening or follow_up) or token not in (START, TOOL_OPEN):
+                token = PAD
+            if opening and (quiet > 38 or token != PAD):
+                self.resuming = False
+            if quiet > 38 and not follow_up:
+                self.origin = None
+                token = PAD
+        elif token == START:
+            token = PAD
+        return token, score

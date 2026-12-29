@@ -1,7 +1,6 @@
 """Local speech evidence for the same blocks that enter the native listener."""
 from __future__ import annotations
 
-from collections import deque
 from dataclasses import dataclass
 
 import numpy as np
@@ -110,32 +109,16 @@ class Completed:
     start: int
     last: int
     completed: int
-    pcm: bytes
+    voiced: int
 
 
 class Utterance:
-    """Keep onset context and tolerate up to twelve quiet frames inside one turn."""
-
-    def preview(self):
-        # The parallel CPU witness may use an interior pause. Only a complete
-        # endpoint can authorize reading the assembled evidence.
-        quiet = self.sequence - 1 - self.last
-        if not self.active:
-            return None
-        # For a long first phrase, overlap one local read with silence.
-        # Still require the full five-frame preview and thirteen-frame end.
-        if quiet == 5 or (quiet == 2 and not self.offered and self.last - self.start >= 40):
-            self.offered = True
-            return Completed(self.start, self.last, self.sequence - 1, b"".join(self.packets))
-        return None
+    """Monotonic on-device evidence, without a transcript or a second PCM buffer."""
 
     def __init__(self):
         self.sequence = 0
-        self.prefix = deque(maxlen=5)
-        self.offered = False
         self.active = False
-        self.last = self.start = 0
-        self.packets = []
+        self.last = self.start = self.voiced = 0
 
     def observe(self, sequence, packet, evidence: VoiceBlock):
         if sequence != self.sequence or len(packet) != FRAME_BYTES:
@@ -143,20 +126,16 @@ class Utterance:
         self.sequence += 1
         if evidence.audible:
             if not self.active:
-                self.start = sequence
-                self.offered = False
-                self.packets = list(self.prefix)
+                self.start, self.voiced = sequence, 0
                 self.active = True
+            self.voiced += 1
             self.last = sequence
-        self.prefix.append(packet)
         if not self.active:
             return None
-        self.packets.append(packet)
-        if len(self.packets) > 750:
+        if sequence - self.start >= 750:
             raise BufferError("utterance too long to submit intact")
         if sequence - self.last < 13:
             return None
         self.active = False
-        audio = b"".join(self.packets)
-        self.packets.clear()
-        return Completed(self.start, self.last, sequence, audio)
+        if self.voiced >= 3:
+            return Completed(self.start, self.last, sequence, self.voiced)

@@ -19,12 +19,21 @@ try { . ([scriptblock]::Create($gate.Extent.Text)) } catch { if($_.Exception.Mes
 if(!$hit){throw 'Default installation path changed'}
 Write-Output 'PASS: explicit skip avoids AppX/profile/acceptance operations without forging checkpoints; default still installs'
 
-$dependencies=$ast.Find({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Clauses[0].Item1.Extent.Text -eq "`$BuildMode -eq 'Prod'" -and $n.Extent.Text.Contains('Prod acceptance requires -AcceptanceNodeModules')},$true)
+$dependencies=$ast.Find({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Clauses[0].Item1.Extent.Text -eq "`$BuildMode -eq 'Prod' -and !`$ExpressLocalUpdate" -and $n.Extent.Text.Contains('Prod acceptance requires -AcceptanceNodeModules')},$true)
 if(!$dependencies){throw 'Missing Prod dependency boundary'}
 $BuildMode='Prod';$NativePublishOnly=$true;$AcceptanceNodeModules='';$BuildPython='Test-PublicPython'
-function Test-PublicPython {$global:LASTEXITCODE=0}
+$ExpressLocalUpdate=$false
+$LocalOnly=$false
+$script:publicChecks=0
+function Test-PublicPython {$script:publicChecks++;$global:LASTEXITCODE=0}
 . ([scriptblock]::Create($dependencies.Extent.Text))
-$NativePublishOnly=$false;$stopped=$false
+if($script:publicChecks -ne 1){throw 'Publish-only missed the public checks'}
+$NativePublishOnly=$false
+$LocalOnly=$true
+$stopped=$false
 try{. ([scriptblock]::Create($dependencies.Extent.Text))}catch{$stopped=$_.Exception.Message -like 'Prod acceptance requires*'}
 if(!$stopped){throw 'Local acceptance dependency gate was weakened'}
-'PASS: native publish-only needs public-check Python, not local UI node_modules; local acceptance remains gated'
+$ExpressLocalUpdate=$true
+. ([scriptblock]::Create($dependencies.Extent.Text))
+if($script:publicChecks -ne 1){throw 'Local update performed public checks'}
+'PASS: native publish-only verifies public dependencies, full local acceptance verifies Playwright, express local update has no UI acceptance'

@@ -28,7 +28,7 @@ def stage_runtime(uv: Path, python: Path, destination: Path, *,
     environment = PythonEnvironment(
         uv=uv, python=python, destination=destination,
         cache=uv_cache_dir() if cache is None else cache.absolute(), env=env,
-        offline=offline or wheelhouse is not None, output=sys.stderr, no_config=True,
+        offline=offline or wheelhouse is not None, output=sys.stderr, no_config=True, copy_files=True,
     )
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="pm-project-", dir=destination.parent) as temp:

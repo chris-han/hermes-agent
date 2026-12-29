@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes as ct
+import json
 import os
 import sys
 from bisect import bisect_left, insort
@@ -109,12 +110,45 @@ class Device:
             insort(self._tails, (capacity - aligned, result + aligned))
         return result
 
+    def parameters(self, stem, layout=None):
+        """Upload one inventoried bank. Prefill and frame graphs bind the same addresses."""
+        if layout is None:
+            layout = json.loads(self.files[stem + "_layout"].read_bytes())
+        bank = {}
+        with self.files[stem + "_weights"].open("rb") as stream:
+            for key, entry in layout.items():
+                kind = {1: "float", 2: "uint8", 16: "bfloat16"}[entry["type"]]
+                tensor = self.allocate(entry["shape"], kind)
+                if entry["size"] != tensor.size:
+                    raise ValueError("invalid native parameter size")
+                stream.seek(entry["start"])
+                array = np.frombuffer(stream.read(tensor.size), tensor.dtype)
+                tensor.put(array.reshape(tensor.shape))
+                bank[key] = tensor
+                if len(bank) % 8 == 0 or tensor.size >= 16 << 20:
+                    self.sync()
+        self.sync()
+        return bank
+
     def allocate(self, shape, kind="bfloat16"):
         return Buffer(self, shape, kind)
 
     def pinned(self, shape):
         """Pinned CPU pages for cold flow state, never exposed as ORT input tensors."""
         return Buffer(self, shape, "bfloat16", host=True)
+
+    def release_pinned(self, pages):
+        """Fence the owner's staging copies and wipe only whole, live host allocations."""
+        pages = tuple(pages)
+        spans = [(page.ptr, page.size) for page in pages]
+        if (any(page.d is not self or not page.host for page in pages)
+                or len(set(spans)) != len(spans) or not set(spans).issubset(self._pinned)):
+            raise ValueError("invalid pinned staging pages")
+        self.sync()
+        for ptr, size in spans:
+            ct.memset(ptr, 0, size)
+            _check(self.cuda.cudaFreeHost(ptr))
+            self._pinned.remove((ptr, size))
 
     def graph(self, name, bank=None, *, bounds=None):
         return Graph(self, name, bank, bounds)

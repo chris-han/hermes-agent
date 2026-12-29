@@ -10,7 +10,8 @@ from pathlib import Path
 
 # This Windows qualification is pinned by the signed Agent payload. The offline
 # file inventory contains no model data or credentials and has no network source.
-MODEL_ID = "9f5dae13b86c8c12f1a786d14c8b5aa1c38c755978f224fab60ea5e66bd0fab4"
+MODEL_LABEL = "AmphionLive 4B"
+MODEL_ID = "5ddb1997cb6bd430a380294487fcb0b8154d92f280e6e500df7393d5c976e179"
 
 
 def digest(path):
@@ -34,7 +35,7 @@ def model_root() -> Path:
         if not base or not Path(base).is_absolute():
             raise ValueError("no managed model root")
         platform = Path(base).resolve()
-    root = platform / "models" / "amphionlive-ort"
+    root = platform / "models" / "amphionlive-ort-4b"
     if root.resolve() != root:
         raise ValueError("invalid platform model path")
     return root

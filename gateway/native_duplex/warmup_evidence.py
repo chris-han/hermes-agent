@@ -9,7 +9,26 @@ from .resources import Sample
 
 _MAX_GAP_MS = 2500
 _MINIMUM = ("available", "commit", "vram", "disk")
-_MAXIMUM = ("resident", "gpu", "reads", "pages")
+_MAXIMUM = ("resident", "gpu", "reads", "pages", "pages_out")
+
+
+def resource_values(sample):
+    if not isinstance(sample, Sample):
+        return None
+    values = asdict(sample)
+    if any(type(value) is not int or value < 0 for value in values.values()) or values["gpu"] > 100:
+        return None
+    return values
+
+
+def update_extrema(extrema, values):
+    if not extrema:
+        extrema.update(values)
+        return
+    for key in _MINIMUM:
+        extrema[key] = min(extrema[key], values[key])
+    for key in _MAXIMUM:
+        extrema[key] = max(extrema[key], values[key])
 
 
 class WarmupEvidence:
@@ -37,24 +56,14 @@ class WarmupEvidence:
         self.current["max_gap_ms"] = max(self.current["max_gap_ms"],
                                         round((now - self._last) * 1000))
         self._last = now
-        if not isinstance(sample, Sample):
+        values = resource_values(sample)
+        if values is None:
             self.current["invalid_samples"] += 1
             return
-        values = asdict(sample)
-        if any(type(value) is not int or value < 0 for value in values.values()) or values["gpu"] > 100:
-            self.current["invalid_samples"] += 1
-            return
-        if self.current["samples"] == 0:
-            # An invalid baseline cannot be replaced with a later sample.
-            if self.current["invalid_samples"] == 0:
-                self.current["baseline"] = values
-            self.current["extrema"] = dict(values)
-        else:
-            extrema = self.current["extrema"]
-            for key in _MINIMUM:
-                extrema[key] = min(extrema[key], values[key])
-            for key in _MAXIMUM:
-                extrema[key] = max(extrema[key], values[key])
+        # An invalid baseline cannot be replaced with a later sample.
+        if not self.current["samples"] and not self.current["invalid_samples"]:
+            self.current["baseline"] = values
+        update_extrema(self.current["extrema"], values)
         self.current["samples"] += 1
 
     def finish(self, outcome: str, now: float):

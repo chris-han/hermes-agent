@@ -1,6 +1,6 @@
 """Native dialogue receipts: one authoritative SessionDB writer, no LLM admission for local turns.
 
-A witnessed voice turn can finish while a Hermes task owns the transcript. Store a
+A local voice turn can finish while a Hermes task owns the transcript. Store a
 private, redacted receipt first, then project it exactly once at an idle owner
 boundary. A crash/reconnect retains receipts. No microphone audio is persisted.
 """
@@ -94,7 +94,7 @@ class DialogueHistory:
             count = 0
             for key, _ in candidates:
                 value = self._row(conn, key)
-                if value is None or not value.get("user"):
+                if value is None:
                     continue
                 if not value["closed"] and (closed_only or value["epoch"] == chat.epoch):
                     continue
@@ -106,7 +106,7 @@ class DialogueHistory:
                     "SELECT 1 FROM session_admissions WHERE target_session_id=%s AND principal_id=%s AND request_id=%s",
                     (identity, chat.actor.subject, request)).fetchone()
                 messages = []
-                if not admitted:
+                if not admitted and value.get("user"):
                     messages.append(dict(role="user", content=value["user"], timestamp=value["time"]))
                 if value.get("assistant"):
                     messages.append(dict(role="assistant", content=value["assistant"], timestamp=value["time"]))

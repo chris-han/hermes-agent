@@ -59,7 +59,7 @@ def measure(root: Path | None, stage: str):
 
 
 def runtime_key(source: Path, revision: str, toolchain: str, target: str) -> str:
-    from scripts.bundles.payload import INERT_SNAPSHOT_DIRS
+    from scripts.bundles.payload import INERT_SNAPSHOT_DIRS, TUI_RUNTIME_HELPERS
     from scripts.bundles.git_command import git_command
     tree = subprocess.check_output(git_command(source, 'ls-tree', '-r', '-z', revision), cwd=source)
     selected = []
@@ -68,7 +68,7 @@ def runtime_key(source: Path, revision: str, toolchain: str, target: str) -> str
             continue
         metadata, name = row.split(b'\t', 1)
         path = name.decode('utf-8')
-        if (path.split('/')[0] not in INERT_SNAPSHOT_DIRS
+        if (path.split('/')[0] not in INERT_SNAPSHOT_DIRS or path in TUI_RUNTIME_HELPERS
                 or path.startswith(('scripts/bundles/', 'scripts/build/'))):
             selected.append([metadata.decode('ascii'), path])
     value = {'schema': 1, 'tree': selected, 'toolchain': toolchain, 'target': target, 'sourceLayout': str(source.resolve())}
@@ -85,7 +85,8 @@ def dependency_key(source: Path, revision: str, toolchain: str, target: str) -> 
     tree = subprocess.check_output(git_command(source, 'ls-tree', '-r', '-z', revision), cwd=source)
     recipes = {'pyproject.toml', 'uv.lock', 'setup.py', 'setup.cfg', 'MANIFEST.in', 'scripts/bundles/native.py',
                'scripts/bundles/native_prepared.py', 'scripts/bundles/runtime_cache.py', 'scripts/bundles/bytecode.py',
-               'scripts/build/inputs.py', 'scripts/bundles/payload.py'}
+               'scripts/build/inputs.py', 'scripts/build/agent.py', 'scripts/bundles/payload.py',
+               'scripts/bundles/desktop_prepare.py', 'scripts/bundles/desktop_toolchain.py'}
     selected = []
     for row in tree.split(b'\0'):
         if row:
@@ -116,7 +117,7 @@ def publish_dependencies(prepared: Path, key: str) -> None:
 def admit_dependencies(out: Path, source: Path, key: str) -> bool:
     """Fresh current-byte/link admission, never a timestamp or receipt-only hit."""
     from concurrent.futures import ThreadPoolExecutor
-    from scripts.bundles.native_prepared import _owned, _check_links, _digest
+    from scripts.bundles.native_prepared import _owned, _verified_digest
     try:
         receipt = dependencies_path(out)
         if receipt.is_symlink() or out.absolute() != out.resolve():
@@ -129,8 +130,7 @@ def admit_dependencies(out: Path, source: Path, key: str) -> bool:
             name, expected = item
             path = out / name
             _owned(path, out)
-            _check_links(path, out)
-            return _digest(path) == expected
+            return _verified_digest(path, out) == expected
         with ThreadPoolExecutor(max_workers=4) as readers:
             return all(readers.map(matches, data['components'].items()))
     except (OSError, ValueError, KeyError, TypeError, RuntimeError):
@@ -192,7 +192,7 @@ def retained_preparation(out: Path, source: Path, key: str, revision: str) -> Pa
     """
     from hermes_cli.runtime_state import _atomic_bytes
     from scripts.bundles.native_prepared import prepared_path
-    if not out.is_dir() or not retained_runtime(out, source, key):
+    if not out.is_dir() or not any(out.iterdir()) or not retained_runtime(out, source, key):
         return None
     path = prepared_path(out)
     try:
@@ -228,7 +228,7 @@ def publish_cache(entry: Path, key: str, out: Path, prepared: Path) -> None:
             metadata = json.dumps({'key': key, 'prepared': data}).encode()
             member = tarfile.TarInfo('.runtime-prepared.json'); member.size = len(metadata)
             bundle.addfile(member, io.BytesIO(metadata))
-            roots = sorted({name.split('/')[0] for name in data['digests']})
+            roots = sorted({Path(name).parts[0] for name in data['digests']})
             for name in roots:
                 bundle.add(out / name, arcname=name)
         digest = file_hash(temporary)

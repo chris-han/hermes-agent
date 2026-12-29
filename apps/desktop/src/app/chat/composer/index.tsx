@@ -1594,7 +1594,7 @@ export function ChatBar({
                     readLiveText={syncDraftFromEditor}
                   />
                   <VoicePlaybackActivity />
-                  <NativeVoiceReview decide={native.review} insert={insertText} view={native.view} />
+                  <NativeVoiceReview decide={native.review} view={native.view} />
                   {queueEdit && editingQueuedPrompt && <QueuedEditBanner onExit={exitQueuedEdit} />}
                   {attachments.length > 0 && <AttachmentList attachments={attachments} onRemove={onRemoveAttachment} />}
                   <AdaptiveComposer

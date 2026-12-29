@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import tomllib
 from pathlib import Path
 
@@ -38,7 +39,10 @@ def preparation_lock(out: Path):
 
 
 def _digest(path: Path) -> str:
-    return tree_digest(path) if path.is_dir() else hashlib.sha256(path.read_bytes()).hexdigest()
+    if path.is_dir():
+        return tree_digest(path, include_bytecode=True)
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def _source_digest(code: Path) -> str:
@@ -49,8 +53,8 @@ def _source_digest(code: Path) -> str:
                  f"{dist}-{project['version']}.dist-info"}
     files = {}
     for directory, dirs, names in os.walk(code):
-        dirs[:] = [name for name in dirs if name != "__pycache__"
-                   and (Path(directory) / name).relative_to(code).as_posix() not in generated]
+        dirs[:] = [name for name in dirs
+                   if (Path(directory) / name).relative_to(code).as_posix() not in generated]
         for name in dirs:
             path = Path(directory) / name
             if path.is_symlink():
@@ -68,30 +72,29 @@ def _owned(path: Path, out: Path) -> None:
         raise ValueError(f"missing or escaped prepared path: {path}")
 
 
-def _check_links(path: Path, out: Path) -> None:
-    from pm.filesystem import is_junction
+def _check_entry(entry: Path, out: Path) -> None:
+    info = entry.lstat()
+    if (stat.S_ISLNK(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        _owned(entry, out)
+        if os.name == "nt":
+            raise ValueError(f"linked prepared path: {entry}")
+    elif stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
+        raise ValueError(f"mutable hard link in prepared payload: {entry}")
 
+
+def _check_links(path: Path, out: Path) -> None:
+    _check_entry(path, out)
     for directory, dirs, files in os.walk(path):
         for name in dirs + files:
-            entry = Path(directory) / name
-            if entry.is_symlink() or is_junction(entry):
-                _owned(entry, out)
+            _check_entry(Path(directory) / name, out)
 
 
 def _verified_digest(path: Path, out: Path) -> str:
-    """Check containment while collecting the same tree used for hashing."""
-    from pm.filesystem import is_junction
-
-    def validate(entry):
-        if entry.is_symlink() or is_junction(entry):
-            _owned(entry, out)
-        elif entry.name == "__pycache__" and entry.is_dir():
-            # Cache bytes are excluded from the digest, but their links must
-            # retain the original containment checks.
-            _check_links(entry, out)
-
+    """Include every executable byte, even unchecked hash-based Python caches."""
+    _check_entry(path, out)
     if path.is_dir():
-        return tree_digest(path, validate_entry=validate)
+        return tree_digest(path, validate_entry=lambda entry: _check_entry(entry, out), include_bytecode=True)
     return _digest(path)
 
 
@@ -120,8 +123,11 @@ def publish_prepared(out: Path, source: Path, revision: str, inputs: AgentInputs
     paths = _input_paths(inputs, out)
     def seal_component(path):
         _owned(path, out)
-        _check_links(path, out)
-        digest = _source_digest(path) if path == inputs.code else _digest(path)
+        if path == inputs.code:
+            _check_links(path, out)
+            digest = _source_digest(path)
+        else:
+            digest = _verified_digest(path, out)
         return path.relative_to(out).as_posix(), digest
     # Independent read-only components retain the exact digest/link contract.
     # Four bounded readers overlap Windows filesystem latency without holding

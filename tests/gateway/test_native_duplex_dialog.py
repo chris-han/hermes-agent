@@ -1,4 +1,4 @@
-"""Unpadded result insertion carries the last hidden row batch into the next stack."""
+"""Only real result tokens advance the shared acoustic and text context."""
 from types import SimpleNamespace
 
 import pytest
@@ -7,59 +7,48 @@ np = pytest.importorskip("numpy")
 from gateway.native_duplex.dialog import Thinker
 
 
-class Stack:
-    def __init__(self, events, label):
-        self.events, self.label = events, label
-        self.i = {"past": self, "x": self}
-        self.o = {"delta": label, "hidden": self}
+@pytest.mark.parametrize("size", [1, 13, 32, 43, 64, 65, 147])
+def test_result_inserts_each_real_token_only_once_across_packed_batches(size):
+    from gateway.native_duplex.device import bf16
 
-    def resize(self, **dims):
-        self.events.append((self.label, "axes", dims))
-
-    def feed(self, **arrays):
-        self.mask = arrays["mask"]
-        self.rotary = arrays["rotary"]
-
-    def copy(self, source, **options):
-        self.events.append((self.label, "from", source, options))
-
-    def view(self, shape, offset):
-        return self.label, shape, offset
-
-    def run(self):
-        self.events.append((self.label, "run"))
-
-    def insert(self, delta, start, count):
-        self.events.append((self.label, "cache", delta, start, count))
-
-
-@pytest.mark.parametrize("size", [1, 13, 43, 64])
-def test_result_inserts_each_real_token_only_once_across_both_halves(size):
-    events = []
     brain = object.__new__(Thinker)
     brain.position, brain.offset = 136, 100
-    brain.mask = np.full((1, 1, 1536), -np.inf, dtype=np.float32)
-    brain.stacks = [Stack(events, side) for side in ("lower", "upper")]
-    source = SimpleNamespace()
-    brain._message(source, size)
+    brain.freq = np.ones(64, dtype="<f4")
+    brain.embed = np.arange(size)
+    brain.fusion = SimpleNamespace(i={"history": "window"})
+    copies, inserted, masks = [], [], []
+
+    def fuse(ids, history):
+        assert history == "window" and len(ids) <= 64
+        return np.pad(ids, (0, 64 - len(ids)), constant_values=-1)
+
+    def transfer(source, offset, size):
+        assert offset in (0, 32 * 5120) and size == 32 * 5120
+        copies.append(source[offset // 5120:offset // 5120 + 32])
+
+    def insert(delta, start, count):
+        assert delta == "delta" and 1 <= count <= 32
+        assert start == 136 + len(inserted)
+        inputs = masks[-1]
+        positions = np.arange(start + 100, start + 100 + count, dtype="<f4")
+        assert np.array_equal(inputs["cos"][:count, 0, 0], bf16(np.cos(positions)))
+        assert np.array_equal(inputs["sin"][:count, 0, 0], bf16(np.sin(positions)))
+        mask = np.isfinite(inputs["mask"][0, 0, :count])
+        assert mask[:, :start].all() and not mask[:, start:1536].any()
+        assert np.array_equal(mask[:, 1536:], np.tri(count, 32, dtype=bool))
+        inserted.extend(copies[-1][:count])
+
+    brain.text = [SimpleNamespace(run=fuse)]
+    brain.batch = SimpleNamespace(
+        i={"x": SimpleNamespace(shape=(1, 32, 2560), copy=transfer)},
+        o={"hidden": "hidden", "delta": "delta"},
+        feed=lambda **kw: masks.append(kw), run=lambda: None,
+    )
+    brain.past = SimpleNamespace(insert=insert)
+    brain._prefill(list(range(size)))
     assert brain.position == 136 + size
-    assert np.all(brain.mask[:, :, 136:136+size] == 0)
-    assert np.isneginf(brain.mask[:, :, 136+size:]).all()
-    for stack in brain.stacks:
-        assert np.array_equal(stack.rotary.reshape(-1), np.arange(236, 236 + size))
-        assert stack.mask.shape == (1, size, 136 + size)
-        assert np.isfinite(stack.mask).sum(axis=-1).tolist() == [list(range(137, 137 + size))]
-    span = size * 2048
-    expected = []
-    for label in ("lower", "upper"):
-        expected.extend([
-            (label, "axes", {"length": 136 + size, "count": size}),
-            (label, "from", source, {"size": span}),
-            (label, "run"),
-            (label, "cache", label, 136, size),
-        ])
-        source = (label, (1, size, 1024), 13 * span)
-    assert events == expected
+    assert len(copies) == len(masks) == (size + 31) // 32
+    assert inserted == list(range(size))
 
 
 def test_acoustic_yield_uses_the_original_states_without_loading_a_lexical_proposal_head():

@@ -25,6 +25,37 @@ def trusted_text(value: object) -> str:
     return value.strip()
 
 
+# A tool prediction can reproduce an explicit request to wait, stop, or
+# withhold action. Reject those proposals before admission. A trailing limit
+# on an affirmative task (e.g. read only, do not send) stays attached to it.
+_WITHHELD = re.compile(
+    r"^(?:(?:好的?|那个|嗯|麻烦|请|你|先|暂时|现在|还是|就|再|给我)[，, ]*)*"
+    r"(?:不要|别|不用|不必|无需|不能|不允许|不需要|请勿|勿|取消|停(?:下|止|一停)|等等|等一?[下会]|稍等)"
+    r"|^(?:please\s+)?(?:don['’]t|do\s+not|never|no\s+need|wait|hold\s+on|stop|cancel|pause)\b"
+    r"|(?:我)?(?:还)?(?:没|没有)(?:说|讲|问|输入|发)完"
+    r"|\bi(?:['’]m| am)\s+not\s+(?:done|finished)\b", re.IGNORECASE,
+)
+
+
+# A turn can begin with a request to pause and then replace it explicitly.
+# Check the replacement clause for a withheld request too. Never rewrite
+# what the model proposed or drop any constraints from the actual admission.
+_CORRECTION = re.compile(
+    r"^(?:(?:等等|等一?[下会]|稍等)\s*[,。.!]\s*我改(?:变)?主意了"
+    r"|(?:wait|hold on)\s*[,!.]\s*i(?:'ve| have)? changed my mind)"
+    r"\s*[,。.!]\s*(?:请|麻烦|只(?!是)|改[成为]|(?:please|just|only)\b)[,\s]*", re.IGNORECASE,
+)
+
+
+def task_text(value: object) -> str:
+    text = trusted_text(value)
+    normalized = unicodedata.normalize("NFKC", text).lstrip(" ，,。.!！?？")
+    normalized = _CORRECTION.sub("", normalized, count=1)
+    if not normalized.strip(" ,。.!?") or normalized.startswith("/") or _WITHHELD.search(normalized):
+        raise ValueError("withheld or incomplete voice request")
+    return text
+
+
 def ready_sentence(value: str) -> tuple[str, str]:
     """Flush only a stable phrase boundary, never a partial decimal or word."""
     end = 0
@@ -36,6 +67,59 @@ def ready_sentence(value: str) -> tuple[str, str]:
     return value[:end], value[end:]
 
 
+# Only a complete numeric utterance can use this Talker spelling. Preserve
+# prose, identifiers, versions, dates and the exact Thinker / Chat receipt.
+_DECIMAL = r"-?[0-9]+(?:\.[0-9]+)?"
+_ARITHMETIC = re.compile(rf"{_DECIMAL}(?:\s*(?:加|减|乘以?|除以|等于)\s*{_DECIMAL})*[。！？!?]?")
+_DIGITS = str.maketrans("0123456789", "零一二三四五六七八九")
+
+
+def _four_places(group: str) -> str:
+    spoken = ""
+    for digit, unit in zip(group.zfill(4), ("千", "百", "十", "")):
+        if digit != "0":
+            spoken += digit.translate(_DIGITS) + unit
+        elif spoken and not spoken.endswith("零"):
+            spoken += "零"
+    return spoken.rstrip("零")
+
+
+def _whole_number(digits: str) -> str:
+    if digits.startswith("0") or len(digits) > 8:
+        return digits.translate(_DIGITS)
+    high, low = digits[:-4], digits[-4:]
+    spoken = _four_places(low)
+    if high:
+        gap = "零" if spoken and low.startswith("0") else ""
+        spoken = _four_places(high) + "万" + gap + spoken
+    return spoken[1:] if spoken.startswith("一十") else spoken
+
+
+def _pronounce_decimal(match: re.Match) -> str:
+    value = match.group()
+    sign = "负" if value.startswith("-") else ""
+    integer, _, fraction = value.removeprefix("-").partition(".")
+    suffix = "点" + fraction.translate(_DIGITS) if fraction else ""
+    return sign + _whole_number(integer) + suffix
+
+
+def mandarin_model_label(label: str) -> str:
+    """Spell version digits in verified labels without treating '-' as a minus."""
+    if not re.search(r"[0-9]", label):
+        return label
+    label = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[0-9])(?=[A-Za-z])", " ", label)
+    label = re.sub(r"(?<=[0-9])\.(?=[0-9])", "点", label)
+    label = re.sub(r"(?<=[A-Za-z])-(?=[0-9])|(?<=[0-9])-(?=[A-Za-z])", " ", label)
+    return label.translate(_DIGITS)
+
+
+def _mandarin_numbers(text: str) -> str:
+    if len(text) > 64 or not _ARITHMETIC.fullmatch(text):
+        return text
+    spoken = re.sub(_DECIMAL, _pronounce_decimal, text)
+    return spoken if spoken.endswith(("。", "！", "？", "!", "?")) else spoken + "。"
+
+
 @dataclass(frozen=True)
 class SpeechChunk:
     text: str
@@ -43,10 +127,12 @@ class SpeechChunk:
 
 
 def speech_chunks(
-    text: str, encode: Callable[[str], list[int]]
+    text: str, encode: Callable[[str], list[int]], *, language: str | None = None
 ) -> Iterator[SpeechChunk]:
     """Bound acoustic state while retaining the entire authorized answer, including punctuation."""
     rest = trusted_text(text)
+    if language == "zh":
+        rest = _mandarin_numbers(rest)
     result = []
     while rest:
         ids = encode(rest)

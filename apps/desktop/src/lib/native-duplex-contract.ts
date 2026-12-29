@@ -12,7 +12,7 @@ export const nativeReasons = [
   'device', 'busy', 'revoked', 'unsupported', 'language', 'microphone', 'openChat', 'overload', 'recoveryBlocked'
 ] as const
 export type NativeReason = typeof nativeReasons[number]
-export const nativePreparations = ['inventory', 'resources', 'model', 'witness'] as const
+export const nativePreparations = ['inventory', 'resources', 'model'] as const
 export type NativePreparation = typeof nativePreparations[number]
 export type NativeModelAvailability = 'unknown' | 'available' | 'unavailable'
 export interface NativeAvailability {
@@ -76,6 +76,8 @@ export function acceptNativeStatus(
 
   const language = resolveNativeVoiceLanguage(locale, wire.preference)
   const preparation = nativePreparations.find(stage => stage === wire.preparation)
+
+  if (wire.preparation != null && (!preparation || wire.reason !== 'starting')) { return null }
 
   if (wire.language !== language || (wire.ready && !language)) { return null }
 
@@ -152,15 +154,14 @@ export class NativeFrames {
   }
 }
 
-/** Playback position in the first patch only. Keep 10 ms ahead of even
- * a -66 dBFS peak. No changes to model PCM, speech or later pauses. */
+/** Trim only the first patch. Preserve up to 60 ms of its existing quiet
+ * for delivery jitter before a -66 dBFS peak. Later pauses are untouched. */
 export function playbackLead(pcm: Float32Array) {
   let quiet = 0
 
   while (quiet < pcm.length && Math.abs(pcm[quiet]) <= 16 / 32768) { quiet++ }
 
-  // Very short leads are better scheduled as they arrive.
-  return quiet < 2400 ? 0 : quiet - 480
+  return Math.max(0, quiet - 2880)
 }
 
 export function decodeVoicePacket(data: ArrayBuffer, generation: number, sequence: number) {

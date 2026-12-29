@@ -6,7 +6,7 @@
  * Provenance comes from CI, local git, or an explicit unknown-source stamp.
  */
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs"
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "fs"
 import { resolve, join, relative, posix } from "path"
 import productIdentity from "../product-identity.cjs"
 import { channelBuildRequest } from "../../../scripts/msix-shared.mjs"
@@ -126,6 +126,26 @@ export function isFallbackCommit(commit) {
   return typeof commit === "string" && /^0{7,40}$/.test(commit)
 }
 
+// FileX needs a supervised Node child even when Electron's RunAsNode fuse
+// is disabled. Bind the existing PM executable once, before the stamp is signed.
+export function windowsFileSyncNode(root, manifest) {
+  const tools = manifest.runtime.toolsDir
+  if (manifest.target !== 'win32-x64' || tools !== 'tools') throw new Error('Unsupported Windows Node payload')
+  const node = JSON.parse(readFileSync(join(root, tools, 'facts.json'), 'utf8')).packages?.node
+  if (node?.target !== manifest.target || !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(node.version) ||
+      node.entry !== `node-${node.version}-${manifest.target}`) {
+    throw new Error('Invalid Windows Node package facts')
+  }
+
+  const executable = posix.join(tools, node.entry, 'node.exe')
+  const file = join(root, executable)
+  if (!lstatSync(file, { throwIfNoEntry: false })?.isFile() ||
+      relative(realpathSync(root), realpathSync(file)).replaceAll('\\', '/') !== executable) {
+    throw new Error('Missing or redirected Windows Node executable')
+  }
+  return executable
+}
+
 /** Qualify desktop CLI files before the immutable runtime paths are baked.
  * Canonical command keys remain stable for backend consumers; public aliases
  * come from the declared filenames, never those internal keys. The canonical
@@ -137,6 +157,9 @@ export function stageDesktopLaunchers(root, identity = productIdentity) {
   const file = join(root, 'manifest.json')
   const manifest = JSON.parse(readFileSync(file, 'utf8'))
   const windows = manifest.target.startsWith('win32')
+  if (windows && identity.semantierBuild) {
+    manifest.runtime.storeNode = windowsFileSyncNode(root, manifest)
+  }
   const commands = {}
   const launchers = []
   for (const [name, source] of Object.entries(manifest.runtime.commands)) {

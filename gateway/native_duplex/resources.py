@@ -7,6 +7,11 @@ from dataclasses import dataclass
 
 _RESOURCE_REASONS = frozenset({"memory", "commit", "vram", "disk", "pressure"})
 _BACKOFF = (2, 5, 15, 30)
+# Windows 4B, 11 starts: up to 2,506 MiB host loss before readiness,
+# 2,624 MiB worker RSS including speech. The 3,584 MiB startup allowance
+# includes margin and covers the earlier 0.6B host drop of 3,528 MiB.
+_LIVE_MIB = 2048
+_COLD_MIB = _LIVE_MIB + 3584
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,6 +25,7 @@ class Sample:
     reads: int
     pages: int
     resident: int
+    pages_out: int = 0
 
     @property
     def paging(self):
@@ -31,6 +37,7 @@ class Guard:
 
     def __init__(self):
         self.window = deque(maxlen=3)
+        self.running_samples = 0
         self.live = False
         self.previous = "starting"
         self.healthy = 0
@@ -65,20 +72,32 @@ class Guard:
         self.latched = unproven or reason in {"device", "unsupported"} or self.failures >= 4
 
     def _reason(self, sample, live):
-        if sample.available < (6144 if live else 10240) or sample.resident > 3072:
+        if sample.available < (_LIVE_MIB if live else _COLD_MIB) or sample.resident > 3072:
             return "memory"
         if sample.commit < 16384:
             return "commit"
-        # In addition to the 8 GiB device gate cover measured joint usage
-        # (~8.2 GiB) plus the live reserve. Never rely on WDDM oversubscription.
-        if sample.vram < (1536 if live else 9984):
+        # Peak process-owned dedicated memory was 8,608 MiB. Cover the
+        # full live reserve as well, without assuming WDDM oversubscription.
+        if sample.vram < (1536 if live else 10240):
             return "vram"
         if sample.disk < 35 * 1024:
             return "disk"
         if not live and sample.paging:
             return "pressure"
         if len(self.window) == 3:
-            if all(s.paging for s in self.window):
+            # Windows also counts mapped file reads as page input. With
+            # zero output throughout, permit those reads during cold loading,
+            # with full cold headroom, or when RAM is being replenished on
+            # both intervals. Always retain a GiB above the live stop line.
+            first, middle, last = self.window
+            recovering = first.available < middle.available < last.available
+            # Do not reclassify earlier load samples on the first ready
+            # tick. Pressure with page output and GPU losses still spans
+            # the transition. Three running samples end the load exception.
+            loading = self.running_samples < self.window.maxlen
+            floor = _LIVE_MIB + 1024 if loading or recovering else _COLD_MIB
+            read_only = live and all(s.available >= floor and not s.pages_out for s in self.window)
+            if not read_only and all(s.paging for s in self.window):
                 return "pressure"
             if all(s.gpu >= 90 for s in self.window):
                 loss = self.window[0].vram - sample.vram
@@ -86,12 +105,16 @@ class Guard:
                     return "pressure"
         return ""
 
-    def observe(self, sample: Sample, *, live: bool, now: float) -> str:
+    def observe(self, sample: Sample, *, live: bool, now: float, warming: bool = False) -> str:
         if self.live != live:
             self.window.clear()
             self.live = live
             self.healthy = 0
         self.window.append(sample)
+        if warming or not live:
+            self.running_samples = 0
+        else:
+            self.running_samples = min(self.running_samples + 1, len(self.window))
         reason = self._reason(sample, live)
         if reason:
             self.previous = reason

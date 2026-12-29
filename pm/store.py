@@ -302,7 +302,7 @@ def merge_tree(src: Path, dst: Path) -> None:
         retry_held(lambda: item.replace(target))
 
 
-def tree_digest(root: Path, *, validate_entry=None) -> str:
+def tree_digest(root: Path, *, validate_entry=None, include_bytecode: bool = False) -> str:
     """Deterministic sha256 over a directory tree: walk every file, sort
     by posix relpath, hash `relpath\\0<content>` per entry. No mtimes, no
     mode bits. Symlinks contribute their LINK TARGET TEXT (os.readlink),
@@ -312,7 +312,8 @@ def tree_digest(root: Path, *, validate_entry=None) -> str:
     ``__pycache__`` directories are skipped: CPython writes .pyc caches
     into them the first time the staged interpreter runs (uv venv/uv sync
     in a bundle build; first boot of a shipped app), so they are runtime
-    state, not package bytes — the digest is over what pm published."""
+    state, not package bytes — the digest is over what pm published.
+    A native build opts in to seal its already baked, executable caches."""
     import hashlib
 
     files: list[tuple[str, Path]] = []
@@ -324,7 +325,7 @@ def tree_digest(root: Path, *, validate_entry=None) -> str:
                 validate_entry(path)
             if path.is_symlink() or is_junction(path):
                 files.append((path.relative_to(root).as_posix(), path))
-            elif name != "__pycache__":
+            elif include_bytecode or name != "__pycache__":
                 descend.append(name)
         dirnames[:] = descend
         for fname in filenames:

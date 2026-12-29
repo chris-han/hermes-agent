@@ -24,6 +24,7 @@ const {
   appNamePascal,
   artifactNamePascal,
   windowsExecutableName,
+  semantierBuild,
   channel,
   msixAppIdWithOrg,
   token
@@ -72,6 +73,17 @@ const publicUrl = feedContract.feedBaseUrl(process.env.CLOUDFLARE_R2_PUBLIC_URL)
 /** @satisfies {Configuration} */
 module.exports = {
   electronVersion,
+  // Only this Windows bundle has the PM Node child for FileX. The builder
+  // binds ASAR integrity and applies these settings before executable signing.
+  ...(semantierBuild ? {
+    electronFuses: {
+      runAsNode: false,
+      enableNodeOptionsEnvironmentVariable: false,
+      enableNodeCliInspectArguments: false,
+      enableEmbeddedAsarIntegrityValidation: true,
+      onlyLoadAppFromAsar: true
+    }
+  } : {}),
   appId,
   productName: displayName,
   executableName: displayName,

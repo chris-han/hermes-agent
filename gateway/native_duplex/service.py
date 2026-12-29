@@ -10,11 +10,15 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .assets import MODEL_ID, Catalog
+from .memory_trace import FirstAudio, MemoryTrace
 from .process import ModelLock, NativeProcess
 from .resources import Guard
 from .warmup_evidence import WarmupEvidence
 
 log = logging.getLogger(__name__)
+# Includes serial 4B graph creation under a low free-memory load. All live
+# resource limits continue to apply on every observation during warmup.
+BOOT_SECONDS = 90
 
 
 class VoiceService:
@@ -36,6 +40,8 @@ class VoiceService:
         self.wake = asyncio.Event()
         self.policy = Guard()
         self.warmups = WarmupEvidence()
+        self.trace = MemoryTrace()
+        self.timing = FirstAudio()
         self._vacant_at = None
 
     def watch(self, client, *, passive=False):
@@ -73,13 +79,15 @@ class VoiceService:
             return "busy"
         return "ready"
 
-    async def start(self, client, epoch, language, history, *, persona=""):
+    async def start(self, client, epoch, language, history, *, persona="", backend=""):
         if client in self.passive or self.status(client) != "ready" or self.lease is not None:
             return False
         self.lease, self.epoch = client, epoch
         self._record()
         try:
             identity = {"persona": persona} if persona else {}
+            if backend:
+                identity["backend"] = backend
             answer, data = await self.call(client, "start", language=language, history=history, **identity)
             if data or answer["op"] != "started":
                 raise ValueError("native session did not start")
@@ -110,6 +118,7 @@ class VoiceService:
         if self.lease is not client or proc is None or self.fault or not epoch:
             raise PermissionError("no native lease")
         request = {**fields, "op": op, "epoch": epoch}
+        received = time.monotonic() if self.trace.enabled and op == "listen" else None
         try:
             reply, block = await asyncio.wait_for(
                 asyncio.to_thread(proc.request, request, data), timeout=10,
@@ -122,6 +131,10 @@ class VoiceService:
         if (self.worker is not proc or self.lease is not client or self.epoch != epoch
                 or self.fault or reply.get("epoch") != epoch):
             raise PermissionError("native lease expired")
+        if received is not None and self.trace.enabled:
+            self.timing.observe(reply, received, time.monotonic())
+        elif op in ("start", "abort"):
+            self.timing = FirstAudio()
         return reply, block
 
     def _record(self):
@@ -140,6 +153,7 @@ class VoiceService:
             "retired": self.retired, "resources": asdict(self.sample) if self.sample else None,
             "sample_observed_at": self.sample_observed_at,
             "cold_start_evidence": self.warmups.snapshot(),
+            "memory_trace": self.trace.enabled,
             "recovery": {
                 "process_failures": self.policy.failures,
                 "resource_retirements": self.policy.resource_retirements,
@@ -149,6 +163,12 @@ class VoiceService:
             },
         }
         record_desktop_state(self.runner, "attached" if self.watchers else "detached")
+
+    async def _trace(self, phase, sample=None, gpu=None, *, final=False):
+        await asyncio.to_thread(self.trace.record, phase, sample, self.warmups, gpu,
+                                first_ms=self.timing.take(), final=final)
+        if not self.trace.enabled:
+            self.timing = FirstAudio()
 
     def _set(self, reason):
         if self.reason != reason:
@@ -171,16 +191,19 @@ class VoiceService:
         if proc:
             clean = await asyncio.to_thread(proc.close)
             self.retired = dict(pid=proc.identity[0], start_time=round(proc.identity[1]*100),
-                                graceful=clean, exited=not proc.alive)
+                                graceful=clean, exited=not proc.alive,
+                                job_stopped=getattr(proc, "job_stopped", False))
             self._record()
 
     async def _retire_resource(self, child, reason, now):
-        """Do not spend the crash budget on a confirmed normal owned stop."""
+        """An in-flight boot holds the pipe lock. Verify Job stop and exit separately."""
+        booting = self.warmups.current is not None
         await self._retire(reason)
         retired = self.retired or {}
         if (retired.get("pid") == child.identity[0]
                 and retired.get("start_time") == round(child.identity[1] * 100)
-                and retired.get("graceful") and retired.get("exited")):
+                and retired.get("exited")
+                and (retired.get("graceful") or (booting and retired.get("job_stopped")))):
             self.policy.failed(reason, now)
         else:
             self.policy.failed("device", now)
@@ -205,6 +228,7 @@ class VoiceService:
         lost = bool(child and self.reason == "ready" and not child.alive)
         failure = "offline" if lost else "device"
         await self._retire(failure)
+        await self._trace("timeout" if isinstance(exc, TimeoutError) else failure)
         self.policy.failed(failure, time.monotonic(),
                            retired_ready_job=lost and bool(self.retired and self.retired["exited"]))
         self._record()
@@ -212,13 +236,31 @@ class VoiceService:
     async def _check_boot(self, boot, now, deadline):
         if boot.done():
             await boot
-            log.info("Native voice model warmup ready duration_ms=%d", round((now - (deadline - 60)) * 1000))
+            log.info("Native voice model warmup ready duration_ms=%d", round((now - (deadline - BOOT_SECONDS)) * 1000))
             self._finish_warmup("ready")
+            await self._trace("ready")
             self._set("ready")
             return None
         if now >= deadline:
             raise TimeoutError("model bootstrap deadline")
         return boot
+
+    async def _observe(self, telemetry, child, now):
+        try:
+            self.sample = await asyncio.to_thread(telemetry.sample, child.identity if child else None)
+        except Exception:
+            await self._trace("sampling_failed")
+            raise
+        self.sample_observed_at = time.time()
+        self.warmups.observe(self.sample, time.monotonic())
+        reason = self.policy.observe(self.sample, live=child is not None, now=now,
+                                     warming=self.warmups.current is not None)
+        phase = "warming" if self.warmups.current else "guard"
+        if self.reason == "ready":
+            phase = "leased" if self.lease is not None else "ready"
+        gpu = getattr(telemetry, "owned_dedicated", None) if child else None
+        await self._trace(reason or phase, self.sample, gpu)
+        return reason
 
     async def _run(self):
         from .windows import WindowsResources
@@ -240,6 +282,7 @@ class VoiceService:
                         await self._pause(2.)
                         continue
                     self.preparation = "inventory"
+                    await self._trace("inventory")
                     self._set("starting")
                     try:
                         inventory_started = time.monotonic()
@@ -262,15 +305,11 @@ class VoiceService:
                 try:
                     if child and (self.fault or not child.alive):
                         raise EOFError("native process unavailable")
-                    self.sample = await asyncio.to_thread(
-                        telemetry.sample, child.identity if child else None,
-                    )
-                    self.sample_observed_at = time.time()
-                    self.warmups.observe(self.sample, time.monotonic())
-                    reason = policy.observe(self.sample, live=child is not None, now=now)
+                    reason = await self._observe(telemetry, child, now)
                     if child is not None:
                         if reason:
                             await self._retire_resource(child, reason, now)
+                            await self._trace(self.reason)
                         elif boot is not None:
                             boot = await self._check_boot(boot, now, deadline)
                     elif reason:
@@ -281,7 +320,7 @@ class VoiceService:
                         self.warmups.begin(self.sample, time.monotonic())
                         self.worker = await asyncio.to_thread(NativeProcess, catalog)
                         self._record()
-                        deadline = time.monotonic() + 60
+                        deadline = time.monotonic() + BOOT_SECONDS
                         log.info("Native voice resource guard passed; model warmup started")
                         boot = asyncio.create_task(asyncio.to_thread(self.worker.boot))
                 except Exception as exc:  # health: allow BLE001 -- The supervisor logs only the type in _failed to keep voice payloads private.
@@ -302,6 +341,7 @@ class VoiceService:
                     await asyncio.gather(boot, return_exceptions=True)
                 if telemetry:
                     telemetry.close()
+                await self._trace("unsupported" if self.reason == "unsupported" else "stopped", final=True)
             finally:
                 lock.close()
             # A new observer can arrive while the retiring Job is closing.

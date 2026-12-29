@@ -1,0 +1,51 @@
+{
+  "tool": {
+    "type": "function",
+    "function": {
+      "name": "delegate",
+      "description": "Propose the current user's requested task to the background model configured for this chat. The chat controls its tools, permissions and confirmations.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "task",
+              "interrupt",
+              "cancel"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "tools_header": "You are provided with the following tools:",
+  "languages": {
+    "en": {
+      "instruction": "You are a helpful voice assistant. You talk with the user by voice and answer their questions directly.\nGive short answers in the requested language. Listen if the user has more to say or asks you to wait. Only use delegate for explicit requests for background help, complex tasks or live information. Preserve the user's intent and constraints.",
+      "unavailable": "The background result is unavailable to voice. Check the chat for its actual outcome.",
+      "local": "Local voice uses {local}.",
+      "backend": "This chat is configured to use {backend} in the background.",
+      "scope": "I can speak with you locally. Background tasks use this chat’s permissions.",
+      "pending": "Please check the task status in Chat.",
+      "listening": "I'm listening. Please go ahead."
+    },
+    "zh": {
+      "instruction": "你是一名乐于助人的语音助手。你通过语音与用户交谈，直接回答用户的问题。\n简单问题直接用对方要求的语言简答。对方还没说完，或者让你等，就只需要听。仅在用户要求后台处理、任务复杂或需要实时查询时，调用 delegate，准确保留用户的原意和要求。",
+      "unavailable": "语音暂时无法获取后台结果，请查看聊天中的实际状态。",
+      "local": "本地语音使用 {local}。",
+      "backend": "当前聊天设置的后台模型是 {backend}。",
+      "scope": "我可以在本地和你语音对话，后台任务受当前聊天权限限制。",
+      "pending": "请在聊天中查看任务的实际状态。",
+      "listening": "我在听，请继续。"
+    }
+  }
+}

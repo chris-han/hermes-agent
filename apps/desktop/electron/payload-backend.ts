@@ -31,6 +31,7 @@ export function bundledPayload(
     repoDir: path.join(root, runtime.repoDir),
     toolsDir: path.join(root, runtime.toolsDir),
     storePython: path.join(root, runtime.storePython),
+    ...(runtime.storeNode ? { storeNode: path.join(root, runtime.storeNode) } : {}),
     sitePackages: path.join(root, runtime.sitePackages),
     commands,
     shim: commands.hermes

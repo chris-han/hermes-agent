@@ -9,7 +9,7 @@ export interface NativeView extends NativeAvailability {
   active: boolean
   capturing: boolean
   muted: boolean
-  phase: 'idle' | 'listening' | 'speaking' | 'thinking' | 'transcribing'
+  phase: 'idle' | 'listening' | 'speaking' | 'thinking'
   level: number
   elapsedSeconds: number
   canAttach?: boolean
@@ -241,11 +241,6 @@ export class LocalVoice {
 
       case 'voice.yield':
         this.yieldReply(msg)
-
-        break
-
-      case 'voice.checking':
-        this.update({ phase: 'transcribing', review: undefined, notice: undefined })
 
         break
 

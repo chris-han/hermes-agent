@@ -11,6 +11,7 @@ import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
+from pm.filesystem import remove_tree
 from pm.install import _lockfile
 from pm.lock import Facts
 from pm.registry import get_package, walk
@@ -115,7 +116,7 @@ def compact_uv_cache(cache: Path, *, max_archive_bytes: int = 400_000_000) -> No
     removing loose entries; build-host caches and non-Windows seeds stay intact.
     """
     import zipfile
-    from pm.filesystem import is_junction, remove_tree
+    from pm.filesystem import is_junction
 
     import hashlib
     import json
@@ -254,7 +255,7 @@ def stage_pm_runtime(root: Path, python: Path, repo: Path, *, offline: bool = Fa
 
     destination = root / "pm-runtime"
     if destination.exists():
-        shutil.rmtree(destination)
+        remove_tree(destination)
     stage_manager_runtime(python=python, destination=destination, project=repo / "pm", offline=offline, cache=cache)
     seal_pm_runtime(root, python)
 
@@ -301,7 +302,29 @@ def prune_staged_store(store_dir: Path, names: list[str]) -> None:
     keep = facts.entries_in_use()
     for entry in store_dir.iterdir():
         if entry.is_dir() and not entry.name.startswith(".") and entry.name not in keep:
-            shutil.rmtree(entry)
+            remove_tree(entry)
+
+
+def _omit_staged_python_symbols(payload: Path, python_bin: Path) -> int:
+    """Omit PDBs only from the isolated Windows interpreter before PM seals it."""
+    from pm.filesystem import is_junction
+
+    root = python_bin.parent
+    if root.parent != payload / "tools" or root.resolve(strict=True) != root or not python_bin.is_file():
+        raise ValueError("invalid staged Python root")
+    symbols = []
+    for directory, subdirs, files in os.walk(root):
+        folder = Path(directory)
+        for name in subdirs:
+            child = folder / name
+            if child.is_symlink() or is_junction(child):
+                raise ValueError("redirected staged Python directory")
+        for name in files:
+            if name.lower().endswith(".pdb"):
+                symbols.append(folder / name)
+    for path in symbols:
+        path.unlink()
+    return len(symbols)
 
 
 def prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
@@ -344,7 +367,6 @@ def prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
             reuse = (restored is None and owned_candidate and dependency_identity is not None
                      and admit_dependencies(out, Path(source).resolve(), dependency_identity))
             if restored is None and owned_candidate and not reuse:
-                from pm.filesystem import remove_tree
                 from scripts.bundles.runtime_cache import revoke_retention
                 same_key = retained_runtime(out, Path(source).resolve(), key)
                 revoke_retention(out)
@@ -446,7 +468,7 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
         # Build + sync INSIDE the staged repo: the editable project install
         # must point at the payload's own tree, not this checkout.
         if venv_dir.exists():
-            shutil.rmtree(venv_dir)
+            remove_tree(venv_dir)
         env = dict(build_env)
         from pm import build_environment
 
@@ -481,7 +503,7 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
     payload_cache = out / "uv-cache"
     if not reuse_dependencies:
         if payload_cache.exists():
-            shutil.rmtree(payload_cache, ignore_errors=True)
+            remove_tree(payload_cache)
         src_cache = cache
         if src_cache.is_dir():
             print(f"  uv-cache: copying {src_cache} → payload...", flush=True)
@@ -506,6 +528,9 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
         from scripts.bundles.payload import record_tools
         recorded = {name: fact["entry"] for name in names if (fact := facts.get(name)) and "entry" in fact}
         with measure(log_root, "runtime.tool-digests"):
+            if selected is not None and current_target() == "win32-x64":
+                removed = _omit_staged_python_symbols(out, python_bin)
+                print(f"✓ staged Python (omitted {removed} debug symbol files)", flush=True)
             record_tools(out, paths.lockfile_path(), current_target(), recorded)
     from scripts.build.agent import write_payload_import_paths
     from scripts.build.inputs import AgentInputs, RESOURCE_ENV, dependency_site

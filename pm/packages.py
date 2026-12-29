@@ -399,6 +399,23 @@ def uv_cache_dir() -> Path:
     return machine_cache
 
 
+def _dependency_generation(install: Path) -> Path:
+    """Keep new Windows wheel relocations inside the selected install."""
+    import secrets
+    import uuid
+
+    generations = install / "environments"
+    candidate = generations / uuid.uuid4().hex
+    if os.name == "nt":
+        # With uv 0.12.3, moving a wheel's .data/platlib entries at these
+        # lengths can mix verbatim and ordinary paths when updating RECORD.
+        # Shorten only the private directory name, before creating the venv.
+        site = native(candidate / "venv" / "Lib" / "site-packages")
+        if 246 <= len(site.encode("utf-16-le")) // 2 <= 256:
+            return generations / secrets.token_urlsafe(15)
+    return candidate
+
+
 @register
 class Venv(StatePackage):
     """The project venv: pyproject.toml + uv.lock + enabled extras.
@@ -449,7 +466,6 @@ class Venv(StatePackage):
         ``skip_invalid_secondary`` is the update's contract: an unreadable secondary profile
         is left out (the caller reports it) instead of refusing the whole graph.
         """
-        import uuid
         from pm.environments import install_state_dir, runtime_facts_path
         from pm.environment import managed_environment
         from pm.lock import Facts
@@ -457,7 +473,7 @@ class Venv(StatePackage):
         from pm.workspace import enabled_member_dirs, lock_and_sync
 
         project = self.project_root()
-        generation = install_state_dir(project) / "environments" / uuid.uuid4().hex
+        generation = _dependency_generation(install_state_dir(project))
         candidate = generation / "venv"
         environment = managed_environment(candidate, env=source_build_environment(project),
                                           explicit=explicit or repair, output=sys.stderr)
@@ -468,8 +484,8 @@ class Venv(StatePackage):
             from pm.plugins_state import enabled_plugins_ordered
             enabled_plugins_ordered(skip_invalid_secondary=skip_invalid_secondary, profile_ids=profile_ids)
         members = [] if repair else (enabled_member_dirs() if plugin_dirs is None else plugin_dirs)
+        generation.mkdir(parents=True)
         try:
-            generation.mkdir(parents=True)
             (generation / ".lease-managed").touch()
             environment.create()
             prior = Facts(runtime_facts_path(project), strict=repair).get("venv") or {}

@@ -61,7 +61,6 @@ class Model:
         self.conversation = Conversation(
             ear, vad, thinker, talker,
             lambda text: voice.encode(text, add_special_tokens=False).ids,
-            direct=True, delegate_enabled=True,
         )
 
     def warm(self):
@@ -82,7 +81,6 @@ class Model:
 
     @staticmethod
     def _warm_output(speaker):
-        speaker.flow.reserve()
         speaker._prime(PAD)
         speaker.eos.i["hidden"].copy(speaker.hidden)
         speaker.eos.run()

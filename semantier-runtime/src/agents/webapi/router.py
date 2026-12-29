@@ -45,6 +45,7 @@ from agents.webapi.ontology_workbench_context_routes import (
 )
 from agents.webapi.organization_routes import router as organization_router
 from agents.webapi.project_continuity_routes import router as project_continuity_router
+from agents.webapi.project_folder_routes import router as project_folder_router
 from agents.webapi.policy_rule_routes import router as policy_rule_router
 from agents.webapi.plugin_extensions import include_plugin_webapi_routers
 from agents.webapi.session_routes import router as session_router
@@ -153,6 +154,7 @@ router.include_router(workshop_classroom_router)
 # Includes the shared artifact collection, preparation, selection and binding routes.
 router.include_router(ontology_workbench_context_router)
 router.include_router(project_continuity_router)
+router.include_router(project_folder_router)
 from agents.webapi.etl_pipeline_routes import router as etl_pipeline_router
 router.include_router(etl_pipeline_router)
 include_plugin_webapi_routers(router)

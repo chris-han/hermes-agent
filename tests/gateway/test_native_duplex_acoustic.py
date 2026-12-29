@@ -50,8 +50,7 @@ def test_endpoint_keeps_short_pause_and_both_boundaries():
     assert len(events) == 1
     utterance = events[0]
     assert utterance.start == 7 and utterance.last == 25 and utterance.completed == 38
-    assert bytes([7]) * 2560 in utterance.pcm and bytes([25]) * 2560 in utterance.pcm
-    assert utterance.pcm.endswith(bytes([38]) * 2560)
+    assert utterance.voiced == 7 and not hasattr(utterance, "pcm")
     assert not capture.active
     with pytest.raises(ValueError):
         capture.observe(41, bytes(2560), QUIET)
@@ -64,17 +63,12 @@ def test_no_truncation_when_turn_exceeds_limit():
             capture.observe(i, bytes(2560), VOICE)
 
 
-def test_long_clause_exposes_one_early_read_only_copy_and_the_same_complete_endpoint():
+def test_real_speech_required_and_silence_never_opens_a_turn():
     capture = Utterance()
-    previews = []
-    finishes = []
+    for i, block in enumerate([VOICE] * 2 + [QUIET] * 20):
+        assert capture.observe(i, bytes(2560), block) is None
+    assert not capture.active
     source = [VOICE] * 45 + [QUIET] * 2 + [VOICE] * 10 + [QUIET] * 13
-    for i, frame in enumerate(source):
-        result = capture.observe(i, bytes(2560), frame)
-        peek = capture.preview()
-        if peek:
-            previews.append((peek.last, peek.completed, len(peek.pcm)))
-        if result:
-            finishes.append(result.completed)
-    assert previews == [(44, 46, 47 * 2560), (56, 61, 62 * 2560)]
-    assert finishes == [69]
+    completed = [v for i, block in enumerate(source, 22)
+                 if (v := capture.observe(i, bytes(2560), block)) is not None]
+    assert [(v.start, v.last, v.completed, v.voiced) for v in completed] == [(22, 78, 91, 55)]

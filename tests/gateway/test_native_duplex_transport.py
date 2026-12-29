@@ -51,8 +51,23 @@ class Owner:
     async def end(self, key):
         self.calls.append(("end", key))
 
-    async def submit(self, stamp, words):
-        self.requests.append((stamp, words))
+    def backend_model(self):
+        return ""
+
+    def persona(self):
+        return ""
+
+    def active(self):
+        return bool(self.epoch)
+
+    async def stage_dialogue(self, *args, **kw):
+        pass
+
+    async def project_dialogue(self):
+        pass
+
+    async def submit(self, stamp, words, *, frame):
+        self.requests.append((stamp, words, frame))
         return SimpleNamespace(origin=stamp[2])
 
     async def wait(self, turn):
@@ -84,19 +99,19 @@ class Route:
         return getattr(self.host, key)
 
 
-def create(phrase="verbatim"):
+def create(*, proposal=True):
     host = Owner()
-    for frame in range(25):
+    for frame in range(70):
         meta = dict(frame=frame, onset=frame == 2, interrupted=None, finished=None,
                     echo=False, processing_us=13000)
-        audio = b""
-        if frame in (9, 17):
-            meta["preview" if frame == 9 else "complete"] = [2, 4, frame]
-            audio = bytes(FRAME_BYTES * (frame + 1))
-        host.frames[frame] = meta, audio
+        if frame == 23:
+            meta["complete"] = [2, 10, 23]
+        if frame == 24 and proposal:
+            meta["interaction"] = [dict(kind="delegate_proposal", generation=1,
+                                        proposal=dict(text="native task", kind="task"))]
+        host.frames[frame] = meta, b""
     key = object()
-    stream = VoiceStream(host, host, Route(host), key, SCOPE, lambda _: phrase)
-    return host, stream
+    return host, VoiceStream(host, host, Route(host), key, SCOPE)
 
 
 def packet(frame):
@@ -149,27 +164,23 @@ async def test_passive_handshake_has_no_microphone_privilege_or_answer_input():
 async def test_current_complete_evidence_to_one_protected_response_and_exact_cut():
     host, stream = create()
     await stream.control(command("start"), "en")
-    assert host.calls[0][1][-2:] == ("en", "we discussed timing")
-    for frame in range(17):
+    for frame in range(24):
         await stream.audio(packet(frame))
     assert not host.requests
-    await stream.audio(packet(17))
+    await stream.audio(packet(24))
     await stream.pending
     await stream.flush()
-    await stream.pending
-    await stream.flush()
-    assert host.requests == [([2, 4, 17], "verbatim")]
-    assert host.calls[-1] == ("answer", dict(text="trusted answer", origin=17, generation=1))
-    host.frames[18][0]["audio"] = [1, 0]
-    host.frames[18] = host.frames[18][0], bytes(PLAY_BYTES)
-    await stream.audio(packet(18))
+    assert host.requests == [([2, 10, 23], "native task", 24)]
+    assert host.calls[-1] == ("interaction_result", dict(text="trusted answer", origin=23, status="done"))
+    host.frames[25][0].update(started=1, audio=[1, 0])
+    host.frames[25] = host.frames[25][0], bytes(PLAY_BYTES)
+    await stream.audio(packet(25))
     assert host.sent[-1] == struct.pack("<II", 1, 0) + bytes(PLAY_BYTES)
-    host.frames[19][0]["interrupted"] = [1, "model_yield"]
-    await stream.audio(packet(19))
+    host.frames[26][0]["interrupted"] = [1, "model_yield"]
+    await stream.audio(packet(26))
     assert host.sent[-1] == command("yield", generation=1, reason="model_yield")
     await stream.stop()
-    assert host.epoch is None
-    assert host.calls[-1][0] == "end"
+    assert host.epoch is None and host.calls[-1][0] == "end"
 
 
 @pytest.mark.asyncio
@@ -179,10 +190,8 @@ async def test_settled_reply_needs_no_extra_microphone_frame_and_disconnect_wins
 
     host, stream = create()
     await stream.control(command("start"), "zh")
-    for frame in range(18):
+    for frame in range(25):
         await stream.audio(packet(frame))
-    await stream.pending
-    await stream.flush()
     await stream.pending
     gate = Availability(stream, "zh", "current")
     gate.next = float("inf")
@@ -203,33 +212,24 @@ async def test_settled_reply_needs_no_extra_microphone_frame_and_disconnect_wins
     try:
         await asyncio.wait_for(gate.serve(), 1)
         assert settled.is_set() is not disconnect
-        assert stream.sequence == 18
+        assert stream.sequence == 25
         if not disconnect:
-            message = host.sent[-1]
-            duration = message["preparationUs"]
-            assert type(duration) is int and duration >= 0
-            assert message == command("reply", generation=1, preparationUs=duration)
+            assert host.calls[-1][0] == "interaction_result"
     finally:
         await stream.stop()
 
 
 @pytest.mark.asyncio
-async def test_uncertain_spelling_needs_exact_current_confirmation_and_is_revoked_on_new_onset():
-    host, stream = create("kuda")
+async def test_client_cannot_submit_a_transcript_or_force_dispatch():
+    host, stream = create(proposal=False)
     await stream.control(command("start"), "zh")
-    for frame in range(18):
+    for frame in range(26):
         await stream.audio(packet(frame))
-    await stream.pending
-    await stream.flush()
-    review = host.sent[-1]
-    assert review["type"] == "voice.review" and review["text"] == "CUDA"
-    assert not host.requests
-    with pytest.raises(ValueError):
-        await stream.control(command("confirm", origin=17, text="rewrite"), "zh")
-    host.frames[18][0]["onset"] = True
-    await stream.audio(packet(18))
-    await stream.control(command("confirm", origin=17), "zh")
-    assert not host.requests
+    for op in ("delegate", "confirm", "answer", "resolve"):
+        with pytest.raises(ValueError):
+            await stream.control(command(op, origin=23, text="rewritten"), "zh")
+    assert not host.requests and not stream.pending
+    assert not any(m["type"] in ("voice.review", "voice.checking") for m in host.sent)
     await stream.stop()
 
 
@@ -280,153 +280,47 @@ async def test_voice_status_keeps_model_supply_separate_from_start_eligibility(t
     assert not host.calls
 
 
-@pytest.mark.asyncio
-async def test_cold_witness_keeps_authorized_status_heartbeat_and_never_claims_ready(monkeypatch):
-    import threading
-    from gateway.native_duplex.session import Availability
-
-    host, stream = create()
-    stream.decode = None
-    gate = Availability(stream, "zh", "current")
-    release = threading.Event()
-    decoder = lambda _: "test"
-    def load():
-        release.wait(2)
-        return decoder
-    monkeypatch.setattr("gateway.native_duplex.session.open_witness", load)
-    ticks = []
-    async def refresh():
-        assert stream.decode is None
-        ticks.append(True)
-        if len(ticks) == 3:
-            release.set()
-    gate.refresh = refresh
-    try:
-        await gate.prepare_witness(timeout=.5, interval=.01)
-        assert len(ticks) >= 3 and stream.decode is decoder
-        assert not host.calls
-    finally:
-        release.set()
+    host.model_availability = "available"
+    await gate.refresh(force=True)
+    assert host.sent[-1]["ready"]
+    assert host.sent[-1]["preparation"] is None and not host.calls
 
 
 @pytest.mark.asyncio
-async def test_cold_witness_timeout_does_not_grant_capture(monkeypatch):
-    import threading
-    from gateway.native_duplex.session import Availability
-
+@pytest.mark.parametrize("reason", ["provider", "invalid", "withdrawn", "cancel"])
+async def test_failed_or_interrupted_task_never_announces_success(reason):
     host, stream = create()
-    stream.decode = None
-    gate = Availability(stream, "zh", "current")
-    release = threading.Event()
-    def load():
-        release.wait(2)
-        return lambda _: "late"
-    monkeypatch.setattr("gateway.native_duplex.session.open_witness", load)
-    async def refresh():
-        assert stream.decode is None
-    gate.refresh = refresh
-    try:
-        with pytest.raises(TimeoutError, match="witness bootstrap deadline"):
-            await gate.prepare_witness(timeout=.03, interval=.01)
-        assert stream.decode is None and not host.calls
-    finally:
-        release.set()
-
-
-async def _pending_turn():
-    host, stream = create("first question")
     host.done.clear()
+    async def fail(turn):
+        raise (OSError if reason == "provider" else ValueError)("failure")
+    if reason != "cancel":
+        host.wait = fail
     await stream.control(command("start"), "zh")
-    for frame in range(18):
+    for frame in range(25):
         await stream.audio(packet(frame))
-    await stream.pending
-    await stream.flush()
-    await asyncio.wait_for(host.waiting.wait(), 3)
-    assert host.requests == [([2, 4, 17], "first question")]
-    return host, stream
-
-
-async def _candidate(host, stream, phrase):
-    stream.decode = lambda _: phrase
-    for frame in range(18, 34):
-        meta = dict(frame=frame, onset=frame == 18, interrupted=None, finished=None,
-                    echo=False, processing_us=13000)
-        data = b""
-        if frame in (25, 33):
-            meta["preview" if frame == 25 else "complete"] = [18, 20, frame]
-            data = bytes(FRAME_BYTES * (frame - 18 + 6))
-        host.frames[frame] = meta, data
-        await stream.audio(packet(frame))
-    # The socket waits for completion. Only flush consumes a rejected reading.
-    await asyncio.wait({stream.pending})
-    await stream.flush()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("follow_up", ["", "kuda", "changed question", "stop"])
-async def test_slow_answer_waits_for_confirmed_input_and_never_crosses_turns(follow_up):
-    host, stream = await _pending_turn()
-    original = stream.pending
-    try:
-        await _candidate(host, stream, follow_up if follow_up != "stop" else "kuda")
-        if follow_up in ("kuda", "stop"):
-            assert host.sent[-1]["type"] == "voice.review"
-            assert not original.cancelled()
-            host.done.set()
-            await original
-            await stream.flush()
-            assert not any(op == "answer" for op, _ in host.calls)
-            if follow_up == "stop":
-                await stream.control(command("abort"), "zh")
-                assert stream.pending is None
-                assert not any(op == "answer" for op, _ in host.calls)
-                return
-            await stream.control(command("reject", origin=33), "zh")
-        elif not follow_up:
-            assert stream.pending is original and not original.cancelled()
-            assert host.sent[-1]["type"] == "voice.thinking"
-        else:
-            assert original.cancelled()
-        host.done.set()
-        if stream.pending:
-            await stream.pending
-            await stream.flush()
-        await stream.flush()
-        expected = 33 if follow_up == "changed question" else 17
-        assert [call for op, call in host.calls if op == "answer"] == [
-            dict(text="trusted answer", origin=expected, generation=1),
-        ]
-        assert len(host.requests) == (2 if expected == 33 else 1)
-    finally:
-        await stream.stop()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("refusal", ["submission", "playback"])
-async def test_refused_turn_does_not_leave_voice_thinking(refusal):
-    host, stream = create()
-    call = host.call
-
-    async def refuse_submission(stamp, words):
-        raise ValueError("stale utterance")
-
-    async def refuse_playback(key, op, data=b"", **kw):
-        if op == "answer":
-            return {"accepted": False}, b""
-        return await call(key, op, data, **kw)
-
-    if refusal == "submission":
-        host.submit = refuse_submission
+    if reason == "cancel":
+        await host.waiting.wait()
+        await stream.control(command("abort"), "zh")
+        assert host.sent[-1]["type"] == "voice.yield"
     else:
-        host.call = refuse_playback
-    await stream.control(command("start"), "en")
-    try:
-        for i in range(18):
-            await stream.audio(packet(i))
-        for _ in range(2):
-            await asyncio.wait({stream.pending})
-            await stream.flush()
-        assert not stream.playing and not stream.pending
-        assert host.sent[-1]["type"] == ("voice.unclear" if refusal == "submission" else "voice.inChat")
-    finally:
-        await stream.stop()
+        await asyncio.sleep(0)
+        await stream.flush()
+        assert host.calls[-1][0] == "interaction_result"
+        assert host.calls[-1][1]["status"] == "failed"
+    assert not stream.pending
+    assert not any(m["type"] == "voice.reply" for m in host.sent)
+    await stream.stop()
+
+
+@pytest.mark.asyncio
+async def test_stale_stamp_and_second_proposal_cannot_dispatch():
+    host, stream = create()
+    host.done.clear()
+    host.frames[0][0]["interaction"] = host.frames[24][0]["interaction"]
+    host.frames[25][0]["interaction"] = host.frames[24][0]["interaction"]
+    await stream.control(command("start"), "zh")
+    for frame in range(26):
+        await stream.audio(packet(frame))
+    await host.waiting.wait()
+    assert len(host.requests) == 1 and host.requests[0][-1] == 24
+    await stream.stop()

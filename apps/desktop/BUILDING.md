@@ -57,13 +57,30 @@ desktop stamp. The desktop build embeds the stamp in Electron.
 `electron/payload-backend.ts` reads `runtime.sitePackages` from this stamp.
 It does not select a Python version or search for dependency directories.
 
+The managed Semantier Windows x64 bundle also records `runtime.storeNode`
+from the staged PM Node facts. The FileX supervisor runs its existing IPC
+helper with that exact executable, an empty Node argument list and its scoped
+environment. No extra Node installation or connection-specific runtime is
+needed. The builder disables Electron RunAsNode, Node options and the Node
+inspector for this bundle. It embeds the ASAR integrity header and restricts
+application loading to ASAR before package signing. Keep the stock Electron
+used to check native modules separate from this packaged executable. The
+protected native launch owner still verifies the installed package, original
+process and live signed scope independently.
+
 Staging does not prove native startup or package replacement. Those checks
 use the [bundled-update acceptance suite](../../tests/install/BUNDLED_UPDATES.md).
 Acceptance requires a native run with the actual signed release artifacts.
 
-Packaged tool facts describe the final bytes, not only the staged archives.
-Windows refreshes the tool digests after sanitization and batch signing.
-Only then does `afterPack` compact the packed copy's offline UV cache into one
+The managed Windows x64 Python stage omits interpreter debug symbols
+(`.pdb`) from the build-owned copy before PM records the final tool digest.
+The source tool cache retains the symbols. Runtime DLLs, extension modules
+and the original package locks are required. The local external-signing
+route signs the whole MSIX and skips the inner binary pass. Preserve the
+PM digest by making content selections before its final calculation.
+
+The Windows batch-signing route refreshes tool digests after sanitization
+and signing. Then `afterPack` compacts the packed copy's offline UV cache into one
 `uv-cache/seed.zip`; every loose PE member is sanitized before archiving.
 Prepared runtime caches remain loose and unchanged.
 Cold Windows preparation first proves a full frozen all-extras environment
@@ -154,6 +171,15 @@ unavailable, not zero. Samples overlap for nested stages; do not sum them.
 Keep the current build checkpoint and signed artifact receipts separately.
 Windows private commit is not interchangeable with Linux RSS or available RAM.
 
+In Windows `checkpoints.jsonl`, compare `operation.seconds` for source preparation
+(`source-verified`), the signing copy including publisher and signature verification
+(`signed`) and package installation (`installed`). The last two appear on
+`milestone-timing` events. Match `operation.startedAt` in UTC to process-tree samples.
+A reused checkpoint or forwarded signed package has no new operation time for
+the skipped action. The outer `seconds` on release checkpoints measures the
+interval since the previous checkpoint or the controller's initial clock start.
+It can include preparation and verification outside the action.
+
 The existing UV cache pruning authority is applied consistently at copy time:
 only identifiable distributions excluded by the locked/runtime selection are
 not copied. Reconcile changed source buckets, then retain the existing
@@ -162,15 +188,35 @@ sdist wheels are retained. A cold preparation still proves the full frozen
 offline environment rebuild; the shared source cache is never edited by this
 optimization.
 
-Cross-version dependency reuse must not infer path independence from a matching
-lock. Native editable environments and Node workspace links can encode the
-absolute path of the selected run. The existing native cache key includes that
-layout; a different run is a miss until a path-independent layer is qualified.
-A serial-cache diagnostic switch is not permission to share a mutable build
-directory. A cache hit must admit exact toolchain/ABI/target, distribution
-selection and dependency/recipe identity, links and full bytes, then assemble
-and verify the selected application's exact source and version. An incomplete
-toolchain is a cold build, never an identity shortcut.
+For an exact local Windows build, use the approved version ledger and output
+with `scripts/deploy-ecs.ps1 -Commit <Agent SHA> -ExpectedRuntimeCommit <Runtime SHA> -LocalOnly -BuildMode Prod`.
+Resume with the same `-Output`, `-VersionState`, commit and mode. Ordinary local
+Prod commit builds and Prod `-BuildOnly` use one detached checkout under
+`D:\repo\deliverables\work\desktop-native-x64\source`. The run keeps its own
+checkpoints, packaging, acceptance evidence and version reservation. The
+controller holds the run lock and the checkout lock until all use has ended.
+A successful handoff records `RETAINED` and an idle owner in the checkout's
+parent. A dirty, redirected, foreign or active checkout stops the transfer.
+Resume an interrupted owner on its exact run before changing revisions.
+Other modes keep their existing run-specific staging and retirement.
+
+At a handoff Git checks out the exact detached revision while preserving the
+absolute paths used by editable environments and npm workspace links. The
+driver cleans prior application outputs, revalidates each prepared component
+and refreshes source and bundled TUI helpers from the selected Git revision.
+Native dependency reuse binds the checkout, target, Python and Node ABIs,
+toolchain, feature selection, lockfiles and build recipes. The installed
+Node tree includes lifecycle output and workspace links. During shared
+renderer preparation the controller selects the cached Windows npm CLI at
+the version in the pinned Agent's `pm/lock.json`. It restores the process
+setting after the dependency driver exits. A missing or mismatched cache
+stops preparation. The operator's React compiler cache has its own verified
+destination and content keys.
+Sealed Python and PM environments use private files, including all baked
+bytecode. A missing toolchain identity prevents a hit. A stale prepared build
+fails verification. Repeat preparation under the same reservation to rebuild
+invalid dependencies. Verify the final source, package, signature, actual
+installation, PTY and profile databases independently for every delivery.
 
 Before starting a new local build, preflight free disk and memory and protect
 the current installed version, in-flight run, and its recovery artifacts.
