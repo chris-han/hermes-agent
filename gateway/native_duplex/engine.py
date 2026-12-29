@@ -9,6 +9,7 @@ import numpy as np
 from .acoustic import Completed, EchoGuard, Utterance
 from .floor import END, PAD, START, Floor, ForcedReply
 from .interaction import TOOL_OPEN, InteractionEvent, NativeDialogue
+from .preparation import ReplyPreparation
 from .presentation import LocalSpeech
 from .speech import FRAME_BYTES, WAIT, SpeechQueue, ready_sentence, speech_chunks, trusted_text
 
@@ -65,6 +66,9 @@ class Conversation:
         else:
             self.thinker.start(language, history)
         self.turn = Utterance()
+        self.preparation = ReplyPreparation(self.thinker)
+        self.prepared_events = []
+        self.review_origin = None
         self.floor = Floor()
         self.echo = EchoGuard()
         self.dialogue = NativeDialogue(self.thinker.decode_interaction, delegate_enabled=True)
@@ -92,6 +96,10 @@ class Conversation:
     def abort(self, *, barge=False):
         # An acoustic cut preserves the incoming correction. An explicit Stop
         # also withdraws the fragment already in the microphone queue.
+        self.preparation.discard()
+        self.prepared_events.clear()
+        if not barge:
+            self.review_origin = None
         self.suppressed = self.turn.active and not barge
         self.progress_origin = self.resumed_origin = None
         self.resuming = barge and (self.resuming or self.delegate_origin is not None)
@@ -128,7 +136,8 @@ class Conversation:
                 or self.delegate_proposal != (origin, frame)
                 or frame != self.turn.sequence - 1):
             return False
-        self.delegate_origin = origin
+        # A playback cut can revoke delivery without cancelling work in Chat.
+        self.delegate_origin = self.review_origin = origin
         return True
 
     def receive_delegate_progress(self, origin):
@@ -146,6 +155,8 @@ class Conversation:
         if not self.active or type(origin) is not int or status not in ("done", "failed", "stopped"):
             return False
         # A new utterance can defer the result to Chat before settlement.
+        if origin == self.review_origin:
+            self.review_origin = None
         if origin == self.progress_origin:
             self.progress_origin = None
         if origin != self.delegate_origin or self.delegate_result is not None:
@@ -222,7 +233,9 @@ class Conversation:
             # END already entered the physical clock. Consume a rejected
             # follow-up as silence rather than sending the same END twice.
             token = TOOL_OPEN if first.token == TOOL_OPEN else PAD
-        events = list(dialogue.consume(token)) if token is not None else []
+        events, self.prepared_events = self.prepared_events, []
+        if token is not None:
+            events.extend(dialogue.consume(token))
         if events and events[-1].kind == "header":
             self.direct_text = ""
             # The fixed assistant header is not an additional microphone tick.
@@ -262,7 +275,7 @@ class Conversation:
         # A short correction cannot admit work. Only a model-proposed cancel
         # for a live Chat task can be offered for explicit Desktop review.
         return self.origin.voiced >= 8 or (
-            self.origin.voiced >= 4 and proposal.kind == "cancel" and self.delegate_origin is not None)
+            self.origin.voiced >= 4 and proposal.kind == "cancel" and self.review_origin is not None)
 
     def _tool_slots(self):
         """Amortize native non-acoustic slots without stalling capture or playback."""
@@ -296,11 +309,33 @@ class Conversation:
         self.deferred.append(dense)
         return True
 
+    def _prepare(self, sequence, dense):
+        draft = self.preparation
+        if draft.point is not None and self.turn.last != draft.last:
+            draft.discard()
+        if (self.suppressed or self.review_origin is not None or self.resuming
+                or self.delegate_proposal or self.delegate_result or self.playing is not None
+                or self.dialogue.reply is not None or self.dialogue.call is not None):
+            draft.discard()
+            return None
+        if self.origin is not None:
+            if (draft.point is not None and self.origin.last == draft.last
+                    and self.origin.completed == sequence - 1 and not self.turn.active):
+                self.dialogue, self.prepared_events = draft.release()
+                self.direct_text = ""
+            else:
+                draft.discard()
+            return None
+        return draft.listen(sequence, dense, self.turn, self.dialogue)
+
     def _think(self, sequence, dense):
         if self._defer(dense):
             return None, 0., None
         started = self._refresh_context(sequence)
         if self.words is None:
+            score = self._prepare(sequence, dense)
+            if score is not None:
+                return PAD, score, None
             token, score = self._prediction(sequence, dense, self.dialogue.reply is not None)
             return token, score, started
         score = self.thinker.step(*self.words.input(), dense)
@@ -338,7 +373,7 @@ class Conversation:
         clean = bytes(FRAME_BYTES) if echo else packet
         was_active = self.turn.active
         complete = self.turn.observe(sequence, clean, evidence)
-        short = was_active and not self.turn.active and 2 <= self.turn.voiced < 8 and not self.suppressed
+        short = was_active and not self.turn.active and 2 <= self.turn.voiced <= 8 and not self.suppressed
         if self.turn.active and self.turn.voiced >= 8:
             # A substantial new voice turn defers the previous result to Chat.
             if self.delegate_origin is not None:

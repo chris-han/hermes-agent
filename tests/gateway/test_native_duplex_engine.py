@@ -595,11 +595,109 @@ def test_short_control_needs_admission_and_can_only_offer_a_review(voiced, kind)
     model.delegate_kind = kind
     model.delegate_words = "取消" if kind == "cancel" else "嗯"
     frames = input_turn(c, voiced)
-    assert sum(frame.short for frame in frames) == int(voiced < 8)
+    assert sum(frame.short for frame in frames) == 1
     assert not any(frame.short for frame in frames[:-1])
     events = c.ingest(follow, SILENCE).interaction
     proposals = [e.proposal.kind for e in events if e.kind == "delegate_proposal"]
     assert proposals == ([kind] if voiced >= 8 or (voiced >= 4 and kind == "cancel") else [])
     if voiced < 8:
         assert not c.take_delegate(follow - 1, follow)
+    c.end()
+
+
+
+def preparation_turn(predictions):
+    c, model = conversation(predictions)
+    model.push = lambda _: (np.array([model.frame_id]),)
+    model.decode_interaction = lambda ids: "First " + "part " * (len(ids)-1)
+    c.dialogue.decode = model.decode_interaction
+    model.listening_point = lambda: model.frame_id
+
+    def restore(mark, frames):
+        model.calls.append(("restored", mark, tuple(int(x[0]) for x in frames)))
+        assert model.frame_id == mark + len(frames)
+
+    model.restore_listening = restore
+    return c, model
+
+
+def test_preparation_is_invisible_until_real_completion_and_preserves_every_tick():
+    c, model = preparation_turn({15: START, 16: 11, 17: 12, 18: 13, 19: 14, 20: 15, 21: END})
+    frames = input_turn(c)
+    assert not any(f.interaction or f.started or f.audio for f in frames)
+    assert frames[-1].complete.completed == 20
+    assert not c.take_delegate(20, 20)
+    answer = c.ingest(21, SILENCE)
+    assert answer.started == 1
+    assert "".join(e.delta for e in answer.interaction).strip() == "First part part part part part"
+    assert c.ingest(22, SILENCE).audio[:2] == (1, 0)
+    assert [x[1] for x in model.calls if x[0] == "physical"] == list(range(23))
+    assert not any(x[0] in {"restored", "tool_slot"} for x in model.calls)
+    c.end()
+
+
+@pytest.mark.parametrize("cut", ["speech", "tail", "abort", "tool", "close", "silent", "end"])
+def test_draft_retraction_restores_real_dense_frames_without_output_or_tools(cut):
+    predictions = {15: START, **dict.fromkeys(range(16, 21), 11)}
+    if cut in ("tool", "close", "silent"):
+        predictions[18] = {"tool": TOOL_OPEN, "close": END, "silent": PAD}[cut]
+    c, model = preparation_turn(predictions)
+    count = 21 if cut == "tail" else 18
+    frames = [c.ingest(i, SPEECH if i < 8 else SILENCE) for i in range(count)]
+    observed = model.calls
+    if cut == "end":
+        c.end()
+    else:
+        if cut == "abort":
+            c.abort()
+        frames.append(c.ingest(count, SPEECH if cut in ("speech", "tail") else SILENCE))
+    stop = count + int(cut in ("tool", "close", "silent"))
+    assert ("restored", 16, tuple(range(16, stop))) in observed
+    assert not any(f.interaction or f.started or f.audio for f in frames)
+    assert not any(x[0] in {"tool_slot", "pcm"} for x in observed)
+    if cut in ("speech", "tail"):
+        assert c.turn.active and c.turn.last == count and c.origin is None
+        # After the original 13 quiet frames the resumed phrase is a new turn.
+        for _ in range(2):
+            c.ingest(c.turn.sequence, SPEECH)
+        for _ in range(13):
+            frame = c.ingest(c.turn.sequence, SILENCE)
+        assert frame.complete.last == count + 2
+    if c.active:
+        c.end()
+
+
+def test_preparation_needs_real_start_and_headroom_and_ignores_tool_only_openings():
+    c, model = preparation_turn({15: TOOL_OPEN, 16: START, 17: START, 21: START, 22: END})
+    calls = []
+    model.listening_point = lambda: calls.append(model.frame_id)
+    frames = input_turn(c)
+    assert calls and not any(f.interaction or f.started or f.audio for f in frames)
+    assert not any(x[0] == "tool_slot" for x in model.calls)
+    assert c.ingest(21, SILENCE).interaction[0].kind == "header"
+    assert c.ingest(22, SILENCE).started == 1
+    c.end()
+
+
+@pytest.mark.parametrize("settle", ["pending", "done", "abort", "foreign"])
+def test_short_cancel_during_playback_can_only_request_review_of_unsettled_chat(settle):
+    c, model = conversation({21: TOOL_OPEN, 39: TOOL_OPEN})
+    input_turn(c)
+    c.ingest(21, SILENCE)
+    assert c.take_delegate(20, 21)
+    assert c.receive_delegate_progress(20)
+    c.playing = 1
+    model.delegate_kind, model.delegate_words = "cancel", "取消"
+    frames = input_turn(c, 4)
+    assert frames[3].interrupted == (1, "user_talk_over")
+    assert c.delegate_origin is None
+    if settle == "abort":
+        c.abort()
+    elif settle != "pending":
+        assert not c.receive_delegate_result(20 if settle == "done" else 21, "Stale answer")
+    frame = c.ingest(39, SILENCE)
+    proposed = [e.proposal.kind for e in frame.interaction if e.kind == "delegate_proposal"]
+    assert proposed == (["cancel"] if settle in ("pending", "foreign") else [])
+    assert not c.take_delegate(38, 39)
+    assert not frame.audio and not frame.started
     c.end()

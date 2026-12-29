@@ -217,6 +217,27 @@ class Thinker:
         self.position += n
         return net.o["hidden"]
 
+    def listening_point(self):
+        """Keep the prefix and live histories while preparing at most six ticks."""
+        # No eviction inside a reversible suffix. The causal mask already
+        # excludes KV positions beyond the restored position.
+        if self.position + len(HEADER) + 6 > _CONTEXT or self.tool_start is not None:
+            return None
+        return (self.position, self.offset, self.physical, self.fusion.i["history"].get(),
+                self.yield_head.i["history"].get())
+
+    def restore_listening(self, point, frames):
+        position, offset, physical, fusion, yielded = point
+        if (self.offset != offset or not self.keep <= position <= self.position
+                or self.physical != physical + len(frames) or len(frames) > 5):
+            raise RuntimeError("invalid listening prefix")
+        self.position, self.physical = position, physical
+        self.fusion.i["history"].put(fusion)
+        self.yield_head.i["history"].put(yielded)
+        self.tool_start = self.control_origin = None
+        for dense in frames:
+            self.step(PAD, False, True, dense)
+
     def _advance(self, token, yielded, closed, dense):
         self._room()
         acoustic = dense is not None
