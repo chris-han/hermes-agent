@@ -128,7 +128,9 @@ def test_current_proposal_one_shot_and_matching_result_only():
     assert c.receive_delegate_result(20, "真实结果")
     assert not c.receive_delegate_result(20, "duplicate")
     for i in range(22, 28):
-        c.ingest(i, SILENCE)
+        result = c.ingest(i, SILENCE)
+        if i == 22:
+            assert result.started == 1 and result.result_origin == 20
     assert ("result", "真实结果", "done") in model.calls
     assert not c.receive_delegate_result(20, "late")
     assert any(row[0] == "pcm" for row in model.calls)
@@ -468,13 +470,15 @@ def test_only_a_played_interrupted_tool_introduction_can_lose_its_repeated_lead(
 
     assert speak(1, initial, "tool_started") == initial
     c.playing, c.index = 1, 2
+    assert not c.presented(2)
+    assert c.presented(1)
     c.abort(barge=True)
     assert speak(2, next_reply, "tool_started") == expected
     assert speak(3, initial, "text_finished") == initial
     c.end()
 
 
-@pytest.mark.parametrize("mode", ["stop", "unplayed", "direct", "complete", "invalid", "skip"])
+@pytest.mark.parametrize("mode", ["stop", "unplayed", "direct", "complete", "invalid", "skip", "queued"])
 def test_repeat_is_unchanged_outside_an_abandoned_audible_proposal(mode):
     from gateway.native_duplex.interaction import InteractionEvent as Event
 
@@ -486,6 +490,8 @@ def test_repeat_is_unchanged_outside_an_abandoned_audible_proposal(mode):
         first.append(Event("delegate_proposal", 1))
     assert "".join(e.delta for e in c.speech.present(first)) == phrase
     c.playing, c.index = 1, int(mode != "unplayed")
+    if mode not in ("unplayed", "queued"):
+        assert c.presented(1)
     c.abort(barge=mode != "stop")
     if mode == "invalid":
         list(c.speech.present([Event("invalid_prediction", 2)]))
@@ -574,4 +580,26 @@ def test_only_one_follow_up_can_read_a_pending_submission(cut):
     assert [row for row in observed if row[1] is not None] == (
         [(close + 1, 20, -3.5)] if cut == "live" else []
     )
+    c.end()
+
+
+@pytest.mark.parametrize("voiced", [2, 4, 7, 8])
+@pytest.mark.parametrize("kind", ["cancel", "task"])
+def test_short_control_needs_admission_and_can_only_offer_a_review(voiced, kind):
+    follow = 22 + voiced + 13
+    c, model = conversation({21: TOOL_OPEN, follow: TOOL_OPEN})
+    input_turn(c)
+    c.ingest(21, SILENCE)
+    assert c.take_delegate(20, 21)
+    assert c.receive_delegate_progress(20)
+    model.delegate_kind = kind
+    model.delegate_words = "取消" if kind == "cancel" else "嗯"
+    frames = input_turn(c, voiced)
+    assert sum(frame.short for frame in frames) == int(voiced < 8)
+    assert not any(frame.short for frame in frames[:-1])
+    events = c.ingest(follow, SILENCE).interaction
+    proposals = [e.proposal.kind for e in events if e.kind == "delegate_proposal"]
+    assert proposals == ([kind] if voiced >= 8 or (voiced >= 4 and kind == "cancel") else [])
+    if voiced < 8:
+        assert not c.take_delegate(follow - 1, follow)
     c.end()

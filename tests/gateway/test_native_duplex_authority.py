@@ -268,7 +268,7 @@ async def test_explicit_correction_keeps_its_full_context_and_limits(fixture, pr
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("decision", ["reject", "confirm", "no-control"])
+@pytest.mark.parametrize("decision", ["reject", "confirm", "no-control", "running", "claimed"])
 async def test_pending_voice_control_needs_one_bound_confirmation_and_leaves_typed_work(fixture, decision):
     from gateway.native_duplex.stream import VoiceStream
     from gateway.session_contract import Submission
@@ -304,32 +304,55 @@ async def test_pending_voice_control_needs_one_bound_confirmation_and_leaves_typ
     stream.response = asyncio.create_task(route.wait(turn))
     stream.stamp = (30, 44, 57)
 
+    stops = []
+
+    def claim():
+        running = claim_session_input(db, epoch=owner.epoch, session_id="chat")
+        assert running["admission_id"] == turn.admission
+        owner.adopt_agent("chat", running["generation"], SimpleNamespace(hard_interrupt=lambda: stops.append("stop")))
+
     def statuses():
         rows = list_session_admissions(db, session_id="chat", pending_only=False)
         return {row["admission_id"]: (row["status"], row["outcome"]) for row in rows}
 
+    if decision == "running":
+        claim()
     try:
         await stream._delegate({"kind": "cancel", "text": "请取消。"}, 58)
-        assert messages[-1]["type"] == "voice.review" and messages[-1]["origin"] == 57
+        if decision == "no-control":
+            assert messages[-1]["type"] == "voice.inChat" and stream.review is None
+        else:
+            assert messages[-1]["type"] == "voice.review" and messages[-1]["origin"] == 57
         queued = statuses()
-        assert len(queued) == 2 and set(queued.values()) == {("queued", None)}
+        assert len(queued) == 2
+        expected_voice = "started" if decision == "running" else "queued"
+        assert queued[turn.admission] == (expected_voice, None)
+        assert all(value == ("queued", None) for key, value in queued.items() if key != turn.admission)
         confirm = dict(scope, type="voice.confirm", origin=57)
         with pytest.raises(PermissionError):
             await stream.control(dict(confirm, session="foreign"), "zh")
         await stream.control(dict(confirm, origin=56), "zh")
         assert statuses() == queued and not calls
         expected = queued.copy()
-        if decision == "no-control":
-            await stream.control(confirm, "zh")
+        if decision == "claimed":
+            claim()
+            expected[turn.admission] = ("started", None)
+        control = dict(confirm, type="voice.reject") if decision == "reject" else confirm
+        await stream.control(control, "zh")
+        if decision in ("no-control", "claimed"):
             assert messages[-1]["type"] == "voice.inChat"
-        elif decision == "reject":
-            await stream.control(dict(confirm, type="voice.reject"), "zh")
-        else:
-            await stream.control(confirm, "zh")
+        if decision == "running":
+            assert messages[-1] == dict(scope, type="voice.yield", generation=stream.generation,
+                                        reason="stopped", taskInChat=True)
+            assert stream.response is not None and not stream.response.done()
+        if decision == "confirm":
             expected[turn.admission] = ("terminal", "cancelled")
         await stream.control(confirm, "zh")
         assert stream.review is None and statuses() == expected
-        assert calls == (["abort"] if decision == "confirm" else [])
+        assert calls == (["abort"] if decision in ("confirm", "running") else [])
+        assert stops == (["stop"] if decision == "running" else [])
+        if decision == "confirm":
+            assert messages[-1]["type"] == "voice.yield" and "taskInChat" not in messages[-1]
     finally:
         await stream._discard()
         route.end()
@@ -386,7 +409,10 @@ async def test_voice_follow_up_targets_only_the_confirmed_running_admission(fixt
     stream.stamp = (30, 44, 57)
     try:
         await stream._delegate(dict(kind=kind, text=text), 58)
-        assert events[-1] == dict(scope, type="voice.steerReview", origin=57, text=text)
+        if mode == "denied":
+            assert events[-1]["type"] == "voice.steerUnavailable" and stream.review is None
+        else:
+            assert events[-1] == dict(scope, type="voice.steerReview", origin=57, text=text)
         send = dict(scope, type="voice.steer", origin=57)
         with pytest.raises(ValueError):
             await stream.control(dict(send, text="replacement"), "zh")
@@ -394,7 +420,7 @@ async def test_voice_follow_up_targets_only_the_confirmed_running_admission(fixt
             await stream.control(dict(send, session="foreign"), "zh")
         await stream.control(dict(send, origin=56), "zh")
         await stream.control(dict(send, type="voice.confirm"), "zh")
-        assert not steers and stream.review
+        assert not steers and (stream.review is None) == (mode == "denied")
         if mode in ("newer", "settled"):
             settle_session_input(db, epoch=owner.epoch, admission_id=turn.admission,
                                  generation=row["generation"], outcome="completed", result={})
@@ -416,3 +442,255 @@ async def test_voice_follow_up_targets_only_the_confirmed_running_admission(fixt
     finally:
         await stream._discard()
         route.end()
+
+
+async def _controlled_turn(fixture):
+    from gateway.session_controls import AuthorityConnection
+
+    db, owner, original, _, _ = fixture
+    connection = AuthorityConnection(owner, SimpleNamespace(), dict(
+        provider="local", user_id="human", native_bootstrap=True, profile_id="p",
+        instance_id="current", capabilities=["session:read", "session:submit", "session:control"]))
+    route = Chat(connection, original.ref)
+    route.start("live", "zh")
+    turn = await route.submit([1, 10, 23], "整理这份资料。", frame=24)
+    return db, owner, route, turn
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["before", "commit", "steer"])
+async def test_control_snapshot_never_upgrades_a_queue_review_to_a_running_control(fixture, monkeypatch, when):
+    db, owner, route, turn = await _controlled_turn(fixture)
+    snapshot = await route.control_snapshot(turn.origin)
+    assert snapshot.status == "queued" and snapshot.execution_generation is None
+    effects = []
+
+    def start():
+        row = claim_session_input(db, epoch=owner.epoch, session_id="chat")
+        assert row["admission_id"] == turn.admission
+        owner.adopt_agent("chat", row["generation"], SimpleNamespace(
+            hard_interrupt=lambda: effects.append("stop"), steer=effects.append))
+
+    if when == "commit":
+        commit = owner._commit_cancel
+
+        async def race(ref, admission, before):
+            start()
+            return await commit(ref, admission, before)
+
+        monkeypatch.setattr(owner, "_commit_cancel", race)
+    else:
+        start()
+    if when == "steer":
+        assert not await route.steer(turn.origin, (30, 44, 57), "只说重点。", frame=58, snapshot=snapshot)
+    else:
+        assert await route.cancel(snapshot) is None
+    assert not effects
+    receipt = await owner.receipt(route.actor, route.ref, turn.admission)
+    assert receipt.status == "started" and receipt.execution_generation == 1
+
+
+@pytest.mark.asyncio
+async def test_control_snapshot_interrupt_is_a_request_once_and_never_a_settled_cancellation(fixture):
+    from dataclasses import FrozenInstanceError
+
+    db, owner, route, turn = await _controlled_turn(fixture)
+    row = claim_session_input(db, epoch=owner.epoch, session_id="chat")
+    effects = []
+    owner.adopt_agent("chat", row["generation"], SimpleNamespace(hard_interrupt=lambda: effects.append("stop")))
+    assert await route.control_snapshot(turn.origin + 1) is None
+    prior = await route.control_snapshot(turn.origin)
+    snapshot = await route.control_snapshot(turn.origin)
+    assert snapshot.turn is turn and snapshot.execution_generation == row["generation"]
+    with pytest.raises(FrozenInstanceError):
+        snapshot.status = "queued"
+    assert await route.cancel(prior) is None
+    assert await route.cancel(replace(snapshot)) is None
+    assert await route.cancel(snapshot) == "interrupt_requested"
+    assert await route.cancel(snapshot) is None
+    assert effects == ["stop"]
+    receipt = await owner.receipt(route.actor, route.ref, turn.admission)
+    assert receipt.status == "started" and receipt.outcome is None
+    settle_session_input(db, epoch=owner.epoch, admission_id=turn.admission,
+                         generation=row["generation"], outcome="interrupted")
+    assert await route.control_snapshot(turn.origin) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["replacement", "detached", "revoked", "epoch"])
+async def test_control_snapshot_loses_authority_on_turn_or_foreground_change(fixture, change):
+    _, owner, route, turn = await _controlled_turn(fixture)
+    snapshot = await route.control_snapshot(turn.origin)
+    if change == "replacement":
+        route.current = replace(turn)
+        assert await route.cancel(snapshot) is None
+    else:
+        if change == "detached":
+            owner.sessions["chat"].subscribers.clear()
+        elif change == "revoked":
+            route.connection.actor = replace(route.actor, capabilities=frozenset({"session:read", "session:submit"}))
+        else:
+            route.epoch = "other"
+        with pytest.raises(PermissionError):
+            await route.cancel(snapshot)
+    assert (await owner.receipt(route.actor, route.ref, turn.admission)).status == "queued"
+
+
+@pytest.mark.asyncio
+async def test_control_snapshot_stale_cancel_cannot_stop_a_typed_successor(fixture):
+    from gateway.session_contract import Submission
+
+    db, owner, route, turn = await _controlled_turn(fixture)
+    typed = await owner.submit(route.actor, Submission("typed", route.ref, {"text": "另一项。"}, "queue"))
+    row = claim_session_input(db, epoch=owner.epoch, session_id="chat")
+    snapshot = await route.control_snapshot(turn.origin)
+    settle_session_input(db, epoch=owner.epoch, admission_id=turn.admission,
+                         generation=row["generation"], outcome="completed", result={})
+    later = claim_session_input(db, epoch=owner.epoch, session_id="chat")
+    effects = []
+    owner.adopt_agent("chat", later["generation"], SimpleNamespace(hard_interrupt=lambda: effects.append("stop")))
+    assert later["admission_id"] == typed.admission_id and later["generation"] != row["generation"]
+    assert await route.cancel(snapshot) is None
+    assert not effects
+    assert (await owner.receipt(route.actor, route.ref, typed.admission_id)).status == "started"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["wait", "answer"])
+async def test_live_owner_receipt_does_not_stall_microphone_when_publication_lock_is_held(fixture, phase, monkeypatch):
+    import threading
+
+    db, owner, route, _, live = fixture
+    route.start("live", "en")
+    turn = await route.submit([1, 10, 23], "Please calculate.", frame=24)
+    _settle(db, owner, "Two.")
+    entered, release = threading.Event(), threading.Event()
+    reading, loop = asyncio.Event(), asyncio.get_running_loop()
+    published = owner.published_receipt
+
+    def observed(*args):
+        loop.call_soon_threadsafe(reading.set)
+        return published(*args)
+
+    monkeypatch.setattr(owner, "published_receipt", observed)
+
+    def contend():
+        with live.event_stream.lock:
+            entered.set()
+            release.wait(2)
+
+    writer = asyncio.create_task(asyncio.to_thread(contend))
+    assert await asyncio.to_thread(entered.wait, 2)
+    pending = asyncio.create_task(getattr(route, phase)(turn))
+    try:
+        # A synchronous lock wait prevents this loop from even accepting a Stop.
+        await asyncio.wait_for(reading.wait(), 2)
+        assert not pending.done() and not writer.done()
+    finally:
+        release.set()
+        await writer
+        result = await pending
+    if phase == "answer":
+        assert result == "Two."
+    assert turn.admission not in owner.waiters
+
+
+@pytest.mark.asyncio
+async def test_prepared_result_cannot_cross_a_typed_successor(fixture):
+    from gateway.session_contract import Submission
+
+    db, owner, route, _, _ = fixture
+    route.start("live", "en")
+    turn = await route.submit([1, 10, 23], "Please calculate.", frame=24)
+    _settle(db, owner, "Two.")
+    assert await route.answer(turn) == "Two."
+    await owner.submit(route.actor, Submission("typed", route.ref, {"text": "A new task."}, "queue"))
+    _settle(db, owner, "New result.")
+    assert not await route.release_answer(turn)
+    assert not await route.release_answer(turn)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["proposal", "cancel", "steer"])
+async def test_publication_contention_defers_voice_control_without_holding_the_microphone(fixture, phase):
+    import threading
+
+    db, owner, route, turn = await _controlled_turn(fixture)
+    live = owner.sessions["chat"]
+    effects = []
+    if phase == "steer":
+        row = claim_session_input(db, epoch=owner.epoch, session_id="chat")
+        owner.adopt_agent("chat", row["generation"], SimpleNamespace(steer=effects.append))
+    snapshot = None if phase == "proposal" else await route.control_snapshot(turn.origin)
+    entered, release = threading.Event(), threading.Event()
+
+    def contention():
+        with live.event_stream.lock:
+            entered.set()
+            return release.wait(2)
+
+    writer = asyncio.create_task(asyncio.to_thread(contention))
+    assert await asyncio.to_thread(entered.wait, 2)
+    try:
+        if snapshot is None:
+            assert await route.control_snapshot(turn.origin) is None
+        elif phase == "steer":
+            assert not await route.steer(turn.origin, (30, 44, 57), "只说重点。", frame=58, snapshot=snapshot)
+        else:
+            assert await route.cancel(snapshot) is None
+        assert route._reviewed is None
+    finally:
+        release.set()
+        assert await writer, "control blocked behind the publisher"
+    assert not effects
+    assert (await owner.receipt(route.actor, route.ref, turn.admission)).status == (
+        "started" if phase == "steer" else "queued")
+    assert await route.cancel(snapshot) is None
+
+
+@pytest.mark.asyncio
+async def test_failed_initial_read_does_not_orphan_a_voice_waiter(fixture, monkeypatch):
+    _, owner, route, turn = await _controlled_turn(fixture)
+
+    def failed(*args):
+        raise OSError("admission store unavailable")
+
+    monkeypatch.setattr(owner, "published_receipt", failed)
+    with pytest.raises(OSError, match="admission store"):
+        await route.wait(turn)
+    assert turn.admission not in owner.waiters
+
+
+@pytest.mark.asyncio
+async def test_accepted_terminal_reply_cannot_start_after_a_typed_successor(fixture):
+    from gateway.native_duplex.stream import VoiceStream
+    from gateway.session_contract import Submission
+    from tests.gateway.test_native_duplex_transport import Owner, SCOPE, packet
+
+    db, owner, route, turn = await _controlled_turn(fixture)
+    _settle(db, owner, "Two.")
+    assert await route.answer(turn) == "Two."
+    device = Owner()
+    stream = VoiceStream(device, device, route, "key", SCOPE)
+    stream.epoch, stream.language, stream.delegated_origin = route.epoch, "zh", turn.origin
+    stream.response = asyncio.get_running_loop().create_future()
+    stream.response.set_result((turn, "Two."))
+    try:
+        await stream.flush()
+        assert any(op == "interaction_result" and fields["status"] == "done" for op, fields in device.calls)
+        await owner.submit(route.actor, Submission("typed", route.ref, {"text": "Another task."}, "queue"))
+        _settle(db, owner, "Later.")
+        from gateway.native_duplex.speech import PLAY_BYTES
+        device.frames[0] = dict(frame=0, onset=False, interrupted=None, finished=None, echo=False,
+                                processing_us=1, started=1, result_origin=turn.origin, audio=[1, 0]), bytes(PLAY_BYTES)
+        await stream.audio(packet(0))
+        assert not stream.playing and not any(isinstance(msg, bytes) for msg in device.sent)
+        assert "abort" in [op for op, _ in device.calls]
+        assert all(msg.get("replyKind") != "result" for msg in device.sent)
+        assert any(msg["type"] == "voice.inChat" for msg in device.sent)
+        device.frames[1] = dict(frame=1, onset=True, interrupted=None, finished=None, echo=False,
+                                processing_us=1), b""
+        await stream.audio(packet(1))
+        assert stream.sequence == 2
+    finally:
+        await stream.stop()

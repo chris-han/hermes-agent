@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { nativeCopy } from '../i18n/native-voice'
+
 import { LocalVoice, type NativeView } from './local-voice-live'
+import type { Playback } from './native-duplex-audio'
 import { NativeTiming } from './native-duplex-timing'
 
 const route = { session: 'current', profile: 'work' }
@@ -20,7 +23,9 @@ async function setup() {
 
   const device = {
     timing: new NativeTiming(),
-    open: vi.fn().mockResolvedValue(undefined), play: vi.fn(), drain: vi.fn(), stop: vi.fn(),
+    progress: vi.fn(() => ({ queuedSamples: 7680, playedSamples: 0, deviceClock: false, audible: false })),
+    open: vi.fn().mockResolvedValue(undefined), play: vi.fn(), drain: vi.fn<(done: (snapshot: Playback) => void) => void>(),
+    stop: vi.fn(() => ({ queuedSamples: 7680, playedSamples: 960, deviceClock: true, audible: true })),
     mute: vi.fn(), close: vi.fn()
   }
 
@@ -48,6 +53,7 @@ async function setup() {
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.unstubAllGlobals()
 })
 
 describe('local voice device lease', () => {
@@ -95,7 +101,7 @@ describe('local voice device lease', () => {
     live.start()
     post({ type: 'voice.started', language: 'zh' })
     await vi.advanceTimersByTimeAsync(10)
-    post({ type: 'voice.reply', generation: 1, preparationUs: 12000 })
+    post({ type: 'voice.reply', generation: 1, origin: 15, replyKind: 'direct', preparationUs: 0 })
     post({ type: 'voice.delegateSubmitted' })
     expect(state.at(-1)?.notice).toBe('delegateSubmitted')
     expect(state.at(-1)?.phase).toBe('speaking')
@@ -106,7 +112,12 @@ describe('local voice device lease', () => {
     new DataView(chunk).setUint32(0, 1, true)
     post(chunk)
     expect(device.play).toHaveBeenCalledOnce()
-    post({ type: 'voice.yield', generation: 1, reason: 'model_yield' })
+    expect(commands.at(-1)).toMatchObject({ type: 'voice.presentation', generation: 1, state: 'playing', playedSamples: 0, audible: false })
+    post({ type: 'voice.yield', generation: 1, reason: 'model_yield', taskInChat: true })
+    expect(commands.at(-1)).toMatchObject({
+      type: 'voice.presentation', generation: 1, state: 'interrupted', queuedSamples: 7680, playedSamples: 960, deviceClock: true, audible: true
+    })
+    expect(state.at(-1)?.notice).toBe('taskInChat')
     expect(device.stop).toHaveBeenCalledOnce()
     expect(device.close).not.toHaveBeenCalled()
     expect(state.at(-1)?.phase).toBe('listening')
@@ -124,10 +135,11 @@ describe('local voice device lease', () => {
     live.start()
     post({ type: 'voice.started', language: 'zh' })
     await vi.advanceTimersByTimeAsync(10)
-    post({ type: 'voice.reply', generation: 1, preparationUs: 12000 })
+    post({ type: 'voice.reply', generation: 1, origin: 15, replyKind: 'direct', preparationUs: 0 })
     post({ type: 'voice.finished', generation: 1 })
-    const [drained] = device.drain.mock.calls[0] as unknown as [() => void]
-    drained()
+    const [drained] = device.drain.mock.calls[0]
+    drained({ queuedSamples: 0, playedSamples: 0, deviceClock: false, audible: false })
+    expect(commands.at(-2)).toMatchObject({ type: 'voice.presentation', generation: 1, state: 'drained', playedSamples: 0, audible: false })
     expect(commands.at(-1)).toMatchObject({ type: 'voice.drained', generation: 1 })
     const text = '只说火车的优点。'
     post({ type: 'voice.steerReview', origin: 57, text })
@@ -150,6 +162,141 @@ describe('local voice device lease', () => {
     post({ type: 'voice.steerUnavailable' })
     expect(state.at(-1)?.notice).toBe('steerUnavailable')
     live.close()
+  })
+
+  it('reports progress once per advance and records the cut before abort even when a late yield follows', async () => {
+    const { live, device, post, status, state, commands } = await setup()
+    post(status)
+    live.start()
+    post({ type: 'voice.started', language: 'zh' })
+    await vi.advanceTimersByTimeAsync(1)
+    post({ type: 'voice.reply', generation: 1, origin: 21, replyKind: 'progress', preparationUs: 0 })
+    const packet = new ArrayBuffer(15368)
+    new DataView(packet).setUint32(0, 1, true)
+    post(packet)
+    const before = commands.length
+    device.progress.mockReturnValue({ queuedSamples: 7680, playedSamples: 480, deviceClock: true, audible: false })
+    await vi.advanceTimersByTimeAsync(80)
+    expect(commands.at(-1)).toMatchObject({ type: 'voice.presentation', state: 'playing', playedSamples: 480, audible: false })
+    device.progress.mockReturnValue({ queuedSamples: 7680, playedSamples: 960, deviceClock: true, audible: true })
+    await vi.advanceTimersByTimeAsync(40)
+    expect(commands.at(-1)).toMatchObject({ type: 'voice.presentation', state: 'playing', playedSamples: 960, audible: true })
+    await vi.advanceTimersByTimeAsync(350)
+    expect(commands.length).toBe(before + 2)
+    post({ type: 'voice.finished', generation: 1 })
+    const [late] = device.drain.mock.calls[0]
+    live.stopTurn()
+    expect(commands.at(-2)).toMatchObject({ type: 'voice.presentation', state: 'interrupted', playedSamples: 960 })
+    expect(commands.at(-1)).toMatchObject({ type: 'voice.abort' })
+    const final = commands.length
+    late({ queuedSamples: 7680, playedSamples: 7680, deviceClock: true, audible: true })
+    post({ type: 'voice.yield', generation: 1, reason: 'stopped', taskInChat: true })
+    post({ type: 'voice.listening' })
+    expect(state.at(-1)?.notice).toBe('taskInChat')
+    post({ type: 'voice.controlHint' })
+    expect(state.at(-1)?.notice).toBe('controlHint')
+    expect(nativeCopy('en').taskInChat).toContain('doesn’t cancel')
+    expect(nativeCopy('zh-CN').taskInChat).toContain('不会取消')
+    expect(nativeCopy('en').controlHint).toContain('Chat')
+    expect(nativeCopy('zh-CN').controlHint).toContain('对话')
+    post({ type: 'voice.inChat' })
+    expect(state.at(-1)?.notice).toBe('inChat')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(commands).toHaveLength(final)
+    expect(device.stop).toHaveBeenCalledOnce()
+    live.close()
+  })
+
+  it('reports an explicit cut before close and ignores stale callbacks after revocation', async () => {
+    for (const revoked of [true, false]) {
+      const { live, device, post, status, state, commands } = await setup()
+      post(status)
+      live.start()
+      post({ type: 'voice.started', language: 'zh' })
+      await vi.advanceTimersByTimeAsync(1)
+      post({ type: 'voice.reply', generation: 1, origin: 1, replyKind: 'direct', preparationUs: 0 })
+      const packet = new ArrayBuffer(15368)
+      new DataView(packet).setUint32(0, 1, true)
+      post(packet)
+      post({ type: 'voice.finished', generation: 1 })
+      const [late] = device.drain.mock.calls[0]
+      const before = commands.length
+
+      if (revoked) {
+        post({ ...status, session: 'changed' })
+        expect(state.at(-1)?.reason).toBe('revoked')
+      } else {
+        live.close()
+        expect(commands.at(-1)).toMatchObject({ type: 'voice.presentation', state: 'interrupted' })
+      }
+
+      late({ queuedSamples: 7680, playedSamples: 7680, deviceClock: true, audible: true })
+      await vi.advanceTimersByTimeAsync(500)
+      expect(commands).toHaveLength(before + (revoked ? 0 : 1))
+      expect(device.close).toHaveBeenCalledOnce()
+    }
+  })
+
+  it('backfills a settled direct timing once without speaking again or changing the live review', async () => {
+    const { live, device, post, status, state, commands } = await setup()
+    const logLine = vi.fn()
+    vi.stubGlobal('hermesDesktop', { logLine })
+    post(status)
+    live.start()
+    post({ type: 'voice.started', language: 'zh' })
+    await vi.advanceTimersByTimeAsync(1)
+    post({ type: 'voice.reply', generation: 1, origin: 21, replyKind: 'direct', preparationUs: 0 })
+    post({ type: 'voice.finished', generation: 1 })
+    expect(device.timing.finish(100, false, false, 0)?.replyKind).toBe('direct')
+    device.drain.mock.calls[0][0]({ queuedSamples: 0, playedSamples: 0, deviceClock: false, audible: false })
+    post({ type: 'voice.review', origin: 31, text: '停止这项任务' })
+    const previous = state.at(-1)
+    const count = commands.length
+    logLine.mockClear()
+    post({ type: 'voice.progress', origin: 22, generation: 1 })
+    expect(logLine).not.toHaveBeenCalled()
+    post({ type: 'voice.progress', origin: 21, generation: 1 })
+    post({ type: 'voice.progress', origin: 21, generation: 1 })
+    expect(logLine).toHaveBeenCalledOnce()
+    expect(logLine).toHaveBeenCalledWith('[native-voice-progress] ' + JSON.stringify({
+      origin: 21, generation: 1, replyKind: 'progress'
+    }))
+    expect(state.at(-1)).toBe(previous)
+    expect(commands).toHaveLength(count)
+    expect(device.play).not.toHaveBeenCalled()
+    post({ type: 'voice.unclear' })
+    expect(state.at(-1)).toMatchObject({ phase: 'listening', notice: 'unclear', review: undefined })
+    live.close()
+  })
+
+  it('rejects a reply with no acoustic origin before playback starts', async () => {
+    const { live, device, post, status, state } = await setup()
+    post(status)
+    live.start()
+    post({ type: 'voice.started', language: 'zh' })
+    await vi.advanceTimersByTimeAsync(1)
+    post({ type: 'voice.reply', generation: 1, replyKind: 'direct', preparationUs: 0 })
+    expect(state.at(-1)?.active).toBe(false)
+    expect(device.close).toHaveBeenCalledOnce()
+    expect(device.play).not.toHaveBeenCalled()
+  })
+
+  it('never reports drain or revives listening if the final receipt fails', async () => {
+    const { live, device, post, status, state, socket, commands } = await setup()
+    post(status)
+    live.start()
+    post({ type: 'voice.started', language: 'zh' })
+    await vi.advanceTimersByTimeAsync(1)
+    post({ type: 'voice.reply', generation: 1, origin: 0, replyKind: 'result', preparationUs: 15000 })
+    post({ type: 'voice.finished', generation: 1 })
+    const [drained] = device.drain.mock.calls[0]
+    const before = commands.length
+    socket.send = vi.fn(() => { throw new Error('offline') })
+    drained({ queuedSamples: 0, playedSamples: 0, deviceClock: false, audible: false })
+    expect(state.at(-1)).toMatchObject({ active: false, phase: 'idle', reason: 'offline' })
+    expect(commands).toHaveLength(before)
+    expect(device.close).toHaveBeenCalledOnce()
+    expect(socket.send).toHaveBeenCalledOnce()
   })
 
   it('expires stale readiness and cannot revive an old tab or owner', async () => {

@@ -29,6 +29,8 @@ class Frame:
     probability: float = 0.
     interaction: tuple[InteractionEvent, ...] = ()
     started: int | None = None
+    result_origin: int | None = None
+    short: bool = False
 
 
 class Conversation:
@@ -73,6 +75,7 @@ class Conversation:
         self.origin = self.delegate_proposal = self.delegate_origin = self.delegate_result = None
         self.playing = self.next_audio = None
         self.generation = self.index = 0
+        self.audible = None
         self.output = SpeechQueue()
         self.active = True
 
@@ -98,11 +101,17 @@ class Conversation:
         if self.dialogue.call is not None:
             self.thinker.discard_tool()
         self.dialogue.interrupt()
-        self.speech.reset(interrupted=barge and self.playing is not None and self.index > 0)
+        self.speech.reset(interrupted=barge and self.playing is not None and self.audible == self.playing)
         self.floor.clear()
         self.direct_text = ""
         self.direct_stream = False
         self.playing = self.next_audio = self.words = None
+        return True
+
+    def presented(self, generation):
+        if type(generation) is not int or self.playing != generation or not self.index:
+            return False
+        self.audible = generation
         return True
 
     def drained(self, generation):
@@ -232,8 +241,7 @@ class Conversation:
             "text_finished": self._local_reply_close,
         }
         for i, event in enumerate(events):
-            if event.kind == "delegate_proposal" and (
-                    self.origin is None or self.turn.active or self.origin.voiced < 8):
+            if event.kind == "delegate_proposal" and not self._can_propose(event.proposal):
                 event = events[i] = InteractionEvent("delegate_rejected", event.generation)
             handler = handlers.get(event.kind)
             if handler is None:
@@ -247,6 +255,14 @@ class Conversation:
                                        "delegate_rejected", "yield") for e in events):
             self.origin = None
         return tuple(events), started
+
+    def _can_propose(self, proposal):
+        if self.origin is None or self.turn.active:
+            return False
+        # A short correction cannot admit work. Only a model-proposed cancel
+        # for a live Chat task can be offered for explicit Desktop review.
+        return self.origin.voiced >= 8 or (
+            self.origin.voiced >= 4 and proposal.kind == "cancel" and self.delegate_origin is not None)
 
     def _tool_slots(self):
         """Amortize native non-acoustic slots without stalling capture or playback."""
@@ -320,7 +336,9 @@ class Conversation:
         if onset:
             self._onset(sequence)
         clean = bytes(FRAME_BYTES) if echo else packet
+        was_active = self.turn.active
         complete = self.turn.observe(sequence, clean, evidence)
+        short = was_active and not self.turn.active and 2 <= self.turn.voiced < 8 and not self.suppressed
         if self.turn.active and self.turn.voiced >= 8:
             # A substantial new voice turn defers the previous result to Chat.
             if self.delegate_origin is not None:
@@ -331,7 +349,9 @@ class Conversation:
             raise RuntimeError("invalid native input clock")
         dense = self.features.popleft()
         interrupted, direct_events = None, ()
+        delegated = self.delegate_origin
         token, score, started = self._think(sequence, dense)
+        result_origin = delegated if started is not None else None
         writing = self.dialogue.reply is not None
         if self.floor.update(evidence, score, playing=self.playing is not None or writing):
             if self.playing is not None:
@@ -361,7 +381,7 @@ class Conversation:
                 # tick. Then resume the 160 ms native sample cadence.
                 self.next_audio = sequence + (1 if self.index == 1 else 2)
         return Frame(complete, self.output.pop(), interrupted, finished, onset, echo, score,
-                     direct_events, started)
+                     direct_events, started, result_origin, short)
 
     def _prediction(self, sequence, dense, writing):
         # A pause alone cannot start a reply. Only the checkpoint can open

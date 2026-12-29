@@ -514,6 +514,10 @@ class SessionAuthority:
                 'Releasing refused attachments of request %s failed', request.request_id)
 
     async def receipt(self, actor, ref, admission_id):
+        return self.published_receipt(actor, ref, admission_id)
+
+    def published_receipt(self, actor, ref, admission_id):
+        """Same authorized read for callers waiting off the live audio loop."""
         self.authorize(actor, ref, 'session:submit')
         row = get_session_admission(self.db, admission_id=admission_id)
         if row is None or row['target_session_id'] != ref.session_id:

@@ -48,6 +48,7 @@ _CONTROLS = {
     "delegate": lambda call, msg: call.take_delegate(msg["origin"], msg["frame"]),
     "interaction_progress": lambda call, msg: call.receive_delegate_progress(msg["origin"]),
     "interaction_result": lambda call, msg: call.receive_delegate_result(msg["origin"], msg["text"], msg.get("status", "done")),
+    "presented": lambda call, msg: call.presented(msg["generation"]),
     "drained": lambda call, msg: call.drained(msg["generation"]),
     "abort": lambda call, msg: call.abort(),
 }
@@ -78,6 +79,10 @@ def exchange_frame(state, request, pcm):
             response["interaction"] = [asdict(event) for event in frame.interaction]
         if frame.started is not None:
             response["started"] = frame.started
+            if frame.result_origin is not None:
+                response["result_origin"] = frame.result_origin
+        if frame.short:
+            response["short"] = True
         block = b""
         if frame.complete is not None:
             done = frame.complete

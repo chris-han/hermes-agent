@@ -31,6 +31,9 @@ function rig() {
 
   class Context {
     currentTime = 0
+    baseLatency = 0
+    outputLatency = 0
+    getOutputTimestamp = vi.fn<() => AudioTimestamp>(() => ({}))
     state = 'running'
     audioWorklet = { addModule }
     destination = node()
@@ -65,6 +68,7 @@ function rig() {
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -112,6 +116,103 @@ describe('one native duplex input clock', () => {
     r.audio.close()
   })
 
+  it('counts held PCM, excludes trimmed samples and separates output progress from queueing', async () => {
+    const r = rig()
+    await r.audio.open(r.collect, r.lost)
+    const ctx = r.contexts[1]
+    ctx.currentTime = 1
+    r.audio.timing.answer(1, { generation: 1, origin: 0, replyKind: 'direct', preparationUs: 0 })
+    r.audio.play(new Float32Array(7680))
+    expect(r.audio.progress()).toMatchObject({ queuedSamples: 7680, playedSamples: 0, audible: false })
+    expect(r.audio.stop()).toMatchObject({ queuedSamples: 7680, playedSamples: 0, audible: false })
+    r.audio.timing.answer(2, { generation: 2, origin: 3, replyKind: 'direct', preparationUs: 0 })
+    r.audio.play(new Float32Array(7680))
+    r.audio.play(new Float32Array(7680).fill(.1))
+    ctx.currentTime = 1.16
+    ctx.getOutputTimestamp.mockReturnValue({ contextTime: 1.0625, performanceTime: performance.now() })
+    expect(r.audio.progress()).toEqual({ queuedSamples: 15360, playedSamples: 3000, deviceClock: true, audible: false })
+    ctx.getOutputTimestamp.mockReturnValue({ contextTime: 1.05, performanceTime: performance.now() })
+    expect(r.audio.progress().playedSamples).toBe(3000)
+    ctx.getOutputTimestamp.mockReturnValue({ contextTime: 1 + 3359 / 48000, performanceTime: performance.now() })
+    expect(r.audio.progress()).toMatchObject({ playedSamples: 3359, audible: false })
+    ctx.getOutputTimestamp.mockReturnValue({ contextTime: 1.07, performanceTime: performance.now() })
+    expect(r.audio.progress()).toMatchObject({ playedSamples: 3360, audible: true })
+    ctx.currentTime = 1.25
+    ctx.getOutputTimestamp.mockReturnValue({ contextTime: 1.23, performanceTime: performance.now() })
+    const done = vi.fn()
+    r.audio.drain(done)
+    r.starts[0].onended!()
+    expect(done).toHaveBeenCalledWith({ queuedSamples: 15360, playedSamples: 10560, deviceClock: true, audible: true })
+    r.audio.close()
+  })
+
+  it('excludes output latency and gaps when only the estimated clock is available', async () => {
+    const r = rig()
+    await r.audio.open(r.collect, r.lost)
+    const ctx = r.contexts[1]
+    ctx.currentTime = 1
+    ctx.baseLatency = .01
+    ctx.outputLatency = .015
+    r.audio.timing.answer(1, { generation: 1, origin: 0, replyKind: 'direct', preparationUs: 0 })
+    r.audio.play(new Float32Array(7680).fill(.1))
+    ctx.currentTime = 1.06
+    expect(r.audio.progress()).toEqual({ queuedSamples: 7680, playedSamples: 1680, deviceClock: false, audible: true })
+    ctx.currentTime = 1.4
+    r.audio.play(new Float32Array(7680).fill(.1))
+    ctx.currentTime = 1.425
+    expect(r.audio.stop(true)).toEqual({ queuedSamples: 15360, playedSamples: 7680, deviceClock: false, audible: true })
+    expect(r.audio.progress().queuedSamples).toBe(0)
+    r.audio.close()
+  })
+
+  it('does not relabel an estimate as observed when a device clock comes back behind it', async () => {
+    const r = rig()
+    await r.audio.open(r.collect, r.lost)
+    const ctx = r.contexts[1]
+    ctx.currentTime = 1
+    r.audio.play(new Float32Array(7680).fill(.1))
+    ctx.currentTime = 1.16
+    expect(r.audio.progress()).toMatchObject({ playedSamples: 7680, deviceClock: false })
+    ctx.getOutputTimestamp.mockReturnValue({ contextTime: 1.12, performanceTime: performance.now() })
+    expect(r.audio.progress()).toMatchObject({ playedSamples: 7680, deviceClock: false })
+    ctx.getOutputTimestamp.mockReturnValue({ contextTime: 1.16, performanceTime: performance.now() })
+    expect(r.audio.progress()).toMatchObject({ playedSamples: 7680, deviceClock: true })
+    r.audio.close()
+  })
+
+  it('waits for the device tail after rendering ends, and cancels that wait on a cut', async () => {
+    vi.useFakeTimers()
+    const r = rig()
+    await r.audio.open(r.collect, r.lost)
+    const ctx = r.contexts[1]
+    ctx.currentTime = 1
+    await vi.advanceTimersByTimeAsync(1)
+    ctx.getOutputTimestamp.mockReturnValue({ contextTime: .98, performanceTime: performance.now() })
+    const pcm = new Float32Array(7680).fill(.1)
+    r.audio.timing.answer(1, { generation: 1, origin: 0, replyKind: 'direct', preparationUs: 0 })
+    r.audio.play(pcm)
+    const done = vi.fn()
+    r.audio.drain(done)
+    ctx.currentTime = 1.16
+    ctx.getOutputTimestamp.mockReturnValue({ contextTime: 1.14, performanceTime: performance.now() })
+    r.starts[0].onended!()
+    expect(done).not.toHaveBeenCalled()
+    ctx.currentTime = 1.19
+    ctx.getOutputTimestamp.mockReturnValue({ contextTime: 1.17, performanceTime: performance.now() })
+    await vi.advanceTimersByTimeAsync(35)
+    expect(done).toHaveBeenCalledWith({ queuedSamples: 7680, playedSamples: 7680, deviceClock: true, audible: true })
+
+    r.audio.play(pcm)
+    r.audio.drain(done)
+    ctx.currentTime = 1.35
+    ctx.getOutputTimestamp.mockReturnValue({ contextTime: 1.33, performanceTime: performance.now() })
+    r.starts[1].onended!()
+    expect(r.audio.stop(true).playedSamples).toEqual(6720)
+    await vi.advanceTimersByTimeAsync(350)
+    expect(done).toHaveBeenCalledOnce()
+    r.audio.close()
+  })
+
   it('drops unscheduled startup silence on interruption and never loses a short response', async () => {
     const r = rig()
     await r.audio.open(r.collect, r.lost)
@@ -123,13 +224,16 @@ describe('one native duplex input clock', () => {
     expect(r.starts).toHaveLength(1)
     expect(r.starts[0].start).toHaveBeenCalledWith(0, 0)
     r.audio.stop()
+    r.audio.timing.answer(1, { generation: 1, origin: 0, replyKind: 'direct', preparationUs: 0 })
     r.audio.play(quiet)
     const done = vi.fn()
     r.audio.drain(done)
     expect(done).not.toHaveBeenCalled()
     expect(r.starts).toHaveLength(2)
+    r.contexts[1].currentTime = .06
     r.starts[1].onended!()
     expect(done).toHaveBeenCalledOnce()
+    expect(done).toHaveBeenCalledWith({ queuedSamples: 7680, playedSamples: 2880, audible: false, deviceClock: false })
     r.audio.close()
   })
 

@@ -17,6 +17,8 @@ interface NativeCopy {
   steerUnavailable: string
   unclear: string
   inChat: string
+  taskInChat: string
+  controlHint: string
   delegateSubmitted: string
   delegateRejected: string
   delegateBusy: string
@@ -38,7 +40,9 @@ const english: NativeCopy = {
   steerUnavailable: 'Update not sent. Check the task in Chat.',
   check: 'Stop the current background task?', stopTask: 'Stop task', keepTask: 'Keep running',
   unclear: 'I couldn’t hear that clearly. Please say it again.',
-  inChat: 'See the full reply in Chat.',
+  inChat: 'Check Chat for the full reply or task status.',
+  taskInChat: 'Stopping playback doesn’t cancel the task. Check its status in Chat.',
+  controlHint: 'To stop or change the task, say what you want to do or use Chat.',
   delegateSubmitted: 'Sent to Fidelis.', delegateRejected: 'Not sent to Fidelis. Please say it again or use Chat.',
   delegateBusy: 'Fidelis is still working. Use Chat to steer that task.',
   preparing: { inventory: 'Checking voice model', resources: 'Checking resources', model: 'Loading voice model' },
@@ -64,7 +68,9 @@ const chinese: NativeCopy = {
   steerQueued: '补充已进入当前任务的处理队列。',
   steerUnavailable: '补充未发送，请在对话框中查看任务。',
   check: '要停止当前后台任务吗？', stopTask: '停止任务', keepTask: '继续运行',
-  unclear: '没听清，请再说一次。', inChat: '请在对话中查看完整回复。',
+  unclear: '没听清，请再说一次。', inChat: '请在对话中查看完整回复或任务状态。',
+  taskInChat: '停止播报不会取消任务。请在对话中查看任务状态。',
+  controlHint: '要停止或调整任务，请再说一次具体要求，或在对话中操作。',
   delegateSubmitted: '已交给 Fidelis。', delegateRejected: '未提交给 Fidelis，请重新说明或使用对话框。',
   delegateBusy: 'Fidelis 正在处理任务，请通过对话框调整该任务。',
   preparing: { inventory: '正在校验语音模型', resources: '正在检查资源', model: '正在加载语音模型' },

@@ -175,6 +175,7 @@ def test_long_scene_preserves_prompt_and_recent_keys_across_eviction():
 
     thinker = object.__new__(Thinker)
     thinker.keep, thinker.position, thinker.offset = 890, 1520, 3
+    thinker.progress_slots = [(1, 905, 941), (2, 938, 946), (3, 980, 990)]
     read, write = [], []
     scratch = thinker.scratch = SimpleNamespace(
         insert=lambda source, start, count, *, skip: read.append((source, start, count, skip)))
@@ -190,6 +191,7 @@ def test_long_scene_preserves_prompt_and_recent_keys_across_eviction():
     thinker._room(32)
     assert thinker.keep == 890 and thinker.position == 1472
     assert thinker.offset + thinker.position == 1523
+    assert thinker.progress_slots == [(2, 938, 946), (3, 980, 990)]
     assert [entry[1:] for entry in read] == [(0, 582, 938)] * 36
     assert write == [(i * 2 * 8 * 1536 * 128 * 2, 890, 582) for i in range(36)]
 
@@ -199,6 +201,7 @@ def test_batch_visible_positions_match_step_attention():
 
     thinker = object.__new__(Thinker)
     thinker.position, thinker.offset = 2, 40
+    thinker.progress_slots = []
     thinker.freq = np.ones(64, "<f4")
     updates = []
     thinker.past = SimpleNamespace(insert=lambda *args: updates.append(args))

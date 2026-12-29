@@ -136,10 +136,14 @@ class Availability:
                 # A terminal result must not wait for
                 # another 80 ms microphone block. Apply any already received
                 # onset, user stop or disconnect first on this same loop.
+                self.stream.writer.reap()
                 waiting = {reader}
+                if self.stream.writer.task:
+                    waiting.add(self.stream.writer.task)
                 if self.stream.pending:
                     waiting.add(self.stream.pending)
                 done, _ = await asyncio.wait(waiting, timeout=.75, return_when=asyncio.FIRST_COMPLETED)
+                self.stream.writer.reap()
                 if reader not in done:
                     if done:
                         await self.stream.flush()

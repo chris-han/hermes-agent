@@ -8,6 +8,7 @@ import uuid
 from dataclasses import dataclass
 from time import perf_counter_ns
 
+from .playback import Playback, ReceiptWriter
 from .speech import FRAME_BYTES, PLAY_BYTES
 from .speech import task_text, trusted_text
 
@@ -22,6 +23,7 @@ class _Review:
     frame: int
     words: str
     command: str
+    snapshot: object
 
 
 class VoiceStream:
@@ -30,7 +32,9 @@ class VoiceStream:
         self.client, self.scope = client, scope
         self.language = self.epoch = self.stamp = self.review = self.response = None
         self.delegation_counts = dict(proposals=0, delegateSubmitted=0, delegateRejected=0, delegateBusy=0)
-        self.history_origin = None
+        self.writer = ReceiptWriter(chat)
+        self.terminal = self.playback = self.history_origin = None
+        self.terminal_at = 0
         self.history_reply = ""
         self.delegated_origin = self.submitted_origin = None
         self.used = False
@@ -48,29 +52,55 @@ class VoiceStream:
 
     async def _discard(self):
         self.stamp = self.review = self.delegated_origin = self.submitted_origin = None
+        self.terminal = None
         self.chat.invalidate()
         if self.response:
             self.response.cancel()
             await asyncio.gather(self.response, return_exceptions=True)
             self.response = None
 
-    async def _stage_history(self, *, close=False):
-        # The local model has no transcript head. Persist actual assistant
-        # words only. Admitted task text is recorded by Chat, never fabricated.
-        if self.history_origin is None:
-            return
-        value = self.history_reply.strip()
-        if value:
-            await self.chat.stage_dialogue(self.history_origin, assistant=value, close=close)
+    def _stage_history(self, *, close=False):
+        # Preserve generated text independently of how much of the audio was
+        # actually presented. A terminal result already belongs to Chat.
+        playback = self.playback
+        text = self.history_reply.strip() or None
+        if playback or (text and self.history_origin is not None):
+            origin = playback.origin if playback else self.history_origin
+            receipt = playback.snapshot(self.epoch) if playback else None
+            self.writer.stage(origin, text, receipt, close=close)
         if close:
-            self.history_origin = None
+            self.playback = self.history_origin = None
             self.history_reply = ""
-            await self.chat.project_dialogue()
+
+    def _cut(self):
+        if self.playback:
+            self.playback.cut = True
+            # The renderer reports its final cursor *after* a remote yield.
+            self._stage_history(close=self.playback.state == "interrupted")
+        elif self.history_reply:
+            self._stage_history(close=True)
+
+    async def _presentation(self, msg):
+        generation = msg["generation"]
+        if type(generation) is not int or not 0 < generation <= self.generation:
+            raise ValueError("invalid native generation")
+        playback = self.playback
+        if not playback or playback.generation != generation:
+            return
+        if playback.cut and msg["state"] != "interrupted":
+            return
+        first = playback.observe(msg, sent=self.index, finished=self.finished)
+        if first:
+            await self.service.call(self.client, "presented", generation=generation)
+        self._stage_history(close=playback.cut)
 
     async def stop(self):
         try:
-            if self.history_origin is not None and self.chat.active():
-                await self._stage_history(close=True)
+            if self.chat.active():
+                if self.playback and self.playback.state != "drained":
+                    self.playback.cut = True
+                self._stage_history(close=True)
+            await self.writer.join()
         finally:
             if self.epoch is not None:
                 logging.getLogger(__name__).info("Local voice delegation counts %s", self.delegation_counts)
@@ -115,15 +145,21 @@ class VoiceStream:
         self._require_live()
         if op in ("voice.confirm", "voice.reject", "voice.steer") and extra == {"origin"}:
             return await self._decide(op, msg["origin"])
+        if op == "voice.presentation" and extra == {
+                "generation", "queuedSamples", "playedSamples", "deviceClock", "audible", "state"}:
+            return await self._presentation(msg)
         if op == "voice.abort" and not extra:
+            self._cut()
+            in_chat = self.response is not None or self.terminal is not None
             await self._discard()
             await self.service.call(self.client, "abort")
             self.playing = self.finished = False
-            return await self.event("yield", generation=self.generation, reason="stopped")
+            return await self._yield("stopped", in_chat=in_chat)
         if op == "voice.drained" and extra == {"generation"}:
             if self.finished and type(msg["generation"]) is int and msg["generation"] == self.generation:
                 meta, _ = await self.service.call(self.client, "drained", generation=self.generation)
                 if meta["accepted"]:
+                    self._stage_history(close=True)
                     self.playing = self.finished = False
                     await self._present_review_or_listen()
             return
@@ -153,25 +189,31 @@ class VoiceStream:
         if op == "voice.reject":
             return await self.event("listening")
         if op == "voice.confirm":
-            return await self._cancel_task()
+            return await self._cancel_task(review.snapshot)
         try:
-            sent = await self.chat.steer(review.target, review.stamp, review.words, frame=review.frame)
+            sent = await self.chat.steer(review.target, review.stamp, review.words, frame=review.frame,
+                                         snapshot=review.snapshot)
         except (RuntimeStoreError, ValueError):
             sent = False
         await self.event("steerQueued" if sent else "steerUnavailable")
 
-    async def _cancel_task(self):
+    async def _cancel_task(self, snapshot):
         from hermes_state_runtime import RuntimeStoreError
         try:
-            cancelled = await self.chat.cancel()
+            cancelled = await self.chat.cancel(snapshot)
         except RuntimeStoreError:
             cancelled = False
-        if not cancelled:
+        if cancelled not in ("cancelled", "interrupt_requested"):
             return await self.event("inChat")
-        await self._discard()
+        if cancelled == "cancelled":
+            await self._discard()
         await self.service.call(self.client, "abort")
         self.playing = self.finished = False
-        await self.event("yield", generation=self.generation, reason="stopped")
+        await self._yield("stopped", in_chat=cancelled == "interrupt_requested")
+
+    async def _yield(self, reason, *, in_chat):
+        fields = {"taskInChat": True} if in_chat else {}
+        await self.event("yield", generation=self.generation, reason=reason, **fields)
 
     async def _delegate(self, proposal, frame):
         self.delegation_counts["proposals"] += 1
@@ -192,7 +234,10 @@ class VoiceStream:
             if self.delegated_origin is None or self.delegated_origin >= stamp[0] or self.response.done():
                 return await self.event("delegateBusy")
             command = "voice.confirm" if kind == "cancel" else "voice.steer"
-            self.review = _Review(self.delegated_origin, tuple(stamp), frame, words, command)
+            snapshot = await self.chat.control_snapshot(self.delegated_origin)
+            if snapshot is None or self.response.done():
+                return await self.event("inChat" if kind == "cancel" else "steerUnavailable")
+            self.review = _Review(self.delegated_origin, tuple(stamp), frame, words, command, snapshot)
             if not self.playing:
                 await self._present_review_or_listen()
             return
@@ -211,7 +256,9 @@ class VoiceStream:
         self.submitted_origin = turn.origin
         await self.event("delegateSubmitted")
         await self.chat.wait(turn)
-        return turn
+        self.submitted_origin = None
+        self.terminal_at = perf_counter_ns()
+        return turn, await self.chat.answer(turn)
 
     async def flush(self):
         # Process an already queued stop/disconnect before releasing settlement.
@@ -230,10 +277,11 @@ class VoiceStream:
         self.response = self.review = self.submitted_origin = None
         origin, self.delegated_origin = self.delegated_origin, None
         try:
-            turn = task.result()
+            turn, words = task.result()
             if turn.origin != origin:
                 raise PermissionError("foreign voice response")
-            words = await self.chat.answer(turn)
+            if words and not await self.chat.answer_current(turn):
+                words = None
         except PermissionError:
             raise
         except (OSError, ValueError):
@@ -246,9 +294,11 @@ class VoiceStream:
             text = words
         meta, _ = await self.service.call(self.client, "interaction_result", origin=origin,
                                           text=text, status="done" if words else "failed")
-        if not meta["accepted"] or not words:
+        if meta["accepted"] and words:
+            self.terminal = (origin, self.terminal_at, turn)
+        else:
             await self.event("inChat")
-        await self.chat.project_dialogue()
+        self.writer.project()
 
     async def audio(self, packet):
         self._require_live()
@@ -268,26 +318,33 @@ class VoiceStream:
             synthesisUs=result.get("synthesis_us", 0), first="audio" in result and result["audio"][1] == 0,
         )
         if result["onset"]:
-            await self._stage_history(close=True)
             self.stamp = self.review = None
             if not self.playing:
                 await self.event("listening")
         if result["interrupted"]:
             generation, reason = result["interrupted"]
             if self.playing and generation == self.generation:
+                self._cut()
                 self.review = None
                 self.playing = self.finished = False
-                await self.event("yield", generation=generation, reason=reason)
+                in_chat = self.response is not None or self.terminal is not None
+                self.terminal = None
+                await self._yield(reason, in_chat=in_chat)
         if "complete" in result:
             stamp = result["complete"]
             if (len(stamp) != 3 or any(type(v) is not int for v in stamp)
                     or not 0 <= stamp[0] <= stamp[1] or stamp[1] + 13 != stamp[2]
                     or stamp[2] != result["frame"]):
                 raise ValueError("invalid acoustic origin")
+            if not self.playing:
+                self._stage_history(close=True)
             self.stamp, self.history_origin = stamp, stamp[2]
+        if result.get("short") and self.response and not self.response.done():
+            await self.event("controlHint")
         if len(block) != (PLAY_BYTES if "audio" in result else 0):
             raise ValueError("invalid native duplex packet length")
-        await self._direct_interaction(result)
+        if not await self._direct_interaction(result):
+            return
         if "audio" in result:
             await self._output(result["audio"], block)
         if self.playing and result["finished"] == self.generation:
@@ -295,24 +352,68 @@ class VoiceStream:
             await self.event("finished", generation=self.generation)
         await self.flush()
 
+    async def _begin_reply(self, result):
+        preparation = 0
+        if "result_origin" in result:
+            if not self.terminal or result["result_origin"] != self.terminal[0]:
+                raise ValueError("unbound native terminal playback")
+            origin, received, turn = self.terminal
+            self.terminal = None
+            if not await self.chat.release_answer(turn):
+                # The worker allocated a generation while waiting for an ACK
+                # to drain. Retire it on both ends without releasing any PCM.
+                await self.service.call(self.client, "abort")
+                self.playing = self.finished = False
+                await self.event("reply", generation=self.generation, origin=origin,
+                                 replyKind="unavailable", preparationUs=0)
+                await self._yield("stopped", in_chat=True)
+                await self.event("inChat")
+                return False
+            preparation = (perf_counter_ns() - received) // 1000
+            kind = "result"
+            self._stage_history(close=True)
+        else:
+            origin = self.history_origin
+            if origin is None:
+                raise ValueError("native speech without acoustic origin")
+            kinds = {event["kind"] for event in result.get("interaction", ())}
+            kind = "progress" if kinds & {"tool_started", "delegate_proposal"} else "direct"
+        self.playback = Playback(origin, self.generation, kind)
+        await self.event("reply", generation=self.generation, origin=origin, replyKind=kind, preparationUs=preparation)
+        return True
+
+    async def _progress(self):
+        # The model can emit a separate tool-only message one or more
+        # acoustic ticks after its ACK started. Never open a second reply.
+        playback = self.playback
+        if (playback and playback.kind == "direct" and self.stamp
+                and self.stamp[2] == playback.origin and playback.generation == self.generation):
+            playback.kind = "progress"
+            await self.event("progress", generation=playback.generation, origin=playback.origin)
+            self._stage_history()
+
     async def _direct_interaction(self, result):
         if "started" in result:
             if self.playing or result["started"] != self.generation + 1:
                 raise ValueError("unexpected native local generation")
             self.generation += 1
             self.playing, self.finished, self.index = True, False, 0
-            await self.event("reply", generation=self.generation, preparationUs=0)
+            if not await self._begin_reply(result):
+                return False
         for interaction in result.get("interaction", ()):
             kind = interaction.get("kind")
             if kind == "reply_text":
                 self.history_reply += interaction.get("delta", "")
                 continue
+            if kind in ("tool_started", "delegate_proposal"):
+                await self._progress()
             if kind in ("tool_started", "text_finished"):
-                await self._stage_history()
+                self._stage_history()
             elif kind == "delegate_proposal":
                 await self._delegate(interaction.get("proposal"), result["frame"])
             elif kind == "delegate_rejected":
                 await self.event("delegateRejected")
+        return True
 
     async def _output(self, pair, block):
         if not self.playing or pair != [self.generation, self.index] or len(block) != PLAY_BYTES:

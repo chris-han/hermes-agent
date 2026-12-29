@@ -2,14 +2,22 @@ import { playbackLead } from './native-duplex-contract'
 import inputModule from './native-duplex-input.ts?worker&url'
 import { NativeTiming } from './native-duplex-timing'
 
+export interface Playback {
+  queuedSamples: number
+  playedSamples: number
+  deviceClock: boolean
+  audible: boolean
+}
+
 /** One explicitly opened microphone. Neither the meter nor the listener creates another capture. */
 export interface DuplexAudio {
   readonly timing: NativeTiming
   open(frame: (pcm: Float32Array) => void, lost: (reason?: 'microphone' | 'overload') => void): Promise<void>
   mute(value: boolean): void
   play(pcm: Float32Array): void
-  drain(done: () => void): void
-  stop(interrupted?: boolean): void
+  progress(): Playback
+  drain(done: (snapshot: Playback) => void): void
+  stop(interrupted?: boolean): Playback
   close(): void
 }
 
@@ -28,7 +36,13 @@ export class DesktopAudio implements DuplexAudio {
   private cuts = 0
   private underruns = 0
   private readonly queued = new Set<AudioBufferSourceNode>()
-  private done?: () => void
+  private done?: (snapshot: Playback) => void
+  private tail?: ReturnType<typeof setTimeout>
+  private queuedSamples = 0
+  private playedSamples = 0
+  private completedSamples = 0
+  private completedAt = 0
+  private readonly spans: { start: number; end: number }[] = []
   private next = 0
   private initial?: { pcm: Float32Array; lead: number }
   private leadSamples = 0
@@ -145,6 +159,7 @@ export class DesktopAudio implements DuplexAudio {
 
     if (!ctx || this.closed || this.next - ctx.currentTime > .64) { throw new Error('Playback unavailable') }
     this.blocks++
+    this.queuedSamples += pcm.length
     const initial = this.initial
 
     if (initial) {
@@ -179,8 +194,8 @@ export class DesktopAudio implements DuplexAudio {
 
     source.onended = () => {
       source.disconnect()
-      this.queued.delete(source)
-      this.settle()
+
+      if (this.queued.delete(source)) { this.settle() }
     }
 
     this.leadSamples += lead
@@ -191,44 +206,97 @@ export class DesktopAudio implements DuplexAudio {
     const offset = lead / 48000
     const { at, device } = this.presentation(ctx, this.next)
     source.start(this.next, offset)
+    // Count only scheduled PCM. Silence trimmed at startup and gaps between
+    // buffers have no samples in this timeline.
+    const start = Math.round(this.next * 48000)
+    const end = start + channel.length - lead
+    const last = this.spans.at(-1)
+
+    if (last && last.end === start) { last.end = end }
+    else { this.spans.push({ start, end }) }
+
     this.timing.audio(channel.subarray(lead), at, device)
     this.next += buffer.duration - offset
   }
 
   private presentation(ctx: AudioContext, time: number) {
     const stamp = ctx.getOutputTimestamp?.()
+    const now = performance.now()
 
     if (stamp && typeof stamp.contextTime === 'number' && typeof stamp.performanceTime === 'number' &&
-        stamp.contextTime > 0 && stamp.performanceTime > 0 && performance.now() - stamp.performanceTime < 250) {
-      return { at: stamp.performanceTime + (time - stamp.contextTime) * 1000, device: true }
+        stamp.contextTime > 0 && stamp.contextTime <= ctx.currentTime && stamp.performanceTime > 0 &&
+        stamp.performanceTime <= now && now - stamp.performanceTime < 250) {
+      return { at: stamp.performanceTime + (time - stamp.contextTime) * 1000, device: true, position: stamp.contextTime }
     }
 
     const delay = (ctx.baseLatency || 0) + (ctx.outputLatency || 0)
+    const position = ctx.currentTime - delay
 
-    return { at: performance.now() + (time - ctx.currentTime + delay) * 1000, device: false }
+    return { at: now + (time - position) * 1000, device: false, position }
+  }
+
+  private sample(position: number, device: boolean): Playback {
+    const cursor = Math.floor(position * 48000 + 1e-6)
+
+    while (this.spans.length && cursor >= this.spans[0].end) {
+      const span = this.spans.shift()!
+      this.completedSamples += span.end - span.start
+      this.completedAt = span.end
+    }
+
+    const span = this.spans[0]
+    const observed = this.completedSamples + (span ? Math.max(0, cursor - span.start) : 0)
+    this.playedSamples = Math.max(this.playedSamples, observed)
+
+    return {
+      queuedSamples: this.queuedSamples, playedSamples: this.playedSamples,
+      audible: this.timing.audible(this.playedSamples),
+      deviceClock: device && cursor >= this.completedAt && observed === this.playedSamples
+    }
+  }
+
+  progress(): Playback {
+    const ctx = this.output
+
+    if (!ctx) { return { queuedSamples: 0, playedSamples: 0, deviceClock: false, audible: false } }
+    const { device, position } = this.presentation(ctx, ctx.currentTime)
+
+    return this.sample(position, device)
   }
 
   private report(interrupted: boolean) {
     const ctx = this.output
-
-    if (!ctx) { return }
-    const { at, device } = this.presentation(ctx, ctx.currentTime)
-    const timing = this.timing.finish(at, device, interrupted)
+    const point = ctx && this.presentation(ctx, ctx.currentTime)
+    const snapshot = this.sample(point?.position ?? 0, point?.device ?? false)
+    const timing = this.timing.finish(point?.at ?? performance.now(), snapshot.deviceClock, interrupted, snapshot.playedSamples)
 
     if (timing) { window.hermesDesktop?.logLine?.('[native-voice-timing] ' + JSON.stringify(timing)) }
+    this.queuedSamples = this.playedSamples = this.completedSamples = 0
+    this.spans.length = this.completedAt = 0
+    this.next = 0
+
+    return snapshot
   }
 
-  private settle() {
-    if (!this.queued.size && this.done) {
-      const callback = this.done
-      this.done = undefined
-      this.next = 0
-      this.report(false)
-      callback()
+  private settle(deadline = performance.now() + 250) {
+    if (this.queued.size || !this.done) { return }
+    this.progress()
+
+    // onended marks graph completion. Give the output clock a bounded
+    // chance to catch up, without manufacturing samples on a stalled clock.
+    if (this.spans.length && performance.now() < deadline) {
+      this.tail = setTimeout(() => this.settle(deadline), 16)
+
+      return
     }
+
+    const callback = this.done
+    this.done = undefined
+    callback(this.report(false))
   }
 
-  drain(done: () => void) {
+  drain(done: (snapshot: Playback) => void) {
+    if (this.done) { return }
     const initial = this.initial
     this.initial = undefined
 
@@ -240,8 +308,8 @@ export class DesktopAudio implements DuplexAudio {
   stop(interrupted = false) {
     if (this.queued.size) { this.cuts++ }
     this.initial = undefined
-    this.next = 0
     this.done = undefined
+    clearTimeout(this.tail)
 
     for (const source of this.queued) {
       source.onended = null
@@ -250,7 +318,8 @@ export class DesktopAudio implements DuplexAudio {
     }
 
     this.queued.clear()
-    this.report(interrupted)
+
+    return this.report(interrupted)
   }
 
   close() {

@@ -28,7 +28,10 @@ class DialogueHistory:
         self.chat = chat
         identity = json.dumps([chat.ref.profile_id, chat.ref.session_id, chat.actor.subject],
                               ensure_ascii=False, separators=(",", ":"))
-        self.prefix = "native_voice_turn:" + hashlib.sha256(identity.encode()).hexdigest() + ":"
+        scope = hashlib.sha256(identity.encode()).hexdigest() + ":"
+        self.prefix = "native_voice_turn:" + scope
+        self.delivery = "native_voice_delivery:" + scope
+        self.latest = "native_voice_last_delivery:" + scope
 
     def _key(self, origin):
         return self.prefix + self.chat.epoch + ":" + str(origin)
@@ -39,7 +42,48 @@ class DialogueHistory:
                    "SELECT value FROM state_meta WHERE key=%s", (key,)).fetchone()
         return json.loads(row[0]) if row else None
 
-    def stage(self, origin, user=None, assistant=None, close=False):
+    def last_delivery(self):
+        self.chat.verify()
+        db = self.chat.owner.db
+        key = db.get_meta(self.latest)
+        if not key:
+            return None
+        if not key.startswith(self.delivery):
+            raise PermissionError("foreign native delivery")
+        value = json.loads(db.get_meta(key))
+        if value["epoch"] != self.chat.epoch and value["state"] not in ("interrupted", "drained"):
+            value["state"] = "incomplete"
+        return value
+
+    def _stage_delivery(self, conn, origin, playback):
+        # This is a device cursor for an existing answer, never a transaction
+        # result or another copy of the response text.
+        chat = self.chat
+        request = f"duplex-{chat.epoch}-{origin}"
+        row = _sql(conn,
+            "SELECT admission_id FROM session_admissions WHERE target_session_id=? AND principal_id=? "
+            "AND request_id=? AND owner_epoch=? AND status='terminal' AND outcome='completed'",
+            "SELECT admission_id FROM session_admissions WHERE target_session_id=%s AND principal_id=%s "
+            "AND request_id=%s AND owner_epoch=%s AND status='terminal' AND outcome='completed'",
+            (chat.ref.session_id, chat.actor.subject, request, chat.term)).fetchone()
+        if not row:
+            raise PermissionError("unbound native result delivery")
+        key = self.delivery + f'{chat.epoch}:{origin}:{playback["generation"]}'
+        old = self._row(conn, key)
+        value = dict(playback, admission=row[0])
+        if old == value:
+            return
+        if old:
+            if (old["admission"] != row[0] or old["state"] == "drained"
+                    or (old["state"] == "interrupted" and playback["state"] != "interrupted")
+                    or old["played_samples"] > playback["played_samples"]
+                    or old["queued_samples"] > playback["queued_samples"]):
+                raise ValueError("conflicting native result cursor")
+        else:
+            chat.owner.db.set_meta(self.latest, key, cursor=conn)
+        chat.owner.db.set_meta(key, json.dumps(value), cursor=conn)
+
+    def stage(self, origin, user=None, assistant=None, close=False, playback=None):
         chat = self.chat
         if type(origin) is not int or origin < 0 or not chat.epoch:
             raise ValueError("invalid local history origin")
@@ -53,6 +97,11 @@ class DialogueHistory:
         key = self._key(origin)
         def store(conn):
             _epoch(conn, chat.term)
+            if playback:
+                if (playback["epoch"], playback["origin"]) != (chat.epoch, origin):
+                    raise PermissionError("foreign playback receipt")
+                if playback["kind"] == "result":
+                    return self._stage_delivery(conn, origin, playback)
             old = self._row(conn, key)
             value = old or dict(epoch=chat.epoch, origin=origin, time=time.time(), user=None,
                                 assistant=None, closed=False)
@@ -64,6 +113,8 @@ class DialogueHistory:
                 if value["assistant"] is not None and not assistant.startswith(value["assistant"]):
                     raise ValueError("conflicting local history reply")
                 value["assistant"] = assistant
+            if playback:
+                value["playback"] = playback
             value["closed"] = bool(value["closed"] or close)
             chat.owner.db.set_meta(key, json.dumps(value, ensure_ascii=False), cursor=conn)
         chat.owner.db._execute_write(store)
@@ -109,7 +160,12 @@ class DialogueHistory:
                 if not admitted and value.get("user"):
                     messages.append(dict(role="user", content=value["user"], timestamp=value["time"]))
                 if value.get("assistant"):
-                    messages.append(dict(role="assistant", content=value["assistant"], timestamp=value["time"]))
+                    message = dict(role="assistant", content=value["assistant"], timestamp=value["time"])
+                    if playback := value.get("playback"):
+                        if playback["state"] not in ("drained", "interrupted"):
+                            playback["state"] = "incomplete"
+                        message["display_metadata"] = {"native_playback": playback}
+                    messages.append(message)
                 if messages:
                     db._append_messages_in_transaction(conn, target, messages, reject_active_turn_lease=True)
                 _sql(conn, "DELETE FROM state_meta WHERE key=?", "DELETE FROM state_meta WHERE key=%s", (key,))

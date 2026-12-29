@@ -67,9 +67,24 @@ class Durations {
   }
 }
 
-interface Reply {
-  resultMs: number
-  input?: Signal
+export interface ReplyStamp {
+  generation: number
+  origin: number
+  replyKind: 'direct' | 'progress' | 'result' | 'unavailable'
+  preparationUs: number
+}
+
+interface CompletedInput {
+  signal?: Signal
+  replied: boolean
+  audible: boolean
+}
+
+interface Reply extends ReplyStamp {
+  receivedMs: number
+  match?: CompletedInput
+  scheduledSamples: number
+  voicedThrough?: number
   audibleMs?: number
   deviceClock?: boolean
 }
@@ -81,7 +96,16 @@ export class NativeTiming {
   private readonly context: (Signal | undefined)[] = []
   private speaking = false
   private spoken?: Signal
-  private completed?: Signal
+  // A spoken acknowledgement and its later result can straddle another
+  // input. Never borrow a newer turn's clock when the original is missing.
+  private readonly completed = new Map<number, CompletedInput>()
+  private delegatedOrigin?: number
+  private delegationGeneration = 0
+  private readonly direct = new Map<number, number>()
+  private completedInputs = 0
+  private repliedInputs = 0
+  private audibleInputs = 0
+  private unmatchedReplies = 0
   private reply?: Reply
   private echoFrames = 0
   private signalFrames = 0
@@ -118,7 +142,6 @@ export class NativeTiming {
 
     if (tick.onset) {
       this.speaking = true
-      this.completed = undefined
       // The detector may confirm after the first non-silent samples.
       // Include the same five pre-roll frames as the acoustic owner.
       this.spoken = this.context.find(value => value !== undefined)
@@ -138,18 +161,63 @@ export class NativeTiming {
       this.spoken.last = input.voice.last
     }
 
-    if (tick.end) {
-      this.speaking = false
-      this.completed = this.spoken
-      this.spoken = undefined
+    if (tick.end) { this.completeInput(tick.frame) }
+  }
+
+  private completeInput(frame: number) {
+    this.speaking = false
+    this.completedInputs++
+    this.completed.set(frame, { signal: this.spoken, replied: false, audible: false })
+    this.spoken = undefined
+
+    // Retain a pending task's acoustic origin across intervening sounds.
+    if (this.completed.size > 16) {
+      const frames = this.completed.keys()
+      const oldest = frames.next().value!
+      this.completed.delete(oldest === this.delegatedOrigin ? frames.next().value! : oldest)
     }
   }
 
-  answer(resultMs: number) {
-    this.speaking = false
-    this.reply = { resultMs, input: this.completed }
-    this.completed = undefined
-    this.spoken = undefined
+  answer(receivedMs: number, stamp: ReplyStamp) {
+    const match = this.completed.get(stamp.origin)
+
+    if (!match) { this.unmatchedReplies++ }
+    else if (!match.replied) {
+      match.replied = true
+      this.repliedInputs++
+    }
+
+    // The socket enforces consecutive generations. Keep only the last 16
+    // candidates for a tool proposal that arrives after speech started.
+    this.direct.delete(stamp.generation - 16)
+
+    if (stamp.replyKind === 'direct') { this.direct.set(stamp.generation, stamp.origin) }
+    else { this.delegationGeneration = stamp.generation }
+
+    if (stamp.replyKind === 'progress') { this.delegatedOrigin = stamp.origin }
+    else if (stamp.origin === this.delegatedOrigin) { this.delegatedOrigin = undefined }
+
+    this.reply = { ...stamp, receivedMs, scheduledSamples: 0, match }
+  }
+
+  markProgress(origin: number, generation: number) {
+    if (this.direct.get(generation) !== origin) { return }
+    this.direct.delete(generation)
+
+    // A late correction can relabel a settled timing, never replace a
+    // newer delegation's input clock or reopen a completed task.
+    if (generation > this.delegationGeneration) {
+      this.delegationGeneration = generation
+      this.delegatedOrigin = origin
+    }
+
+    if (this.reply?.generation === generation) {
+      this.reply.replyKind = 'progress'
+
+      return
+    }
+
+    return { origin, generation, replyKind: 'progress' as const }
   }
 
   audio(pcm: Float32Array, scheduledMs: number, deviceClock: boolean) {
@@ -160,25 +228,48 @@ export class NativeTiming {
 
     if (voice) {
       reply.audibleMs = voice.first
+      // Energy is measured in 10 ms windows. Require that first full window
+      // to have played, excluding the lead trimmed by the audio renderer.
+      reply.voicedThrough = reply.scheduledSamples + Math.round((voice.first - scheduledMs) * 48) + 480
       reply.deviceClock = deviceClock
     }
+
+    reply.scheduledSamples += pcm.length
   }
 
-  finish(stopMs: number, deviceClock: boolean, interrupted: boolean) {
+  audible(playedSamples: number) {
+    const through = this.reply?.voicedThrough
+
+    return through !== undefined && playedSamples >= through
+  }
+
+  finish(stopMs: number, deviceClock: boolean, interrupted: boolean, playedSamples: number) {
     const reply = this.reply
-    this.reply = undefined
 
     if (!reply) { return }
-    const { audibleMs, input, resultMs } = reply
+    const audibleMs = this.audible(playedSamples) ? reply.audibleMs : undefined
+    this.reply = undefined
+    const { match, origin, generation, replyKind, receivedMs, preparationUs } = reply
+    const input = match?.signal
+
+    if (match && !match.audible && audibleMs !== undefined) {
+      match.audible = true
+      this.audibleInputs++
+    }
 
     const elapsed = (start?: number) => (
       start === undefined || audibleMs === undefined ? null : Math.round(audibleMs - start)
     )
 
     return {
+      origin, generation, replyKind, interrupted, playedSamples, inputMatched: Boolean(match),
       deviceClock: Boolean(reply.deviceClock && deviceClock),
       inputMs: input ? Math.round(input.last - input.first) : null,
-      fromStartMs: elapsed(input?.first), fromEndMs: elapsed(input?.last), fromResultMs: elapsed(resultMs),
+      fromStartMs: elapsed(input?.first), fromEndMs: elapsed(input?.last),
+      // Local voice.reply arrival is observable. The Gateway supplies only
+      // elapsed preparation time, so terminal latency excludes socket transit.
+      fromResultMs: elapsed(receivedMs),
+      fromTerminalEstimateMs: replyKind === 'result' ? elapsed(receivedMs - preparationUs / 1000) : null,
       cutMs: interrupted && this.spoken && audibleMs !== undefined ? Math.round(stopMs - this.spoken.first) : null
     }
   }
@@ -187,6 +278,10 @@ export class NativeTiming {
     return {
       heard: this.queue.count, outstanding: this.pending.length, signalFrames: this.signalFrames,
       echoFrames: this.echoFrames, totalBlocks: this.totalBlocks,
+      // Acoustic coverage includes silent and unanswered turns. It does not
+      // classify the content of a response or the intent of the input.
+      completedInputs: this.completedInputs, repliedInputs: this.repliedInputs,
+      audibleInputs: this.audibleInputs, unmatchedReplies: this.unmatchedReplies,
       queueUpperMs: this.queue.levels(), hot: this.hot.count, hotMs: this.hot.levels()
     }
   }

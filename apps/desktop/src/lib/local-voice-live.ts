@@ -1,4 +1,4 @@
-import type { DuplexAudio } from './native-duplex-audio'
+import type { DuplexAudio, Playback } from './native-duplex-audio'
 import {
   acceptNativeStatus, decodeVoicePacket, type NativeAvailability, NativeFrames,
   type NativeReason, sameVoiceScope, type VoiceScope
@@ -15,6 +15,7 @@ export interface NativeView extends NativeAvailability {
   canAttach?: boolean
   review?: { action: 'stop' | 'steer'; origin: number; text: string }
   notice?: 'unclear' | 'inChat' | 'delegateSubmitted' | 'delegateRejected' | 'delegateBusy' | 'steerQueued' | 'steerUnavailable'
+    | 'controlHint' | 'taskInChat'
   warning?: 'microphone' | 'overload'
 }
 
@@ -46,6 +47,7 @@ export class LocalVoice {
   private generation = 0
   private next = 0
   private playing = false
+  private progressTimer?: ReturnType<typeof setTimeout>
   private closed = false
   private count = 0
   private instance?: string
@@ -164,34 +166,90 @@ export class LocalVoice {
   }
 
   private beginReply(msg: Record<string, unknown>) {
+    const { origin, replyKind, preparationUs } = msg
+
     if (!this.device || this.playing || msg.generation !== this.generation + 1 ||
-        !Number.isSafeInteger(msg.preparationUs) || Number(msg.preparationUs) < 0) {
-      throw new Error('Wrong generation')
+        !Number.isSafeInteger(origin) || Number(origin) < 0 ||
+        (replyKind !== 'direct' && replyKind !== 'progress' && replyKind !== 'result' && replyKind !== 'unavailable') ||
+        !Number.isSafeInteger(preparationUs) || Number(preparationUs) < 0 ||
+        (replyKind !== 'result' && preparationUs !== 0)) {
+      throw new Error('Invalid reply')
     }
 
-    this.device.timing.answer(performance.now() - Number(msg.preparationUs) / 1000)
+    this.generation++
+    this.device.timing.answer(performance.now(), {
+      origin: Number(origin), generation: this.generation, replyKind, preparationUs: Number(preparationUs)
+    })
     this.playing = true
-    this.generation += 1
     this.next = 0
     this.update({ phase: 'speaking', review: undefined, notice: undefined })
   }
 
-  private finishReply(msg: Record<string, unknown>) {
-    if (this.playing && msg.generation === this.generation) {
-      this.device?.drain(() => {
-        if (!this.playing || msg.generation !== this.generation) { return }
-        this.playing = false
-        this.send('drained', { generation: this.generation })
-        this.listening()
-      })
+  private presentation(state: 'playing' | 'drained' | 'interrupted', progress: Playback) {
+    const { queuedSamples, playedSamples, deviceClock, audible } = progress
+
+    if (this.send('presentation', { generation: this.generation, queuedSamples, playedSamples, deviceClock, audible, state })) {
+      return true
     }
+
+    this.disconnect('offline')
+
+    return false
+  }
+
+  private progress(generation: number, previous?: Playback) {
+    if (!this.device || !this.playing || this.closed || generation !== this.generation) { return }
+    const snapshot = this.device.progress()
+
+    const changed = !previous || snapshot.queuedSamples !== previous.queuedSamples ||
+      snapshot.playedSamples !== previous.playedSamples
+
+    if (changed && !this.presentation('playing', snapshot)) { return }
+    // The first block may start with quiet PCM. Keep the fast poll through
+    // its first voiced window, then resume at most once per native block.
+    const startup = !snapshot.audible && snapshot.playedSamples < 7680
+    this.progressTimer = setTimeout(() => this.progress(generation, snapshot), startup ? 40 : 160)
+  }
+
+  private markProgress(msg: Record<string, unknown>) {
+    const { origin, generation } = msg
+
+    if (!this.device || !Number.isSafeInteger(origin) || Number(origin) < 0 ||
+        !Number.isSafeInteger(generation) || Number(generation) <= 0 || Number(generation) > this.generation) {
+      throw new Error('Invalid progress')
+    }
+
+    const correction = this.device.timing.markProgress(Number(origin), Number(generation))
+
+    // Within this capture only, update the matching direct [native-voice-timing]
+    // row by (origin, generation). This is a correction, never an extra reply.
+    if (correction) { window.hermesDesktop?.logLine?.('[native-voice-progress] ' + JSON.stringify(correction)) }
+  }
+
+  private finishReply(msg: Record<string, unknown>) {
+    if (!this.playing || msg.generation !== this.generation) { return }
+    this.device?.drain(snapshot => {
+      if (this.closed || !this.playing || msg.generation !== this.generation) { return }
+      this.playing = false
+      clearTimeout(this.progressTimer)
+
+      if (this.presentation('drained', snapshot) && this.send('drained', { generation: this.generation })) {
+        this.listening()
+      }
+    })
   }
 
   private yieldReply(msg: Record<string, unknown>) {
-    if (msg.generation === this.generation) {
-      this.cut(msg.reason === 'model_yield' || msg.reason === 'user_talk_over')
-      this.listening()
-    }
+    if (msg.generation !== this.generation) { return }
+    const playing = this.playing
+    this.cut(msg.reason === 'model_yield' || msg.reason === 'user_talk_over')
+
+    if (this.closed) { return }
+
+    // The user may already have stopped this generation locally.
+    if (msg.taskInChat === true) { this.update({ notice: 'taskInChat' }) }
+
+    if (playing) { this.listening() }
   }
 
   private requestReview(msg: Record<string, unknown>, action: 'stop' | 'steer') {
@@ -234,6 +292,11 @@ export class LocalVoice {
 
         break
 
+      case 'voice.progress':
+        this.markProgress(msg)
+
+        break
+
       case 'voice.finished':
         this.finishReply(msg)
 
@@ -264,20 +327,16 @@ export class LocalVoice {
 
         break
 
-      case 'voice.unclear':
-
-      case 'voice.inChat':
-        this.update({ phase: 'listening', review: undefined, notice: msg.type === 'voice.unclear' ? 'unclear' : 'inChat' })
-
-        break
-
       default:
-        this.delegateNotice(msg.type)
+        this.handleNotice(msg.type)
     }
   }
 
-  private delegateNotice(type: unknown) {
+  private handleNotice(type: unknown) {
     const notices = new Map<unknown, NativeView['notice']>([
+      ['voice.unclear', 'unclear'],
+      ['voice.inChat', 'inChat'],
+      ['voice.controlHint', 'controlHint'],
       ['voice.delegateSubmitted', 'delegateSubmitted'],
       ['voice.delegateRejected', 'delegateRejected'],
       ['voice.delegateBusy', 'delegateBusy'],
@@ -289,11 +348,17 @@ export class LocalVoice {
 
     if (!notice) { throw new Error('Invalid voice event') }
 
-    this.update({ notice })
+    if (notice === 'unclear' || notice === 'inChat') {
+      this.update({ phase: 'listening', review: undefined, notice })
+    } else {
+      this.update({ notice })
+    }
   }
 
   private listening() {
-    this.update({ phase: 'listening', review: undefined, notice: undefined })
+    const { notice } = this.view
+    const keep = notice === 'inChat' || notice === 'controlHint' || notice === 'taskInChat'
+    this.update({ phase: 'listening', review: undefined, notice: keep ? notice : undefined })
   }
 
   private async open() {
@@ -338,6 +403,8 @@ export class LocalVoice {
     if (!this.playing || !this.view.capturing || !this.device) { return }
     const samples = decodeVoicePacket(buffer, this.generation, this.next++)
     this.device.play(samples)
+
+    if (this.next === 1) { this.progress(this.generation) }
   }
 
   toggleMute() {
@@ -358,20 +425,22 @@ export class LocalVoice {
   }
 
   private cut(interrupted = false) {
-    if (this.playing) { this.device?.stop(interrupted) }
+    if (!this.playing || !this.device) { return }
     this.playing = false
+    clearTimeout(this.progressTimer)
+    this.presentation('interrupted', this.device.stop(interrupted))
   }
 
   stopTurn() {
     if (!this.view.active) { return }
     this.cut()
-    this.send('abort')
-    this.listening()
+
+    if (this.send('abort')) { this.listening() }
   }
 
   private disconnect(reason: NativeReason) {
     if (this.closed) { return }
-    this.close()
+    this.shutdown()
     this.view = inactive(reason)
     this.options.changed(this.view)
     this.options.disconnected?.(reason)
@@ -379,7 +448,15 @@ export class LocalVoice {
 
   close() {
     if (this.closed) { return }
+    this.cut()
+    this.shutdown()
+  }
+
+  private shutdown() {
+    if (this.closed) { return }
     this.closed = true
+    this.playing = false
+    clearTimeout(this.progressTimer)
     clearTimeout(this.watchdog)
     this.device?.close()
     this.socket?.close()

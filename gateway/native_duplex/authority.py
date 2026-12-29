@@ -58,14 +58,20 @@ class Chat:
         self.instance, self.term = self.owner.instance_id, self.owner.epoch
         self.active = active
         self.epoch = self.language = self.current = None
+        self._prepared = self._reviewed = None
         self.latest = -1
         self.dialogue_history = DialogueHistory(self)
 
-    async def stage_dialogue(self, origin, *, user=None, assistant=None, close=False):
-        return await asyncio.to_thread(self.dialogue_history.stage, origin, user, assistant, close)
+    async def stage_dialogue(self, origin, *, user=None, assistant=None, close=False, playback=None):
+        from gateway.session_runtime_workers import tracked_write
+
+        return await tracked_write(self.owner, lambda: self.dialogue_history.stage(
+            origin, user, assistant, close, playback))
 
     async def project_dialogue(self):
-        return await asyncio.to_thread(self.dialogue_history.project)
+        from gateway.session_runtime_workers import tracked_write
+
+        return await tracked_write(self.owner, self.dialogue_history.project)
 
     def verify(self):
         owner, actor = self.owner, self.actor
@@ -97,13 +103,25 @@ class Chat:
                 words = trusted_text(row.get("content"))
             except ValueError:
                 continue
-            recent.append({"role": role, "text": words})
+            entry = {"role": role, "text": words}
+            playback = (row.get("display_metadata") or {}).get("native_playback")
+            if role == "assistant" and playback:
+                entry["playback"] = playback["state"]
+            recent.append(entry)
         # A local pair can be staged while the same session's canonical task
         # writer is busy; never make the native model forget it on reconnect.
         for _, pending in self.dialogue_history.pending():
             for role in ("user", "assistant"):
                 if pending.get(role):
-                    recent.append({"role": role, "text": pending[role]})
+                    entry = {"role": role, "text": pending[role]}
+                    if role == "assistant" and pending.get("playback"):
+                        entry["playback"] = pending["playback"]["state"]
+                    recent.append(entry)
+        # A Chat answer stays in its canonical message. A device observation
+        # adds no second assistant turn or implied acknowledgement.
+        delivery = self.dialogue_history.last_delivery()
+        if delivery:
+            recent.append({"kind": "task_result_audio", "playback": delivery["state"]})
         return json.dumps(recent[-12:], ensure_ascii=False, separators=(",", ":")) if recent else ""
 
     def backend_model(self):
@@ -142,7 +160,7 @@ class Chat:
 
     def invalidate(self):
         # Withdrawing a presentation never undoes a committed Chat operation.
-        self.current = None
+        self.current = self._prepared = self._reviewed = None
 
     def end(self):
         self.invalidate()
@@ -155,29 +173,110 @@ class Chat:
         # The Desktop may have detached while waiting for the session writer.
         self.verify()
 
+    @dataclass(frozen=True, slots=True)
+    class _Control:
+        # The immutable Turn also binds the voice epoch, request and admission.
+        turn: Turn
+        authority_epoch: int
+        status: str
+        execution_generation: int | None
+
+    _reviewed: _Control | None = None
+
+    def _control_record(self, turn):
+        # A control is optional and requires a published, current snapshot.
+        # Never queue a stale intent behind projection or an in-flight commit.
+        lock = self.owner.sessions[self.ref.session_id].event_stream.lock
+        if not lock.acquire(blocking=False):
+            return None
+        try:
+            receipt = self.owner.published_receipt(self.actor, self.ref, turn.admission)
+            return receipt, get_session_admission(self.owner.db, admission_id=turn.admission)
+        finally:
+            lock.release()
+
     async def _control_receipt(self, turn):
         self._check_live(turn)
         self.owner.authorize(self.actor, self.ref, "session:control")
-        receipt = await self.owner.receipt(self.actor, self.ref, turn.admission)
+        record = await asyncio.to_thread(self._control_record, turn)
         self._check_live(turn)
-        if (receipt.ref != self.ref or receipt.authority_epoch != self.term
-                or receipt.admission_id != turn.admission):
+        self.owner.authorize(self.actor, self.ref, "session:control")
+        if record is None:
+            return None
+        receipt, row = record
+        if (self.connection.authority is not self.owner or receipt.ref != self.ref
+                or receipt.authority_epoch != self.term or receipt.admission_id != turn.admission
+                or not row or row["principal_id"] != self.actor.subject
+                or row["target_session_id"] != self.ref.session_id or row["request_id"] != turn.request
+                or row["admission_id"] != turn.admission or row["owner_epoch"] != self.term):
             raise PermissionError("foreign voice control")
-        return receipt
+        # Published receipts can briefly mask a settled claim as started.
+        # A control must agree with both views of the same admission.
+        generation = receipt.execution_generation
+        if (receipt.outcome is not None or row["status"] != receipt.status
+                or row["generation"] != generation or receipt.status not in ("queued", "started")):
+            return None
+        if receipt.status == "started":
+            if type(generation) is not int or generation <= 0:
+                return None
+            self.owner.check_approval_generation(self.ref.session_id, generation)
+        elif generation is not None:
+            return None
+        return self._Control(turn, self.term, receipt.status, generation)
 
-    async def cancel(self):
-        """Explicit control targets only this voice request in its current generation."""
+    async def control_snapshot(self, target):
+        """Issue one server-side review for this exact turn and execution state."""
+        from hermes_state_runtime import RuntimeStoreError
+
+        self._reviewed = None
         turn = self.current
-        if not turn or not turn.admission:
+        if not turn or not turn.admission or type(target) is not int or target != turn.origin:
+            return None
+        try:
+            self._reviewed = await self._control_receipt(turn)
+        except RuntimeStoreError as error:
+            if error.reason not in ("permission_denied", "stale_generation"):
+                raise
+        return self._reviewed
+
+    async def _consume_control(self, snapshot):
+        # Consume before yielding. A copied or already used review cannot act.
+        if snapshot is None or snapshot is not self._reviewed or snapshot.turn is not self.current:
             return False
-        receipt = await self._control_receipt(turn)
-        if receipt.status == "queued":
-            await self.connection.cancel(self.ref, {"admission_id": turn.admission})
-        elif receipt.status == "started" and type(receipt.execution_generation) is int:
-            await self.connection.interrupt(self.ref, {"execution_generation": receipt.execution_generation})
-        else:
-            return False
-        return True
+        self._reviewed = None
+        return snapshot == await self._control_receipt(snapshot.turn)
+
+    async def cancel(self, snapshot):
+        """Distinguish a committed queue cancellation from a running Stop request."""
+        from hermes_state_runtime import RuntimeStoreError
+
+        if not await self._consume_control(snapshot):
+            return None
+        turn = snapshot.turn
+        if snapshot.status == "queued":
+            # Generic prompt.cancel follows a claim race with an interrupt.
+            # Voice consent for the queued item must not cross that boundary.
+            try:
+                receipt = await self.owner.cancel_queued(self.actor, self.ref, turn.admission)
+            except RuntimeStoreError as error:
+                if error.reason == "stale_generation":
+                    return None
+                raise
+            self._check_live(turn)
+            if (receipt.ref == self.ref and receipt.admission_id == turn.admission
+                    and receipt.authority_epoch == snapshot.authority_epoch
+                    and receipt.execution_generation is None
+                    and (receipt.status, receipt.outcome) == ("terminal", "cancelled")):
+                return "cancelled"
+            return None
+        generation = snapshot.execution_generation
+        handle = await self.connection.interrupt(self.ref, {"execution_generation": generation})
+        self._check_live(turn)
+        if (handle["authority_epoch"] == snapshot.authority_epoch and handle["instance_id"] == self.instance
+                and handle["ref"] == {"profile_id": self.ref.profile_id, "session_id": self.ref.session_id}
+                and handle["execution_generation"] == generation and handle["execution_state"] == "running"):
+            return "interrupt_requested"
+        return None
 
     def _utterance(self, stamp, frame):
         start, last, origin = stamp
@@ -186,29 +285,26 @@ class Chat:
             raise ValueError("invalid or replayed utterance")
         return utterance
 
-    async def steer(self, target, stamp, text, *, frame):
+    async def steer(self, target, stamp, text, *, frame, snapshot):
         """A reviewed addition reaches only the voice claim that was shown."""
         from gateway.session_busy_controls import correct
 
-        turn = self.current
-        if not turn or not turn.admission or type(target) is not int or target != turn.origin:
+        if (type(target) is not int or not await self._consume_control(snapshot)
+                or target != snapshot.turn.origin or snapshot.status != "started"):
             return False
         self._utterance(stamp, frame)
         words = task_text(text)
         if words.startswith(("/", "／")):
             return False
-        receipt = await self._control_receipt(turn)
-        generation = receipt.execution_generation
-        if receipt.status != "started" or type(generation) is not int:
-            return False
+        generation = snapshot.execution_generation
         # session.steer rechecks the generation under its stream lock. Do not
         # queue a new admission when there is no steerable running owner.
         self.latest = frame
         accepted = await correct(self.connection, self.ref, {
             "text": words, "execution_generation": generation,
         }, verb="steer")
-        return (accepted["status"] == "queued" and accepted["authority_epoch"] == self.term
-                and accepted["execution_generation"] == generation)
+        return (accepted["status"] == "queued" and accepted["authority_epoch"] == snapshot.authority_epoch
+                and accepted["execution_generation"] == generation and accepted["text"] == words)
 
     async def submit(self, stamp, text, *, frame):
         """Only the server's closed evidence can call this, never a socket payload."""
@@ -221,6 +317,7 @@ class Chat:
         key = f"duplex-{self.epoch}-{origin}"
         first = self.latest == -1
         self.latest = frame
+        self._prepared = None
         turn = self.current = Turn(self.epoch, origin, key)
         payload = {
             "text": value, "surface": "voice-live",
@@ -239,18 +336,41 @@ class Chat:
         return self.current
 
     async def wait(self, turn):
-        """Wait for settlement without consuming an answer while the microphone is busy."""
+        """Subscribe before yielding so a concurrent publication cannot be lost."""
         self._check_live(turn)
-        owner = self.owner
-        receipt = await owner.receipt(self.actor, self.ref, turn.admission)
-        if receipt.status in ("queued", "started"):
-            # Share the canonical delivery waiter; a stopped microphone must
-            # not cancel settlement, suppress the Chat result or retry a task.
-            waiter = owner.waiters.get(turn.admission)
-            if waiter is None:
-                waiter = owner.waiters[turn.admission] = asyncio.get_running_loop().create_future()
+        owner, key = self.owner, turn.admission
+        waiter = owner.waiters.get(key)
+        created = waiter is None
+        if created:
+            waiter = owner.waiters[key] = asyncio.get_running_loop().create_future()
+        observing = False
+        try:
+            receipt = await asyncio.to_thread(owner.published_receipt, self.actor, self.ref, key)
+            observing = receipt.status in ("queued", "started")
+        finally:
+            if not observing and created and owner.waiters.get(key) is waiter:
+                owner.waiters.pop(key)
+        if observing:
+            # The observer can stop while the owner's delivery remains live.
             await asyncio.shield(waiter)
-            self._check_live(turn)
+        self._check_live(turn)
+
+    async def answer_current(self, turn):
+        """Keep the execution fence while an earlier acknowledgement drains."""
+        prepared = self._prepared
+        if not prepared or turn is not prepared[0] or self.epoch != turn.epoch or not self.active():
+            return False
+        self.verify()
+        handle = await self.owner.resolve(self.actor, self.ref)
+        return (self._prepared is prepared and handle.execution_generation == prepared[1]
+                and self.epoch == turn.epoch and self.active())
+
+    async def release_answer(self, turn):
+        """Consume the exact prepared result only at the start of its generation."""
+        current = await self.answer_current(turn)
+        if self._prepared and self._prepared[0] is turn:
+            self._prepared = None
+        return current
 
     async def answer(self, turn):
         """Read the authoritative result and current generation at playback time."""
@@ -258,14 +378,14 @@ class Chat:
             return None
         self._check_live(turn)
         owner = self.owner
-        receipt = await owner.receipt(self.actor, self.ref, turn.admission)
+        receipt = await asyncio.to_thread(owner.published_receipt, self.actor, self.ref, turn.admission)
         self._check_live(turn)
         if (receipt.status != "terminal" or receipt.outcome != "completed"
                 or receipt.ref != self.ref or receipt.authority_epoch != self.term
                 or type(receipt.execution_generation) is not int):
             self.invalidate()
             return None
-        row = get_session_admission(owner.db, admission_id=turn.admission)
+        row = await asyncio.to_thread(get_session_admission, owner.db, admission_id=turn.admission)
         handle = await owner.resolve(self.actor, self.ref)
         self._check_live(turn)
         self.invalidate()
@@ -276,13 +396,18 @@ class Chat:
                 or row["outcome"] != "completed" or row["generation"] != receipt.execution_generation
                 or handle.execution_generation != receipt.execution_generation):
             return None
-        saved = admission_result(owner.db, turn.admission)
+        saved = await asyncio.to_thread(admission_result, owner.db, turn.admission)
+        if self.epoch != turn.epoch or not self.active() or self.current is not None:
+            return None
+        self.verify()
         result = (saved or {}).get("result") or {}
         if (result.get("failed") or result.get("error") or result.get("interrupted")
                 or result.get("completed") is False):
             return None
         try:
-            return trusted_text(result.get("final_response"))
+            words = trusted_text(result.get("final_response"))
+            self._prepared = (turn, receipt.execution_generation)
+            return words
         except ValueError:
             # Full content remains accessible in Chat. Never crop an answer.
             return None

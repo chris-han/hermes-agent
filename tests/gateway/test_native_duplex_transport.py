@@ -70,6 +70,9 @@ class Owner:
         self.requests.append((stamp, words, frame))
         return SimpleNamespace(origin=stamp[2])
 
+    async def control_snapshot(self, target):
+        return target
+
     async def wait(self, turn):
         self.waiting.set()
         await self.done.wait()
@@ -77,6 +80,11 @@ class Owner:
     async def answer(self, turn):
         assert self.done.is_set()
         return "trusted answer"
+
+    async def answer_current(self, turn):
+        return self.active()
+
+    release_answer = answer_current
 
     async def send_json(self, message):
         self.sent.append(message)
@@ -172,7 +180,7 @@ async def test_current_complete_evidence_to_one_protected_response_and_exact_cut
     await stream.flush()
     assert host.requests == [([2, 10, 23], "native task", 24)]
     assert host.calls[-1] == ("interaction_result", dict(text="trusted answer", origin=23, status="done"))
-    host.frames[25][0].update(started=1, audio=[1, 0])
+    host.frames[25][0].update(started=1, result_origin=23, audio=[1, 0])
     host.frames[25] = host.frames[25][0], bytes(PLAY_BYTES)
     await stream.audio(packet(25))
     assert host.sent[-1] == struct.pack("<II", 1, 0) + bytes(PLAY_BYTES)

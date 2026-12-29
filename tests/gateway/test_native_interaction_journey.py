@@ -33,6 +33,8 @@ class SyntheticInteraction(Native):
         if len(args) >= 2:  # Thinker epoch, not the synthetic Talker
             self.frame_id = 0
         super().start(*args)
+    def interaction_progress(self, origin):
+        self.calls.append(("progress", origin))
     def enable_interaction(self, *, delegate_enabled=False):
         self.calls.append(("enable", delegate_enabled))
     def interaction_step(self, *args, **kwargs):
@@ -60,22 +62,75 @@ class SyntheticInteraction(Native):
         return "Local answer."
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("valid_delegate", [True, False])
-async def test_native_local_audio_while_hermes_work_is_pending(tmp_path, monkeypatch, valid_delegate):
+async def _voice_owner(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(run, "_load_gateway_config", lambda: {"platform_toolsets": {"cli": []}})
     store = SessionStore(tmp_path / "sessions", GatewayConfig())
     runner = SimpleNamespace(session_store=store, _session_db=store._db, adapters={}, _draining=False,
                              _adapter_for_source=lambda source: None, _cached_agent_for=lambda route: None)
     owner = await initialize_session_authority(runner, profile_id="p", instance_id="current")
-    db = owner.db
     actor = Principal("human", "p", frozenset({"session:create", "session:read", "session:submit"}), "voice")
     ref = create_local_session(owner, actor, dict(request_id="mic", source="gui", cwd=str(tmp_path),
                                                    model="thinking-model", toolsets=[]))
     owner.sessions[ref.session_id].subscribers["window"] = replace(actor, transport_id="desktop")
     owner._schedule = lambda ref: None
     route = Chat(SimpleNamespace(actor=actor, native_owner=True, authority=owner), ref)
+    return owner, route, ref
+
+
+@pytest.mark.asyncio
+async def test_committed_result_presentation_is_per_admission_and_survives_reconnect(tmp_path, monkeypatch):
+    import json
+    from gateway.native_duplex.playback import Playback
+    from gateway.session_results import admission_result
+
+    owner, route, ref = await _voice_owner(tmp_path, monkeypatch)
+    db = owner.db
+    try:
+        route.start("original", "en")
+        turns = []
+        for index, status in enumerate(["interrupted", "playing"]):
+            start = index * 35 + 1
+            end = start + 22
+            turn = await route.submit([start, start + 9, end], "Please calculate.", frame=end+1)
+            turns.append(turn)
+            record = Playback(end, index+1, "result", queued=7680, played=3000, clock=True,
+                              audible=True, state=status).snapshot(route.epoch)
+            with pytest.raises(PermissionError):
+                await route.stage_dialogue(end, playback=record)
+            started = claim_session_input(db, epoch=owner.epoch, session_id=ref.session_id)
+            settle_session_input(db, epoch=owner.epoch, admission_id=started["admission_id"],
+                                 generation=started["generation"], outcome="completed",
+                                 result={"result": {"final_response": "Two.", "messages": []}, "usage": {}})
+            assert await route.answer(turn) == "Two."
+            with pytest.raises(PermissionError):
+                await route.stage_dialogue(end, playback={**record, "epoch": "other"})
+            await route.stage_dialogue(end, playback=record, close=(index == 0))
+            await route.stage_dialogue(end, playback=record, close=(index == 0))
+            assert admission_result(db, turn.admission)["result"]["final_response"] == "Two."
+        route.end()
+        reconnected = Chat(route.connection, route.ref)
+        reconnected.start("next", "en")
+        receipts = [json.loads(value) for _, value in db.list_meta_prefix(route.dialogue_history.delivery)]
+        assert len(receipts) == 2
+        assert {r["admission"] for r in receipts} == {turn.admission for turn in turns}
+        assert {(r["origin"], r["generation"], r["state"]) for r in receipts} == {
+            (23, 1, "interrupted"), (58, 2, "playing")}
+        assert reconnected.dialogue_history.last_delivery()["state"] == "incomplete"
+        assert await reconnected.project_dialogue() == 0 and not reconnected.dialogue_history.pending()
+        history = reconnected.history()
+        assert '"playback":"incomplete"' in history
+        assert not any(t.admission in history for t in turns)
+        assert len(list_session_admissions(db, session_id=ref.session_id, pending_only=False)) == 2
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("valid_delegate", [True, False])
+async def test_native_local_audio_while_hermes_work_is_pending(tmp_path, monkeypatch, valid_delegate):
+    owner, route, ref = await _voice_owner(tmp_path, monkeypatch)
+    db = owner.db
     # First utterance closes at 20, native Thinker proposes work at 21.
     # Next utterance closes at 44, local sentence at 45.
     model = SyntheticInteraction({21: TOOL_OPEN, 45: START, 46: END},
@@ -144,13 +199,22 @@ async def test_native_local_audio_while_hermes_work_is_pending(tmp_path, monkeyp
         if valid_delegate:
             assert rows()[0]["status"] == "started" and not stream.response.done()
 
+        observation = dict(scope, type="voice.presentation", generation=1, queuedSamples=7680,
+                           playedSamples=1600, deviceClock=True, audible=True, state="playing")
+        await stream.control(observation, "en")
         for _ in range(4):
             await frame(SPEECH)
         assert ("voice.yield", 1) in events
+        await stream.control(dict(observation, state="interrupted", playedSamples=2180), "en")
+        await stream.writer.join()
         old_count = len(audio)
         if valid_delegate:
             staged = [item for _, item in route.dialogue_history.pending()]
             assert any(item['user'] is None and item['assistant'] == 'Local answer.' for item in staged)
+            assert staged[-1]["playback"]["state"] == "interrupted"
+            assert staged[-1]["playback"]["origin"] == 44
+            assert staged[-1]["playback"]["generation"] == 1
+            assert '"playback":"interrupted"' in route.history()
             # The running Hermes writer still owns the canonical transcript.
             assert route.dialogue_history.project() == 0
         for _ in range(13):
@@ -170,7 +234,14 @@ async def test_native_local_audio_while_hermes_work_is_pending(tmp_path, monkeyp
             assert len(audio) == old_count and events.count(("voice.reply", 1)) == 1
         from gateway.session_local_recovery import local_history
         assert model.frame_id == stream.sequence
+        await stream.writer.join()
         history = local_history(owner, ref)
+        delivered = next(row for row in history if row.get("content") == "Local answer.")
+        metadata = delivered["display_metadata"]["native_playback"]
+        assert metadata["epoch"] == stream.epoch and metadata["origin"] == 44
+        assert metadata["state"] == "interrupted" and metadata["played_samples"] == 2180
+        reconnected = Chat(route.connection, ref)
+        assert '"playback":"interrupted"' in reconnected.history()
         assert not any(row.get('role') == 'user' for row in history)
         assert sum(row.get('content') == 'Local answer.' for row in history) == 1
         assert route.dialogue_history.project() == 0
@@ -199,7 +270,9 @@ async def test_cold_owner_recovers_unclosed_local_receipt_without_duplicate_or_p
     route.start("cold-native-epoch", "en")
     try:
         await route.stage_dialogue(15, user="Original local question")
-        await route.stage_dialogue(15, assistant="Local answer")
+        from gateway.native_duplex.playback import Playback
+        observation = Playback(15, 1, "direct", queued=7680, played=400, state="playing")
+        await route.stage_dialogue(15, assistant="Local answer", playback=observation.snapshot(route.epoch))
         runner._native_voice = SimpleNamespace(lease=object())
         assert project_owner_idle(owner, ref, actor) == 0  # Current live voice owns this unclosed record.
         assert not local_history(owner, ref)
@@ -219,6 +292,8 @@ async def test_cold_owner_recovers_unclosed_local_receipt_without_duplicate_or_p
             ("user", "Original local question"), ("assistant", "Local answer")]
         assert project_owner_idle(owner, ref, actor) == 0
         assert not route.dialogue_history.pending()
+        assert rows[1]["display_metadata"]["native_playback"]["state"] == "incomplete"
+        assert '"playback":"incomplete"' in route.history()
         assert not list_session_admissions(db, session_id=ref.session_id, pending_only=False)
 
         # A second canonical session on the same owner/profile cannot inherit
