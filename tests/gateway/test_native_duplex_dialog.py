@@ -13,6 +13,7 @@ def test_result_inserts_each_real_token_only_once_across_packed_batches(size):
 
     brain = object.__new__(Thinker)
     brain.position, brain.offset = 136, 100
+    brain.progress_slots = []
     brain.freq = np.ones(64, dtype="<f4")
     brain.embed = np.arange(size)
     brain.fusion = SimpleNamespace(i={"history": "window"})
@@ -75,3 +76,46 @@ def test_acoustic_yield_uses_the_original_states_without_loading_a_lexical_propo
     assert calls == [("dense", dense), ("hidden", hidden), ("feed", False, 36),
                      ("run",), ("history", history)]
     assert brain.physical == 37
+
+
+def test_pending_slots_hide_from_answers_and_partial_or_foreign_controls():
+    brain = object.__new__(Thinker)
+    brain.offset, brain.keep, brain.position = 10, 5, 36
+    brain.progress_slots = [(1, 12, 18), (2, 20, 23), (3, 27, 31)]
+    for origin in (None, 1, 2, 3, 4):
+        mask = np.zeros((1, 1, 2, 38), dtype="<f4")
+        brain.control_origin = origin
+        brain._mask_progress(mask)
+        expected = np.zeros_like(mask)
+        # The first event has slid partly out of the retained window.
+        expected[..., 5:8] = -np.inf
+        if origin != 2:
+            expected[..., 10:13] = -np.inf
+        if origin != 3:
+            expected[..., 17:21] = -np.inf
+        np.testing.assert_array_equal(mask, expected)
+
+
+def test_progress_keeps_the_physical_fusion_history_and_hides_task_text():
+    class History:
+        def __init__(self, value):
+            self.value = value
+
+        def copy(self, other):
+            self.value = other.value
+
+    brain = object.__new__(Thinker)
+    brain.offset, brain.position = 30, 100
+    brain.fusion = SimpleNamespace(i={"history": History("acoustic")})
+    brain.tool_history = History(None)
+    brain.progress_slots = []
+
+    def insert(body):
+        assert body == "progress\nsubmitted"
+        brain.position += 6
+        brain.fusion.i["history"].value = "status"
+
+    brain._interaction_event = insert
+    brain.interaction_progress(42)
+    assert brain.fusion.i["history"].value == "acoustic"
+    assert brain.progress_slots == [(42, 130, 136)]

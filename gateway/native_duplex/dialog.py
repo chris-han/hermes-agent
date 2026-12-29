@@ -130,6 +130,8 @@ class Thinker:
         if history:
             scene = self.encode(history)
             ids = [*ids[:-1], *_SCENE_SEPARATOR, *scene[-256:], END]
+        self.progress_slots = []
+        self.control_origin = None
         self.keep = len(ids)
         self.tool_start = None
         self.position = self.physical = self.offset = 0
@@ -146,14 +148,30 @@ class Thinker:
             raise ValueError("invalid native result role")
         self._prefill(ids)
 
-    def interaction_progress(self, task):
-        """Track the accepted work in the checkpoint's native, silent tool role."""
-        self._interaction_event("progress\n" + task)
+    def interaction_progress(self, origin):
+        """Keep a silent submission marker for one correlated control decision."""
+        # A normal tool message makes short questions sound like a request to
+        # answer the previous task. Reuse the now idle speculative tool buffer.
+        self.control_origin = None
+        start = self.position + self.offset
+        self.tool_history.copy(self.fusion.i["history"])
+        self._interaction_event("progress\nsubmitted")
+        self.fusion.i["history"].copy(self.tool_history)
+        self.progress_slots.append((origin, start, self.position + self.offset))
+
+    def _mask_progress(self, mask):
+        # Absolute intervals slide with the existing KV window. A partial
+        # marker stays hidden even if its original task is still active.
+        first = self.keep + self.offset
+        for origin, start, end in self.progress_slots:
+            if origin != self.control_origin or start < first:
+                mask[..., max(first, start) - self.offset:end - self.offset] = -np.inf
 
     def interaction_result(self, spoken, status):
         """Insert the checkpoint's real tool-result role, not a forced spoken answer."""
         if status not in ("done", "failed", "stopped"):
             raise ValueError("invalid native result control")
+        self.control_origin = None
         self._interaction_event("result " + status + "\n" + spoken)
         return self.encode(spoken)
 
@@ -169,6 +187,7 @@ class Thinker:
             pair.insert(self.scratch, self.keep, count)
         self.offset += old - self.keep
         self.position = self.keep + count
+        self.progress_slots = [slot for slot in self.progress_slots if slot[2] > self.keep + self.offset]
 
     def _prefill(self, ids):
         for start in range(0, len(ids), 64):
@@ -188,6 +207,8 @@ class Thinker:
         angle = np.concatenate((phase, phase), axis=1)[:, None, :]
         mask = np.full((1, 1, width, _CONTEXT + width), -np.inf, "<f4")
         mask[:, :, :, :self.position] = 0.
+        if self.progress_slots:
+            self._mask_progress(mask)
         mask[:, :, :, _CONTEXT:] = np.triu(np.full((width, width), -np.inf, "<f4"), k=1)
         net.feed(sin=bf16(np.sin(angle)), cos=bf16(np.cos(angle)), mask=mask)
         net.i["x"].copy(x, offset=off * _ROW_BYTES, size=width * _ROW_BYTES)
@@ -281,10 +302,12 @@ class Thinker:
         self.position = position
         self.fusion.i["history"].copy(self.tool_history)
 
-    def interaction_step(self, token, yielded, closed, dense, *, pad_bias=0.0, delegate_enabled=False):
+    def interaction_step(self, token, yielded, closed, dense, *, pad_bias=0.0, delegate_enabled=False,
+                         control_origin=None):
         """One physical native frame, genuine lexical and independent yield outputs."""
         if self.lexical is None or dense is None:
             raise RuntimeError("native interaction not enabled")
+        self.control_origin = control_origin
         self.tool_start = None
         x = self._advance(token, yielded, closed, dense)
         score = self._observe_yield(x, closed)
@@ -296,7 +319,7 @@ class Thinker:
         if dense is None:
             raise ValueError("missing native acoustic position")
         # A yield or deferred physical input makes an interrupted call final.
-        self.tool_start = None
+        self.control_origin = self.tool_start = None
         return self._observe_yield(self._advance(token, yielded, closed, dense), closed)
 
     def _observe_yield(self, x, closed):

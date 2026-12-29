@@ -69,7 +69,7 @@ class Conversation:
         self.words = None
         self.direct_text = ""
         self.direct_stream = self.suppressed = self.resuming = False
-        self.resumed_origin = None
+        self.progress_origin = self.resumed_origin = None
         self.origin = self.delegate_proposal = self.delegate_origin = self.delegate_result = None
         self.playing = self.next_audio = None
         self.generation = self.index = 0
@@ -90,7 +90,7 @@ class Conversation:
         # An acoustic cut preserves the incoming correction. An explicit Stop
         # also withdraws the fragment already in the microphone queue.
         self.suppressed = self.turn.active and not barge
-        self.resumed_origin = None
+        self.progress_origin = self.resumed_origin = None
         self.resuming = barge and (self.resuming or self.delegate_origin is not None)
         self.origin = self.delegate_proposal = self.delegate_origin = self.delegate_result = None
         self.talker.cancel()
@@ -116,7 +116,7 @@ class Conversation:
         """Register the one proposal emitted at this frame, never client text."""
         if (not self.active or self.turn.active or self.delegate_origin is not None
                 or type(origin) is not int or type(frame) is not int
-                or self.delegate_proposal is None or self.delegate_proposal[:2] != (origin, frame)
+                or self.delegate_proposal != (origin, frame)
                 or frame != self.turn.sequence - 1):
             return False
         self.delegate_origin = origin
@@ -129,12 +129,17 @@ class Conversation:
                 or proposal is None or proposal[0] != origin or self.delegate_result is not None):
             return False
         self.delegate_proposal = None
-        self.thinker.interaction_progress(proposal[2])
+        self.thinker.interaction_progress(origin)
+        self.progress_origin = origin
         return True
 
     def receive_delegate_result(self, origin, text, status="done"):
-        if (not self.active or type(origin) is not int or origin != self.delegate_origin
-                or self.delegate_result is not None or status not in ("done", "failed", "stopped")):
+        if not self.active or type(origin) is not int or status not in ("done", "failed", "stopped"):
+            return False
+        # A new utterance can defer the result to Chat before settlement.
+        if origin == self.progress_origin:
+            self.progress_origin = None
+        if origin != self.delegate_origin or self.delegate_result is not None:
             return False
         self.delegate_result = (trusted_text(text), status)
         self.delegate_proposal = None
@@ -191,7 +196,7 @@ class Conversation:
 
     def _local_delegate(self, event, sequence):
         if event.proposal.kind == "task":
-            self.delegate_proposal = (self.origin.completed, sequence, event.proposal.text)
+            self.delegate_proposal = (self.origin.completed, sequence)
 
     def _local_rejected(self, _event, sequence):
         self.direct_text = ""
@@ -290,6 +295,8 @@ class Conversation:
 
     def _onset(self, sequence):
         self.resumed_origin = None
+        if self.delegate_origin is None:
+            self.progress_origin = None
         if sequence - self.turn.last >= _REPRIME_GAP:
             self.listener.reprime()
         if self.dialogue.call is not None:
@@ -368,10 +375,14 @@ class Conversation:
         # The checkpoint can split an acknowledgment and tool message. Give only
         # the same resumed turn's single follow-up the normal opening bias.
         continuation = follow_up and self.resumed_origin == self.origin.completed
-        bias = -3.5 if resume else -1.5
+        in_window = 10 <= quiet <= 38
+        control = self.progress_origin if continuation and in_window else None
+        if follow_up or (opening and quiet > 38):
+            self.progress_origin = None
+        bias = -3.5 if resume or control is not None else -1.5
         choice, score = self.thinker.interaction_step(
-            *self.dialogue.input(), dense, delegate_enabled=True,
-            pad_bias=bias if (opening or continuation) and 10 <= quiet <= 38 else 0.)
+            *self.dialogue.input(), dense, delegate_enabled=True, control_origin=control,
+            pad_bias=bias if (opening or continuation) and in_window else 0.)
         token = choice.token
         if not writing:
             if not (opening or follow_up) or token not in (START, TOOL_OPEN):

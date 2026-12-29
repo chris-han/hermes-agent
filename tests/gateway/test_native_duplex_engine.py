@@ -83,7 +83,7 @@ def test_only_one_reply_for_an_acoustic_turn_no_stale_retry():
 
 def test_only_the_accepted_current_proposal_can_add_one_progress_event():
     c, model = conversation({21: TOOL_OPEN})
-    model.interaction_progress = lambda text: model.calls.append(("progress", text))
+    model.interaction_progress = lambda origin: model.calls.append(("progress", origin))
     input_turn(c)
     c.ingest(21, SILENCE)
     assert not c.receive_delegate_progress(20)
@@ -95,7 +95,7 @@ def test_only_the_accepted_current_proposal_can_add_one_progress_event():
     assert not c.take_delegate(20, 21)
     assert c.receive_delegate_result(20, "done")
     assert not c.receive_delegate_progress(20)
-    assert [row for row in model.calls if row[0] == "progress"] == [("progress", "Look it up")]
+    assert [row for row in model.calls if row[0] == "progress"] == [("progress", 20)]
 
 
 @pytest.mark.parametrize("cut", ["abort", "end", "onset", "settled"])
@@ -540,4 +540,38 @@ def test_resumed_follow_up_is_a_single_scored_choice_on_the_same_completed_turn(
     assert not c.take_delegate(origin, close + 1)
     assert not c.ingest(close + 2, SILENCE).interaction
     assert observed[-1] == 0
+    c.end()
+
+
+@pytest.mark.parametrize("cut", ["live", "settled", "newer", "stop", "expired"])
+def test_only_one_follow_up_can_read_a_pending_submission(cut):
+    c, model = conversation({21: TOOL_OPEN})
+    model.interaction_progress = lambda origin: None
+    input_turn(c)
+    c.ingest(21, SILENCE)
+    assert c.take_delegate(20, 21) and c.receive_delegate_progress(20)
+    input_turn(c)
+    if cut == "settled":
+        # The result is already deferred to Chat but the status must retire.
+        assert not c.receive_delegate_result(20, "late")
+    if cut in ("newer", "stop"):
+        if cut == "stop":
+            c.abort()
+        input_turn(c)
+    opening = c.turn.sequence
+    close = opening + (26 if cut == "expired" else 1)
+    model.predictions.update({opening: START, close: END})
+    observed = []
+    predict = model.interaction_step
+
+    def observe(*args, **kwargs):
+        observed.append((model.frame_id, kwargs.get("control_origin"), kwargs["pad_bias"]))
+        return predict(*args, **kwargs)
+
+    model.interaction_step = observe
+    for i in range(opening, close + 4):
+        c.ingest(i, SILENCE)
+    assert [row for row in observed if row[1] is not None] == (
+        [(close + 1, 20, -3.5)] if cut == "live" else []
+    )
     c.end()
