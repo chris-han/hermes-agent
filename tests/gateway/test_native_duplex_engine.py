@@ -459,3 +459,51 @@ def test_repeat_is_unchanged_outside_an_abandoned_audible_proposal(mode):
     events = [Event("header", generation), Event("reply_text", generation, delta=phrase)]
     assert "".join(e.delta for e in c.speech.present(events)) == phrase
     c.end()
+
+
+@pytest.mark.parametrize("mode", ["correct", "decline", "local", "new-speech", "stop", "late", "strong-pad"])
+def test_resumed_follow_up_is_a_single_scored_choice_on_the_same_completed_turn(mode):
+    from types import SimpleNamespace
+
+    c, model = conversation({21: TOOL_OPEN} if mode != "local" else {})
+    input_turn(c)
+    if mode != "local":
+        c.ingest(21, SILENCE)
+        assert c.take_delegate(20, 21)
+        assert input_turn(c)[-1].complete.completed == 42
+    origin = c.origin.completed
+    opening = c.turn.sequence
+    close = opening + (26 if mode == "late" else 1)
+    model.predictions.update({opening: START, close: END})
+    observed = []
+    predict = model.interaction_step
+
+    def choose(*args, **kwargs):
+        bias = kwargs["pad_bias"]
+        observed.append(bias)
+        if model.frame_id == close + 1:
+            # Only an ambiguous native START can benefit. A strong PAD stays silent.
+            margin = 8.25 if mode == "strong-pad" else 1.0
+            model.predictions[model.frame_id] = START if margin + bias < 0 else PAD
+        return predict(*args, **kwargs)
+
+    def first_word(*, tool_only=False, **_):
+        return SimpleNamespace(token=TOOL_OPEN if tool_only and mode != "decline" else 25)
+
+    model.interaction_step = choose
+    model.interaction_header = first_word
+    for i in range(opening, close + 1):
+        c.ingest(i, SILENCE)
+    if mode == "stop":
+        c.abort()
+    frame = c.ingest(close + 1, SPEECH if mode == "new-speech" else SILENCE)
+    eligible = mode in {"correct", "decline", "strong-pad"}
+    assert observed[0] == (-1.5 if mode == "local" else -3.5)
+    assert observed[-1] == (-1.5 if eligible else 0)
+    proposals = [v for v in frame.interaction if v.kind == "delegate_proposal"]
+    assert len(proposals) == int(mode == "correct")
+    assert c.take_delegate(origin, close + 1) is (mode == "correct")
+    assert not c.take_delegate(origin, close + 1)
+    assert not c.ingest(close + 2, SILENCE).interaction
+    assert observed[-1] == 0
+    c.end()

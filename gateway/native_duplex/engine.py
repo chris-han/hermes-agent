@@ -69,6 +69,7 @@ class Conversation:
         self.words = None
         self.direct_text = ""
         self.direct_stream = self.suppressed = self.resuming = False
+        self.resumed_origin = None
         self.origin = self.delegate_proposal = self.delegate_origin = self.delegate_result = None
         self.playing = self.next_audio = None
         self.generation = self.index = 0
@@ -89,6 +90,7 @@ class Conversation:
         # An acoustic cut preserves the incoming correction. An explicit Stop
         # also withdraws the fragment already in the microphone queue.
         self.suppressed = self.turn.active and not barge
+        self.resumed_origin = None
         self.resuming = barge and (self.resuming or self.delegate_origin is not None)
         self.origin = self.delegate_proposal = self.delegate_origin = self.delegate_result = None
         self.talker.cancel()
@@ -275,6 +277,7 @@ class Conversation:
         return PAD, score, started
 
     def _onset(self, sequence):
+        self.resumed_origin = None
         if sequence - self.turn.last >= _REPRIME_GAP:
             self.listener.reprime()
         if self.dialogue.call is not None:
@@ -350,14 +353,19 @@ class Conversation:
         # Resume only a substantial new turn after a background request.
         # Bias against PAD, never force a token or retry an expired origin.
         resume = opening and self.resuming and self.origin.voiced >= 8
+        # The checkpoint can split an acknowledgment and tool message. Give only
+        # the same resumed turn's single follow-up the normal opening bias.
+        continuation = follow_up and self.resumed_origin == self.origin.completed
         bias = -3.5 if resume else -1.5
         choice, score = self.thinker.interaction_step(
             *self.dialogue.input(), dense, delegate_enabled=True,
-            pad_bias=bias if opening and 10 <= quiet <= 38 else 0.)
+            pad_bias=bias if (opening or continuation) and 10 <= quiet <= 38 else 0.)
         token = choice.token
         if not writing:
             if not (opening or follow_up) or token not in (START, TOOL_OPEN):
                 token = PAD
+            if follow_up or opening:
+                self.resumed_origin = self.origin.completed if resume and token == START else None
             if opening and (quiet > 38 or token != PAD):
                 self.resuming = False
             if quiet > 38 and not follow_up:
