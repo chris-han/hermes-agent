@@ -308,6 +308,11 @@ def get_auxiliary_models(profile: Optional[str] = None):
             # Inside the scope on purpose: plugin discovery and the resolver key on the same
             # context-local home, so profile B's rows come from B's plugins and B's config.
             plugin_tasks = _plugin_aux_tasks()
+            from gateway.native_duplex.post_route import projection as post_transcription_projection
+            try:
+                transcription, _ = post_transcription_projection(cfg.get("stt") or {})
+            except (ValueError, RuntimeError, OSError, ImportError):
+                transcription = None
             effective = {entry["key"]: _get_auxiliary_task_config(entry["key"])
                          for entry in plugin_tasks if entry.get("inherit_from")}
         aux_cfg = cfg.get("auxiliary", {})
@@ -338,7 +343,8 @@ def get_auxiliary_models(profile: Optional[str] = None):
         } for entry in plugin_tasks)
 
         model, provider = _main_model_fields(main_model_cfg)
-        return {"tasks": tasks, "main": {"provider": str(provider or ""), "model": str(model or "")}}
+        return {"tasks": tasks, "main": {"provider": str(provider or ""), "model": str(model or "")},
+                "transcription": transcription}
 
 
 @router.get("/api/model/moa")

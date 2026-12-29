@@ -99,7 +99,7 @@ export function nativeLabel(locale: string, view: NativeAvailability & { canAtta
   const c = nativeCopy(locale)
   const lang = view.language ? ' · ' + c[view.language] : ''
 
-  return c.engine + ' · ' + (view.canAttach ? c.newChat : c.reason[view.warning ?? view.reason]) + lang
+  return (view.displayName || c.engine) + ' · ' + (view.canAttach ? c.newChat : c.reason[view.warning ?? view.reason]) + lang
 }
 
 export function nativeModelLabel(locale: string, view: NativeAvailability & { warning?: 'microphone' | 'overload' }) {
@@ -108,5 +108,5 @@ export function nativeModelLabel(locale: string, view: NativeAvailability & { wa
   const model = view.modelAvailability === 'available' ? c.modelAvailable
     : view.modelAvailability === 'unavailable' ? c.modelUnavailable : c.modelUnknown
 
-  return c.engine + ' · ' + model + ' · ' + c.reason[view.warning ?? view.reason]
+  return (view.displayName || c.engine) + ' · ' + model + ' · ' + c.reason[view.warning ?? view.reason]
 }

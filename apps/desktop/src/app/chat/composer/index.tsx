@@ -97,6 +97,7 @@ import { useStatusDrawer } from './hooks/use-status-drawer'
 import { useSessionStatusPresence } from './hooks/use-status-presence'
 import { shouldConvertPasteToAttachment } from './large-paste'
 import { ActionBadges } from './micro-actions'
+import { NativeTranscriptPanel } from './native-transcript'
 import { NativeVoiceReview } from './native-voice-review'
 import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
 import { PreparedImageRecovery } from './prepared-image-recovery'
@@ -1595,6 +1596,7 @@ export function ChatBar({
                   />
                   <VoicePlaybackActivity />
                   <NativeVoiceReview decide={native.review} view={native.view} />
+                  <NativeTranscriptPanel view={native.view} />
                   {queueEdit && editingQueuedPrompt && <QueuedEditBanner onExit={exitQueuedEdit} />}
                   {attachments.length > 0 && <AttachmentList attachments={attachments} onRemove={onRemoveAttachment} />}
                   <AdaptiveComposer

@@ -15,7 +15,7 @@ from gateway.session_contract import SessionRef
 from gateway.session_controls import AuthorityConnection
 from hermes_state_runtime import RuntimeStoreError
 
-from .assets import MODEL_ID, model_root
+from .assets import MODEL_ID, MODEL_LABEL, model_root
 from .authority import Chat
 from .service import VoiceService
 from .preflight import serve_preflight
@@ -77,6 +77,11 @@ class Availability:
         self.sent = self.next = 0.
         self.last = None
         self.version = None
+        self.ending = False
+        self.post_task = self.post_capture = None
+        self.transcript = None
+        self.next_transcript = 0.
+        self.next_post_heartbeat = 0.
 
     async def refresh(self, *, force=False):
         from hermes_cli.config import get_config_path
@@ -106,12 +111,16 @@ class Availability:
             await stream.event("ended", reason=reason)
         self.language = language
         preparation = getattr(stream.service, "preparation", None) if reason == "starting" else None
-        status = (reason, self.preference, language, model_availability, preparation)
+        if force or now >= self.next_transcript:
+            self.transcript = await asyncio.to_thread(stream.chat.dialogue_history.latest_transcript)
+            self.next_transcript = now + 3
+        status = (reason, self.preference, language, model_availability, preparation, self.transcript)
         if force or status != self.last or now - self.sent >= 3:
             await stream.event("status", ready=reason == "ready", reason=reason, model=MODEL_ID,
                                instance=self.instance, preference=self.preference, language=language,
                                modelAvailability=model_availability, preparation=preparation,
-                               inputHz=16000, outputHz=48000)
+                               inputHz=16000, outputHz=48000, displayName=MODEL_LABEL,
+                               latestTranscript=self.transcript)
             self.sent, self.last = now, status
 
     async def handle(self, message):
@@ -124,20 +133,73 @@ class Availability:
                 await self.refresh(force=True)
                 if self.last[0] != "ready":
                     raise PermissionError("voice unavailable")
+            if control.get("type") == "voice.end":
+                capture = await stream.control(control, self.language)
+                self.ending = True
+                busy = capture is not None and getattr(stream.service, "_post_capture", None) is not None
+                if busy:
+                    capture.clear()
+                    capture = None
+                self.post_capture = capture
+                if capture:
+                    stream.service._post_capture = capture
+                    self.post_task = asyncio.create_task(self.transcribe(capture, time.time()))
+                await stream.event("ended", reason="user", transcriptionPending=capture is not None,
+                                   transcriptionBusy=busy)
+                return
             await stream.control(control, self.language)
+
+    async def transcribe(self, capture, ended_at):
+        """The local voice lease has ended; only a verified scoped text receipt remains."""
+        from gateway.session_runtime_workers import tracked_write
+        from .post_route import configured
+        worker_started = False
+        try:
+            try:
+                _, route = await asyncio.to_thread(configured)
+            except (ValueError, OSError, RuntimeError, ImportError):
+                route = None
+            self.stream.chat.verify()
+            if capture.cancelled.is_set():
+                return None
+            worker_started = True
+            worker = asyncio.create_task(asyncio.to_thread(capture.transcribe, route))
+            try:
+                result = await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                capture.cancelled.set()
+                await asyncio.gather(worker, return_exceptions=True)
+                raise
+            if capture.cancelled.is_set():
+                return None
+            return await tracked_write(self.stream.chat.owner, lambda:
+                self.stream.chat.dialogue_history.save_transcript(capture.epoch, ended_at, result)
+                if not capture.cancelled.is_set() else None)
+        finally:
+            if not worker_started:
+                capture.clear()
+            if getattr(self.stream.service, "_post_capture", None) is capture:
+                self.stream.service._post_capture = None
 
     async def serve(self):
         ws = self.stream.ws
         reader = None
         try:
             while True:
-                await self.refresh()
+                if not self.ending:
+                    await self.refresh()
+                elif not self.post_task:
+                    return
+                else:
+                    self.stream.chat.verify()
                 reader = reader or asyncio.create_task(ws.receive())
                 # A terminal result must not wait for
                 # another 80 ms microphone block. Apply any already received
                 # onset, user stop or disconnect first on this same loop.
                 self.stream.writer.reap()
                 waiting = {reader}
+                if self.post_task:
+                    waiting.add(self.post_task)
                 if self.stream.writer.task:
                     waiting.add(self.stream.writer.task)
                 if self.stream.pending:
@@ -145,15 +207,33 @@ class Availability:
                 done, _ = await asyncio.wait(waiting, timeout=.75, return_when=asyncio.FIRST_COMPLETED)
                 self.stream.writer.reap()
                 if reader not in done:
-                    if done:
+                    if self.post_task and self.post_task in done:
+                        result = self.post_task.result()
+                        await self.stream.event("transcriptionComplete", transcript=result)
+                        return
+                    if self.ending and time.monotonic() >= self.next_post_heartbeat:
+                        self.next_post_heartbeat = time.monotonic() + 3
+                        await self.stream.event("transcribing")
+                    elif done:
                         await self.stream.flush()
                     continue
                 message = reader.result()
                 reader = None
                 if message["type"] == "websocket.disconnect":
                     return
+                if self.ending:
+                    raise ValueError("native session already ended")
                 await self.handle(message)
         finally:
+            if self.post_capture:
+                self.post_capture.cancelled.set()
+                if self.post_task:
+                    if not self.post_task.done():
+                        self.post_task.cancel()
+                    await asyncio.gather(self.post_task, return_exceptions=True)
+                self.post_capture.clear()
+                if getattr(self.stream.service, "_post_capture", None) is self.post_capture:
+                    self.stream.service._post_capture = None
             if reader:
                 reader.cancel()
                 await asyncio.gather(reader, return_exceptions=True)

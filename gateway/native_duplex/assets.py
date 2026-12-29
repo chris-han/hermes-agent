@@ -10,7 +10,8 @@ from pathlib import Path
 
 # This Windows qualification is pinned by the signed Agent payload. The offline
 # file inventory contains no model data or credentials and has no network source.
-MODEL_LABEL = "AmphionLive 4B"
+MODEL_UPSTREAM_NAME = "AmphionLive 4B"
+MODEL_LABEL = "SemantierLive 4B"
 MODEL_ID = "5ddb1997cb6bd430a380294487fcb0b8154d92f280e6e500df7393d5c976e179"
 
 

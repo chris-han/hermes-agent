@@ -36,6 +36,19 @@ class TranscriptionProvider(CatalogProviderBase):
         """
 
     @property
+    def local_pcm_capable(self) -> bool:
+        """Provider can process bounded mono16kHz s16le PCM in memory entirely locally.
+
+        False by default. This is distinct from file-based and live-streaming support.
+        """
+        return False
+
+    def transcribe_pcm(self, pcm: bytearray, *, model: Optional[str] = None,
+                       language: Optional[str] = None) -> dict[str, Any]:
+        """Local-only post-session PCM without disk or external transfer."""
+        raise NotImplementedError(f"{self.name} does not support local PCM transcription")
+
+    @property
     def streaming_capable(self) -> bool:
         """True when :meth:`open_stream_session` can transcribe live 16 kHz mono s16le PCM
         (``stt.streaming``). Default False: only the file-based :meth:`transcribe` is used."""

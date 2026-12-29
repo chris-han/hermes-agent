@@ -1160,6 +1160,8 @@ DEFAULT_CONFIG = {
 
     "stt": {
         "enabled": True,
+        "post_session": True,  # Native End only; bounded in-memory local PCM, no original recording file.
+        "sensevoice": {"model": "sensevoice-small-int8"},
         # Echo the raw transcript of gateway voice messages back as a 🎙️ message.
         "echo_transcripts": True,
         # No seeded "provider" (a stored value is an explicit pick; unset = autodetect): local | groq |

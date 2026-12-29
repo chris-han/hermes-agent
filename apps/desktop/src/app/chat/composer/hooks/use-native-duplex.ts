@@ -149,6 +149,9 @@ export function useNativeDuplex(
     let delay = 1000
     let warning: NativeView['warning']
     let timer: ReturnType<typeof setTimeout>
+    const ending = new Set<LocalVoice>()
+    let latestTranscript: NativeView['latestTranscript']
+    let transcriptionState: NativeView['transcriptionState']
 
     const changed = (view: NativeView) => {
       if (disposed) { return }
@@ -160,7 +163,11 @@ export function useNativeDuplex(
       if (view.active) { warning = undefined }
 
       if (view.reason === 'microphone' || view.reason === 'overload') { warning = view.reason }
-      const next = { key, view: warning && view.ready ? { ...view, warning } : view }
+      if (view.latestTranscript && (!latestTranscript || view.latestTranscript.ended_at >= latestTranscript.ended_at)) {
+        latestTranscript = view.latestTranscript
+      }
+      const nextView = { ...view, latestTranscript, transcriptionState }
+      const next = { key, view: warning && view.ready ? { ...nextView, warning } : nextView }
       latestObserved.current = next
       setObserved(next)
     }
@@ -178,6 +185,15 @@ export function useNativeDuplex(
           const { url, protocols } = nativeDial(fresh, endpoint)
 
           return new WebSocket(url, protocols)
+        },
+        finalized: (transcript, state) => {
+          ending.delete(live)
+          if (disposed) { return }
+          if (transcript && (!latestTranscript || transcript.ended_at >= latestTranscript.ended_at)) {
+            latestTranscript = transcript
+          }
+          transcriptionState = ending.size ? 'pending' : state
+          changed(latestObserved.current?.view ?? inactive('starting'))
         },
         disconnected: reason => {
           if (disposed || owner.current !== live) { return }
@@ -197,7 +213,13 @@ export function useNativeDuplex(
     }
 
     stop.current = () => {
-      owner.current?.close()
+      const previous = owner.current
+      if (previous?.end()) {
+        ending.add(previous)
+        transcriptionState = 'pending'
+      } else {
+        previous?.close()
+      }
       owner.current = null
       clearTimeout(timer)
       changed(inactive('starting'))
@@ -212,6 +234,8 @@ export function useNativeDuplex(
       latestObserved.current = null
       clearTimeout(timer)
       owner.current?.close()
+      for (const live of ending) { live.close() }
+      ending.clear()
       owner.current = null
       stop.current = null
     }

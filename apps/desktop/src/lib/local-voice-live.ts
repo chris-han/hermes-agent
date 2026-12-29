@@ -1,6 +1,7 @@
 import type { DuplexAudio, Playback } from './native-duplex-audio'
 import {
-  acceptNativeStatus, decodeVoicePacket, type NativeAvailability, NativeFrames,
+  acceptNativeStatus, acceptNativeTranscript, decodeVoicePacket, type NativeAvailability, NativeFrames,
+  type NativeTranscript,
   type NativeReason, sameVoiceScope, type VoiceScope
 } from './native-duplex-contract'
 import type { Heard } from './native-duplex-timing'
@@ -19,6 +20,7 @@ export interface NativeView extends NativeAvailability {
   notice?: 'unclear' | 'inChat' | 'delegateSubmitted' | 'delegateRejected' | 'delegateBusy' | 'steerQueued' | 'steerUnavailable'
     | 'taskInChat'
   warning?: 'microphone' | 'overload'
+  transcriptionState?: 'pending' | 'disabled' | 'busy' | 'cancelled'
 }
 
 export function inactive(reason: NativeReason): NativeView {
@@ -37,6 +39,7 @@ interface Options {
   changed(state: NativeView): void
   beforeMicOpen(): Promise<void>
   disconnected?(reason: NativeReason): void
+  finalized?(transcript?: NativeTranscript, state?: NativeView['transcriptionState']): void
 }
 
 /** One socket per scope and Start. Reconnection can only observe availability. */
@@ -51,6 +54,7 @@ export class LocalVoice {
   private playing = false
   private progressTimer?: ReturnType<typeof setTimeout>
   private closed = false
+  private ending = false
   private count = 0
   private instance?: string
   private watchdog?: ReturnType<typeof setTimeout>
@@ -268,6 +272,19 @@ export class LocalVoice {
   }
 
   private message(msg: Record<string, unknown>) {
+    if (this.ending) {
+      if (msg.type === 'voice.ended' && msg.reason === 'user') {
+        if (msg.transcriptionPending !== true) {
+          this.finishEnd(undefined, msg.transcriptionBusy === true ? 'busy' : 'disabled')
+        } else { this.heartbeat() }
+      } else if (msg.type === 'voice.transcribing') {
+        this.heartbeat()
+      } else if (msg.type === 'voice.transcriptionComplete') {
+        const transcript = acceptNativeTranscript(msg.transcript)
+        this.finishEnd(transcript, transcript ? undefined : 'cancelled')
+      }
+      return
+    }
     if (msg.type === 'voice.status') {
       this.status(msg)
 
@@ -401,10 +418,10 @@ export class LocalVoice {
     try {
       await this.options.beforeMicOpen()
 
-      if (this.closed) { return }
+      if (this.closed || this.ending) { return }
       await audio.open(pcm => this.capture(pcm), reason => this.disconnect(reason ?? 'microphone'))
 
-      if (this.closed) { return }
+      if (this.closed || this.ending) { audio.close(); return }
       window.hermesDesktop?.logLine?.('[native-voice-start] capture-open durationMs=' + Math.round(performance.now() - started))
       this.update({ phase: 'listening', capturing: true })
     } catch {
@@ -483,14 +500,35 @@ export class LocalVoice {
 
   private disconnect(reason: NativeReason) {
     if (this.closed) { return }
+    if (this.ending) { this.finishEnd(undefined, 'cancelled'); return }
     this.shutdown()
     this.view = inactive(reason)
     this.options.changed(this.view)
     this.options.disconnected?.(reason)
   }
 
+  /** Deliberate session End only; unlike cleanup or reply abort, keep the
+   * signed socket for its independently scoped finalization receipt. */
+  end(): boolean {
+    if (this.closed || this.ending || !this.view.active) { return false }
+    this.cut()
+    if (!this.send('end')) { return false }
+    this.ending = true
+    this.device?.close()
+    this.update({ active: false, capturing: false, phase: 'idle', transcriptionState: 'pending' })
+    this.heartbeat()
+    return true
+  }
+
+  private finishEnd(transcript?: NativeTranscript, state?: NativeView['transcriptionState']) {
+    if (this.closed) { return }
+    this.shutdown()
+    this.options.finalized?.(transcript, state)
+  }
+
   close() {
     if (this.closed) { return }
+    if (this.ending) { this.finishEnd(undefined, 'cancelled'); return }
     this.cut()
     this.shutdown()
   }

@@ -33,6 +33,7 @@ class VoiceStream:
         self.language = self.epoch = self.stamp = self.review = self.response = None
         self.delegation_counts = dict(proposals=0, delegateSubmitted=0, delegateRejected=0, delegateBusy=0)
         self.writer = ReceiptWriter(chat)
+        self.capture = None
         self.terminal = self.playback = self.history_origin = None
         self.offer_after = self.control_hint = None
         self._settlement = asyncio.Lock()
@@ -99,6 +100,8 @@ class VoiceStream:
                 playback.drain_pending and msg["state"] == "drained"):
             return
         first = playback.observe(msg, sent=self.index, finished=self.finished)
+        if self.capture:
+            self.capture.presentation(playback)
         if first:
             await self.service.call(self.client, "presented", generation=generation)
         self._stage_history(close=playback.cut)
@@ -111,6 +114,9 @@ class VoiceStream:
                 self._stage_history(close=True)
             await self.writer.join()
         finally:
+            if self.capture:
+                self.capture.clear()
+                self.capture = None
             if self.epoch is not None:
                 logging.getLogger(__name__).info("Local voice delegation counts %s", self.delegation_counts)
             self.epoch = None
@@ -136,6 +142,12 @@ class VoiceStream:
             raise PermissionError("voice already in use")
         self.chat.start(epoch, language)
         self.epoch, self.language = epoch, language
+        # A config read only; no loading or availability check of any STT model
+        # can make native conversation startup depend on transcription.
+        from .post_route import capture_enabled
+        if await asyncio.to_thread(capture_enabled):
+            from .post_transcription import PostCapture
+            self.capture = PostCapture(epoch)
         logging.getLogger(__name__).info("Native voice epoch ready duration_ms=%d", (perf_counter_ns() - started) // 1000000)
         await self.event("started", language=language)
 
@@ -152,6 +164,15 @@ class VoiceStream:
         if op == "voice.start" and not extra:
             return await self._start(language)
         self._require_live()
+        if op == "voice.end" and not extra:
+            capture, self.capture = self.capture, None
+            try:
+                await self.stop()
+            except BaseException:
+                if capture:
+                    capture.clear()
+                raise
+            return capture
         if extra == {"frame"}:
             if op == "voice.reviewCancel":
                 return await self._review_cancel(msg["frame"])
@@ -380,6 +401,8 @@ class VoiceStream:
         result, block = await self.service.call(self.client, "listen", packet[4:], frame=self.sequence)
         if result["frame"] != self.sequence:
             raise ValueError("foreign microphone response")
+        if self.capture:
+            self.capture.mic(self.sequence, packet[4:])
         self.sequence += 1
         if self.sequence == 1:
             logging.getLogger(__name__).info("Native voice first microphone frame processed")
@@ -500,4 +523,6 @@ class VoiceStream:
         if not self.playing or pair != [self.generation, self.index] or len(block) != PLAY_BYTES:
             raise ValueError("unexpected native playback")
         await self.ws.send_bytes(_OUTPUT.pack(*pair) + block)
+        if self.capture:
+            self.capture.output(self.generation, self.index, self.sequence, block)
         self.index += 1

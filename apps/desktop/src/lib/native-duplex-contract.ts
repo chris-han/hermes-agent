@@ -22,7 +22,52 @@ export interface NativeAvailability {
   preparation?: NativePreparation
   language: NativeVoiceLanguage | null
   preference: NativeVoicePreference
+  displayName?: string
+  latestTranscript?: NativeTranscript
 }
+export interface NativeTranscriptSegment {
+  offset_ms: number
+  channel: 'microphone' | 'assistant_playback'
+  text: string
+  boundary_known: boolean
+}
+
+export interface NativeTranscript {
+  epoch: string
+  ended_at: number
+  status: 'completed' | 'partial' | 'unavailable' | 'cancelled' | 'failed'
+  segments: NativeTranscriptSegment[]
+  partial: boolean
+  provider?: string
+  model?: string
+  retain_original: false
+}
+
+export function acceptNativeTranscript(value: unknown): NativeTranscript | undefined {
+  if (!value || typeof value !== 'object') { return undefined }
+  const v = value as Record<string, unknown>
+  if (typeof v.epoch !== 'string' || !/^[a-f0-9]{32}$/.test(v.epoch) ||
+      typeof v.ended_at !== 'number' || !Number.isFinite(v.ended_at) ||
+      !['completed', 'partial', 'unavailable', 'cancelled', 'failed'].includes(String(v.status)) ||
+      v.retain_original !== false || typeof v.partial !== 'boolean' ||
+      !Array.isArray(v.segments) || v.segments.length > 2048) { return undefined }
+
+  let chars = 0
+  for (const item of v.segments as unknown[]) {
+    if (!item || typeof item !== 'object') { return undefined }
+    const segment = item as Record<string, unknown>
+    if (typeof segment.offset_ms !== 'number' || !Number.isSafeInteger(segment.offset_ms) || segment.offset_ms < 0 ||
+        !['microphone', 'assistant_playback'].includes(String(segment.channel)) ||
+        typeof segment.boundary_known !== 'boolean' || typeof segment.text !== 'string') { return undefined }
+    chars += segment.text.length
+    if (chars > 48000) { return undefined }
+  }
+  if ((v.provider != null && typeof v.provider !== 'string') ||
+      (v.model != null && typeof v.model !== 'string')) { return undefined }
+
+  return v as unknown as NativeTranscript
+}
+
 export interface NativeStatus extends NativeAvailability {
   instance: string
   model: string
@@ -84,7 +129,9 @@ export function acceptNativeStatus(
   return {
     language, preference: wire.preference, reason: wire.reason as NativeReason,
     instance: wire.instance, model: wire.model, ready: wire.ready,
-    modelAvailability: wire.modelAvailability, preparation
+    modelAvailability: wire.modelAvailability, preparation,
+    ...(typeof wire.displayName === 'string' && wire.displayName.length <= 80 ? { displayName: wire.displayName } : {}),
+    ...(wire.latestTranscript ? { latestTranscript: acceptNativeTranscript(wire.latestTranscript) } : {})
   }
 }
 

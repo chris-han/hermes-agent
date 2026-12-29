@@ -64,6 +64,7 @@ import { ModelSelect, withActive } from './model-select'
 import { ListRow, ListRowSkeleton, Pill, SectionHeading, SectionHeadingSkeleton } from './primitives'
 import { SearchableSelect } from './searchable-select'
 import { modelSearchSource } from './settings-search'
+import { type TranscriptionChoice, TranscriptionModelRow } from './transcription-model-row'
 import { dismissStaleAux, readStaleAuxDismissal, staleAuxFingerprint } from './stale-aux-dismissal'
 
 // Skeleton mirror of the Model settings DOM so the page keeps its shape while
@@ -775,6 +776,26 @@ export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: Mod
     [config, m.defaultsFailed, scopeProfile, setConfig, writeScope]
   )
 
+  const writeTranscriptionConfig = useCallback(async (value: TranscriptionChoice) => {
+    const epoch = profileEpoch.current
+    const patch = typeof value === 'boolean'
+      ? { stt: { post_session: value } }
+      : { stt: { provider: value.provider, [value.provider]: { model: value.model } } }
+    setApplying(true)
+    try {
+      await saveHermesConfig(patch, writeScope ?? scopeProfile)
+      const fresh = await getAuxiliaryModels(scopeProfile)
+      if (profileEpoch.current === epoch) {
+        setAuxiliary(fresh)
+        void invalidateHermesConfig(scopeProfile)
+      }
+    } catch (err) {
+      if (profileEpoch.current === epoch) { notifyError(err, m.defaultsFailed) }
+    } finally {
+      if (profileEpoch.current === epoch) { setApplying(false) }
+    }
+  }, [m.defaultsFailed, scopeProfile, writeScope])
+
   // Paste an API key for the selected `api_key` provider, persist it, then
   // refresh so the now-authenticated provider's models populate. Auto-selects
   // the recommended default model so the user can Apply in one more click.
@@ -1339,6 +1360,8 @@ export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: Mod
             </div>
           )}
           <div className="grid gap-1">
+            <TranscriptionModelRow route={auxiliary?.transcription} disabled={applying}
+              onChange={value => void writeTranscriptionConfig(value)} />
             {auxRows.map(meta => {
               const copy = m.tasks[meta.key] ?? { label: meta.label ?? meta.key, hint: meta.hint ?? meta.key }
               const current = auxiliary?.tasks.find(entry => entry.task === meta.key)

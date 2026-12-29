@@ -1,5 +1,6 @@
 """The authenticated socket is a device transport, never an action or speech-text API."""
 import asyncio
+import json
 import struct
 from types import SimpleNamespace
 
@@ -24,6 +25,7 @@ class Owner:
         self.calls = []
         self.frames = {}
         self.sent = []
+        self.dialogue_history = SimpleNamespace(latest_transcript=lambda: None)
 
     def verify(self):
         if self.state == "revoked":
@@ -615,3 +617,49 @@ async def test_spoken_change_of_mind_waits_for_pending_task_review(outcome):
         assert not any(op == "abort" for op, _ in host.calls)
     finally:
         await stream.stop()
+
+
+@pytest.mark.asyncio
+async def test_explicit_end_releases_live_before_independent_receipt(monkeypatch):
+    from gateway.native_duplex.post_route import PostRoute
+    from gateway.native_duplex.session import Availability
+
+    host, stream = create(proposal=False)
+    monkeypatch.setattr("gateway.native_duplex.post_route.capture_enabled", lambda: True)
+    calls, receipts = [], []
+
+    class Provider:
+        name = "fixture"
+        def transcribe_pcm(self, pcm, *, model, language):
+            assert host.epoch is None and host.calls[-1][0] == "end"
+            calls.append(len(pcm))
+            return {"success": True, "transcript": "fixture text"}
+
+    monkeypatch.setattr("gateway.native_duplex.post_route.configured",
+                        lambda: ({}, PostRoute(Provider(), "fixture-model", None)))
+
+    async def tracked_write(owner, write):
+        return write()
+
+    monkeypatch.setattr("gateway.session_runtime_workers.tracked_write", tracked_write)
+    host.owner = host
+    host.dialogue_history.save_transcript = lambda epoch, timestamp, result: (
+        receipts.append(result) or dict(result, epoch=epoch, ended_at=timestamp, retain_original=False))
+    await stream.control(command("start"), "zh")
+    await stream.audio(struct.pack("<I", 0) + struct.pack("<h", 3) * (FRAME_BYTES // 2))
+    gate = Availability(stream, "zh", "current")
+    gate.next = float("inf")
+    messages = iter([{"type": "websocket.receive", "text": json.dumps(command("end"))}])
+
+    async def receive():
+        message = next(messages, None)
+        if message:
+            return message
+        await asyncio.Event().wait()
+
+    host.receive = receive
+    await asyncio.wait_for(gate.serve(), 2)
+    assert len(calls) == len(receipts) == 1 and not host.requests
+    assert host.sent[-1]["type"] == "voice.transcriptionComplete"
+    assert host.sent[-1]["transcript"]["segments"][0]["channel"] == "microphone"
+    assert host._post_capture is None

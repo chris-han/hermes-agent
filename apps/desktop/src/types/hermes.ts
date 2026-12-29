@@ -1549,9 +1549,21 @@ export interface AuxiliaryTaskAssignment {
   task: string
 }
 
+export interface NativeTranscriptionAssignment {
+  enabled: boolean
+  stt_enabled: boolean
+  selected_provider: string
+  provider: string
+  model: string
+  available: boolean
+  local_choices: Array<{ provider: string; model: string; label: string; available: boolean }>
+  retain_original: false
+}
+
 export interface AuxiliaryModelsResponse {
   main: { model: string; provider: string }
   tasks: AuxiliaryTaskAssignment[]
+  transcription?: NativeTranscriptionAssignment | null
 }
 
 export interface MoaModelSlot {

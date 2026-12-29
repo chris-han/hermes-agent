@@ -2,7 +2,7 @@
 
 A local voice turn can finish while a Hermes task owns the transcript. Store a
 private, redacted receipt first, then project it exactly once at an idle owner
-boundary. A crash/reconnect retains receipts. No microphone audio is persisted.
+boundary. A crash/reconnect retains text receipts. No microphone audio is persisted.
 """
 from __future__ import annotations
 
@@ -32,6 +32,8 @@ class DialogueHistory:
         self.prefix = "native_voice_turn:" + scope
         self.delivery = "native_voice_delivery:" + scope
         self.latest = "native_voice_last_delivery:" + scope
+        self.post_prefix = "native_voice_transcript:" + scope
+        self.post_latest = "native_voice_last_transcript:" + scope
 
     def _key(self, origin):
         return self.prefix + self.chat.epoch + ":" + str(origin)
@@ -51,6 +53,45 @@ class DialogueHistory:
         if not key.startswith(self.delivery):
             raise PermissionError("foreign native delivery")
         return self._playback_view(json.loads(db.get_meta(key)))
+
+    def latest_transcript(self):
+        self.chat.verify()
+        db = self.chat.owner.db
+        key = db.get_meta(self.post_latest)
+        if not key:
+            return None
+        if not key.startswith(self.post_prefix):
+            raise PermissionError("foreign native transcript")
+        return json.loads(db.get_meta(key))
+
+    def save_transcript(self, epoch, ended_at, result):
+        """Separate local receipt: never a Chat admission or a history rewrite."""
+        chat = self.chat
+        chat.verify()
+        if not isinstance(epoch, str) or len(epoch) != 32:
+            raise ValueError("invalid native transcript epoch")
+        segments = [dict(part, text=redact_sensitive_text(part["text"])) for part in result["segments"]]
+        value = dict(result, epoch=epoch, ended_at=ended_at, segments=segments,
+                     retain_original=False)
+        key = self.post_prefix + epoch
+        db = chat.owner.db
+
+        def write(conn):
+            chat.verify()
+            _epoch(conn, chat.term)
+            old = self._row(conn, key)
+            if old is not None:
+                if old != value:
+                    raise ValueError("conflicting native transcript receipt")
+                return
+            db.set_meta(key, json.dumps(value, ensure_ascii=False), cursor=conn)
+            latest = _sql(conn, "SELECT value FROM state_meta WHERE key=?",
+                          "SELECT value FROM state_meta WHERE key=%s", (self.post_latest,)).fetchone()
+            current = self._row(conn, latest[0]) if latest else None
+            if current is None or current["ended_at"] <= ended_at:
+                db.set_meta(self.post_latest, key, cursor=conn)
+        db._execute_write(write)
+        return value
 
     def _playback_view(self, value):
         # Reconnecting while Chat owns the transcript can defer projection.
