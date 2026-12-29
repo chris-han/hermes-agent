@@ -46,6 +46,7 @@ def receive(stream):
 
 _CONTROLS = {
     "delegate": lambda call, msg: call.take_delegate(msg["origin"], msg["frame"]),
+    "interaction_progress": lambda call, msg: call.receive_delegate_progress(msg["origin"]),
     "interaction_result": lambda call, msg: call.receive_delegate_result(msg["origin"], msg["text"], msg.get("status", "done")),
     "drained": lambda call, msg: call.drained(msg["generation"]),
     "abort": lambda call, msg: call.abort(),

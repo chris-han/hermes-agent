@@ -22,7 +22,7 @@ class VoiceStream:
         self.delegation_counts = dict(proposals=0, delegateSubmitted=0, delegateRejected=0, delegateBusy=0)
         self.history_origin = None
         self.history_reply = ""
-        self.delegated_origin = None
+        self.delegated_origin = self.submitted_origin = None
         self.used = False
         self.generation = self.sequence = self.index = 0
         self.playing = self.finished = False
@@ -37,7 +37,7 @@ class VoiceStream:
         return self.response
 
     async def _discard(self):
-        self.stamp = self.review = self.delegated_origin = None
+        self.stamp = self.review = self.delegated_origin = self.submitted_origin = None
         self.chat.invalidate()
         if self.response:
             self.response.cancel()
@@ -167,6 +167,9 @@ class VoiceStream:
 
     async def _terminal(self, stamp, words, frame):
         turn = await self.chat.submit(stamp, words, frame=frame)
+        if turn.origin != stamp[2] or self.delegated_origin != turn.origin:
+            raise PermissionError("foreign voice admission")
+        self.submitted_origin = turn.origin
         await self.event("delegateSubmitted")
         await self.chat.wait(turn)
         return turn
@@ -174,10 +177,18 @@ class VoiceStream:
     async def flush(self):
         # Process an already queued stop/disconnect before releasing settlement.
         task = self.response
-        if not task or not task.done():
+        if not task:
+            return
+        # Serialize worker I/O with the microphone loop. A queued submission is
+        # progress only. The authenticated terminal result always takes priority.
+        if not task.done():
+            if self.submitted_origin is not None:
+                self._require_live()
+                origin, self.submitted_origin = self.submitted_origin, None
+                await self.service.call(self.client, "interaction_progress", origin=origin)
             return
         self._require_live()
-        self.response = self.review = None
+        self.response = self.review = self.submitted_origin = None
         origin, self.delegated_origin = self.delegated_origin, None
         try:
             turn = task.result()

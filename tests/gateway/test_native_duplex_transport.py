@@ -313,6 +313,49 @@ async def test_failed_or_interrupted_task_never_announces_success(reason):
 
 
 @pytest.mark.asyncio
+async def test_accepted_task_progress_uses_internal_origin_once_without_new_text():
+    host, stream = create()
+    host.done.clear()
+    await stream.control(command("start"), "zh")
+    for frame in range(25):
+        await stream.audio(packet(frame))
+    with pytest.raises(ValueError):
+        await stream.control(command("interaction_progress", origin=23), "zh")
+    assert not any(key == "interaction_progress" for key, _ in host.calls)
+    await host.waiting.wait()
+    await stream.flush()
+    await stream.flush()
+    assert [kw for key, kw in host.calls if key == "interaction_progress"] == [{"origin": 23}]
+    assert len(host.requests) == 1
+    await stream.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut", ["settled", "aborted", "revoked"])
+async def test_no_progress_after_settlement_stop_or_revocation(cut):
+    host, stream = create()
+    host.done.clear()
+    await stream.control(command("start"), "zh")
+    for frame in range(25):
+        await stream.audio(packet(frame))
+    await host.waiting.wait()
+    if cut == "settled":
+        host.done.set()
+        await stream.pending
+        await stream.flush()
+    elif cut == "aborted":
+        await stream.control(command("abort"), "zh")
+        await stream.flush()
+    else:
+        host.state = "revoked"
+        with pytest.raises(PermissionError):
+            await stream.flush()
+        host.state = "ready"
+    assert not any(key == "interaction_progress" for key, _ in host.calls)
+    await stream.stop()
+
+
+@pytest.mark.asyncio
 async def test_stale_stamp_and_second_proposal_cannot_dispatch():
     host, stream = create()
     host.done.clear()

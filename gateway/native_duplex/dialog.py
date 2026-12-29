@@ -139,15 +139,22 @@ class Thinker:
         self._prefill(ids)
         self.device.sync()
 
-    def interaction_result(self, spoken, status):
-        """Insert the checkpoint's real tool-result role, not a forced spoken answer."""
-        if status not in ("done", "failed", "stopped"):
-            raise ValueError("invalid native result control")
-        rendered = "<|im_start|>tool\nresult " + status + "\n" + spoken + "<|im_end|>"
+    def _interaction_event(self, body):
+        rendered = "<|im_start|>tool\n" + body + "<|im_end|>"
         ids = self.tokenizer.encode(rendered, add_special_tokens=False).ids
         if not ids or ids[0] != HEADER[0] or ids[-1] != END:
             raise ValueError("invalid native result role")
         self._prefill(ids)
+
+    def interaction_progress(self, task):
+        """Track the accepted work in the checkpoint's native, silent tool role."""
+        self._interaction_event("progress\n" + task)
+
+    def interaction_result(self, spoken, status):
+        """Insert the checkpoint's real tool-result role, not a forced spoken answer."""
+        if status not in ("done", "failed", "stopped"):
+            raise ValueError("invalid native result control")
+        self._interaction_event("result " + status + "\n" + spoken)
         return self.encode(spoken)
 
     def _room(self, n=1):

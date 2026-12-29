@@ -81,6 +81,40 @@ def test_only_one_reply_for_an_acoustic_turn_no_stale_retry():
         c.ingest(31, SILENCE)
 
 
+def test_only_the_accepted_current_proposal_can_add_one_progress_event():
+    c, model = conversation({21: TOOL_OPEN})
+    model.interaction_progress = lambda text: model.calls.append(("progress", text))
+    input_turn(c)
+    c.ingest(21, SILENCE)
+    assert not c.receive_delegate_progress(20)
+    assert c.take_delegate(20, 21)
+    assert not c.receive_delegate_progress(21)
+    assert not c.receive_delegate_progress(20.0)
+    assert c.receive_delegate_progress(20)
+    assert not c.receive_delegate_progress(20)
+    assert not c.take_delegate(20, 21)
+    assert c.receive_delegate_result(20, "done")
+    assert not c.receive_delegate_progress(20)
+    assert [row for row in model.calls if row[0] == "progress"] == [("progress", "Look it up")]
+
+
+@pytest.mark.parametrize("cut", ["abort", "end", "onset", "settled"])
+def test_progress_cannot_revive_a_late_task_or_interrupt_a_new_acoustic_turn(cut):
+    c, _ = conversation({21: TOOL_OPEN})
+    input_turn(c)
+    c.ingest(21, SILENCE)
+    assert c.take_delegate(20, 21)
+    if cut == "onset":
+        c.ingest(22, SPEECH)
+        assert not c.receive_delegate_progress(20)
+        c.ingest(23, SILENCE)
+    elif cut == "settled":
+        assert c.receive_delegate_result(20, "answer")
+    else:
+        getattr(c, cut)()
+    assert not c.receive_delegate_progress(20)
+
+
 def test_current_proposal_one_shot_and_matching_result_only():
     c, model = conversation({21: TOOL_OPEN})
     assert input_turn(c)[-1].complete.completed == 20

@@ -116,10 +116,20 @@ class Conversation:
         """Register the one proposal emitted at this frame, never client text."""
         if (not self.active or self.turn.active or self.delegate_origin is not None
                 or type(origin) is not int or type(frame) is not int
-                or self.delegate_proposal != (origin, frame) or frame != self.turn.sequence - 1):
+                or self.delegate_proposal is None or self.delegate_proposal[:2] != (origin, frame)
+                or frame != self.turn.sequence - 1):
+            return False
+        self.delegate_origin = origin
+        return True
+
+    def receive_delegate_progress(self, origin):
+        """Bind one Chat admission to the exact model proposal before any new onset."""
+        proposal = self.delegate_proposal
+        if (not self.active or self.turn.active or type(origin) is not int or origin != self.delegate_origin
+                or proposal is None or proposal[0] != origin or self.delegate_result is not None):
             return False
         self.delegate_proposal = None
-        self.delegate_origin = origin
+        self.thinker.interaction_progress(proposal[2])
         return True
 
     def receive_delegate_result(self, origin, text, status="done"):
@@ -127,6 +137,7 @@ class Conversation:
                 or self.delegate_result is not None or status not in ("done", "failed", "stopped")):
             return False
         self.delegate_result = (trusted_text(text), status)
+        self.delegate_proposal = None
         return True
 
     def _refresh_context(self, sequence):
@@ -179,7 +190,8 @@ class Conversation:
         return self._speak_local(self.speech.for_talker(value), sequence, final=True)
 
     def _local_delegate(self, event, sequence):
-        self.delegate_proposal = (self.origin.completed, sequence)
+        if event.proposal.kind == "task":
+            self.delegate_proposal = (self.origin.completed, sequence, event.proposal.text)
 
     def _local_rejected(self, _event, sequence):
         self.direct_text = ""
