@@ -67,6 +67,49 @@ def ready_sentence(value: str) -> tuple[str, str]:
     return value[:end], value[end:]
 
 
+# Only a complete numeric utterance can use this Talker spelling. Preserve
+# prose, identifiers, versions, dates and the exact Thinker / Chat receipt.
+_DECIMAL = r"-?[0-9]+(?:\.[0-9]+)?"
+_ARITHMETIC = re.compile(rf"{_DECIMAL}(?:\s*(?:加|减|乘以?|除以|等于)\s*{_DECIMAL})*[。！？!?]?")
+_DIGITS = str.maketrans("0123456789", "零一二三四五六七八九")
+
+
+def _four_places(group: str) -> str:
+    spoken = ""
+    for digit, unit in zip(group.zfill(4), ("千", "百", "十", "")):
+        if digit != "0":
+            spoken += digit.translate(_DIGITS) + unit
+        elif spoken and not spoken.endswith("零"):
+            spoken += "零"
+    return spoken.rstrip("零")
+
+
+def _whole_number(digits: str) -> str:
+    if digits.startswith("0") or len(digits) > 8:
+        return digits.translate(_DIGITS)
+    high, low = digits[:-4], digits[-4:]
+    spoken = _four_places(low)
+    if high:
+        gap = "零" if spoken and low.startswith("0") else ""
+        spoken = _four_places(high) + "万" + gap + spoken
+    return spoken[1:] if spoken.startswith("一十") else spoken
+
+
+def _pronounce_decimal(match: re.Match) -> str:
+    value = match.group()
+    sign = "负" if value.startswith("-") else ""
+    integer, _, fraction = value.removeprefix("-").partition(".")
+    suffix = "点" + fraction.translate(_DIGITS) if fraction else ""
+    return sign + _whole_number(integer) + suffix
+
+
+def _mandarin_numbers(text: str) -> str:
+    if len(text) > 64 or not _ARITHMETIC.fullmatch(text):
+        return text
+    spoken = re.sub(_DECIMAL, _pronounce_decimal, text)
+    return spoken if spoken.endswith(("。", "！", "？", "!", "?")) else spoken + "。"
+
+
 @dataclass(frozen=True)
 class SpeechChunk:
     text: str
@@ -74,10 +117,12 @@ class SpeechChunk:
 
 
 def speech_chunks(
-    text: str, encode: Callable[[str], list[int]]
+    text: str, encode: Callable[[str], list[int]], *, language: str | None = None
 ) -> Iterator[SpeechChunk]:
     """Bound acoustic state while retaining the entire authorized answer, including punctuation."""
     rest = trusted_text(text)
+    if language == "zh":
+        rest = _mandarin_numbers(rest)
     result = []
     while rest:
         ids = encode(rest)

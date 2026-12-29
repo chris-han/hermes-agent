@@ -45,6 +45,7 @@ class LocalSpeech:
     """Hold unstable lexical prefixes until they can be checked as a phrase."""
 
     def __init__(self, language, backend):
+        self.language = language
         self.copy = prompts()["languages"][language]
         self.identity = self.copy["local"].format(local=MODEL_LABEL)
         if backend:

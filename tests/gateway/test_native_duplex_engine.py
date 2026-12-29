@@ -351,3 +351,18 @@ def test_silence_never_forces_a_correction_and_resume_bias_is_turn_scoped(pendin
     assert not c.ingest(c.turn.sequence, SILENCE).interaction
     assert biases[-1] == -1.5
     c.end()
+
+
+def test_mandarin_only_changes_talker_tokens_for_correlated_numeric_result():
+    c, model = conversation({21: TOOL_OPEN})
+    c.encode = lambda s: list(map(ord, s))
+    input_turn(c)
+    c.ingest(21, SILENCE)
+    assert c.take_delegate(20, 21)
+    assert c.receive_delegate_result(20, "5535")
+    for frame in range(22, 28):
+        c.ingest(frame, SILENCE)
+    assert ("result", "5535", "done") in model.calls
+    [chunks] = [row[1] for row in model.calls if row[0] == "start" and len(row) == 2]
+    assert "".join(chr(code) for chunk in chunks for code in chunk.tokens[:-1]) == "五千五百三十五。"
+    c.end()

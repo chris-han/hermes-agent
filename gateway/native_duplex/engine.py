@@ -138,7 +138,7 @@ class Conversation:
         return self._speak_local(text, sequence, final=True)
 
     def _speak_local(self, value, sequence, *, final):
-        chunks = tuple(speech_chunks(value, self.encode)) if value.strip() else ()
+        chunks = tuple(speech_chunks(value, self.encode, language=self.speech.language)) if value.strip() else ()
         if self.direct_stream:
             self.talker.append_stream(chunks, final=final)
             if final:

@@ -49,3 +49,30 @@ def test_old_pcm_cannot_return_after_cut_or_supersession():
         q.push(after, 0, pcm[:-1])
     assert q.push(after, 0, pcm)
     assert q.pop() == (after, 0, pcm)
+
+
+@pytest.mark.parametrize(("value", "spoken"), [
+    ("0", "零。"),
+    ("10", "十。"),
+    ("15", "十五。"),
+    ("101", "一百零一。"),
+    ("1010", "一千零一十。"),
+    ("5535", "五千五百三十五。"),
+    ("10001", "一万零一。"),
+    ("100010", "十万零一十。"),
+    ("-10.05", "负十点零五。"),
+    ("007", "零零七。"),
+    ("1加1等于2。", "一加一等于二。"),
+    ("30除以3等于10！", "三十除以三等于十！"),
+    ("gpt-5.6-luna", "gpt-5.6-luna"),
+    ("编号 205。", "编号 205。"),
+    ("2026-12-29", "2026-12-29"),
+    ("1.2.3", "1.2.3"),
+])
+def test_mandarin_numeric_pronunciation_is_limited_to_unambiguous_phrases(value, spoken):
+    def rendered(language):
+        chunks = list(speech_chunks(value, lambda s: list(map(ord, s)), language=language))
+        return "".join(chr(code) for chunk in chunks for code in chunk.tokens[:-1])
+
+    assert rendered("zh") == spoken
+    assert rendered("en") == value
