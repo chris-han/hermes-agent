@@ -18,15 +18,21 @@ export function NativeVoiceReview({ view, decide }: {
     return <div className="text-muted-foreground px-1 text-xs" role="status">{view.notice && copy[view.notice]}</div>
   }
 
+  const steer = proposal.action === 'steer'
+
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1 px-1 text-xs">
       <div className="min-w-0 grow basis-48" role="status">
-        <span className="text-muted-foreground">{copy.check}</span>
+        <span className="text-muted-foreground">{steer ? copy.checkSteer : copy.check}</span>
         <div className="max-h-24 overflow-auto break-words" dir="auto">{proposal.text}</div>
       </div>
       <div className="flex flex-wrap items-center gap-1">
-        <Button onClick={() => decide(false)} size="sm" type="button" variant="ghost">{copy.keepTask}</Button>
-        <Button onClick={() => decide(true)} size="sm" type="button">{copy.stopTask}</Button>
+        <Button onClick={() => decide(false)} size="sm" type="button" variant="ghost">
+          {steer ? copy.skipSteer : copy.keepTask}
+        </Button>
+        <Button onClick={() => decide(true)} size="sm" type="button">
+          {steer ? copy.sendSteer : copy.stopTask}
+        </Button>
       </div>
     </div>
   )

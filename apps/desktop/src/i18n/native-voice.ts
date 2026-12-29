@@ -10,6 +10,11 @@ interface NativeCopy {
   check: string
   stopTask: string
   keepTask: string
+  checkSteer: string
+  sendSteer: string
+  skipSteer: string
+  steerQueued: string
+  steerUnavailable: string
   unclear: string
   inChat: string
   delegateSubmitted: string
@@ -28,6 +33,9 @@ interface NativeCopy {
 const english: NativeCopy = {
   engine: 'Local duplex', language: 'Language', follow: 'Follow UI language', zh: 'Chinese', en: 'English',
   newChat: 'Press the microphone to connect this new chat',
+  checkSteer: 'Send this update to the current background task?', sendSteer: 'Send update', skipSteer: 'Skip',
+  steerQueued: 'Update queued for the current task.',
+  steerUnavailable: 'Update not sent. Check the task in Chat.',
   check: 'Stop the current background task?', stopTask: 'Stop task', keepTask: 'Keep running',
   unclear: 'I couldn’t hear that clearly. Please say it again.',
   inChat: 'See the full reply in Chat.',
@@ -52,6 +60,9 @@ const english: NativeCopy = {
 const chinese: NativeCopy = {
   engine: '本地全双工', language: '语言', follow: '跟随界面语言', zh: '中文', en: '英语',
   newChat: '点击麦克风连接新对话',
+  checkSteer: '把这段补充发给当前后台任务吗？', sendSteer: '发送补充', skipSteer: '不发送',
+  steerQueued: '补充已进入当前任务的处理队列。',
+  steerUnavailable: '补充未发送，请在对话框中查看任务。',
   check: '要停止当前后台任务吗？', stopTask: '停止任务', keepTask: '继续运行',
   unclear: '没听清，请再说一次。', inChat: '请在对话中查看完整回复。',
   delegateSubmitted: '已交给 Fidelis。', delegateRejected: '未提交给 Fidelis，请重新说明或使用对话框。',

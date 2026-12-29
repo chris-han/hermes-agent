@@ -5,6 +5,7 @@ import asyncio
 import logging
 import struct
 import uuid
+from dataclasses import dataclass
 from time import perf_counter_ns
 
 from .speech import FRAME_BYTES, PLAY_BYTES
@@ -12,6 +13,15 @@ from .speech import task_text, trusted_text
 
 _INPUT = struct.Struct("<I")
 _OUTPUT = struct.Struct("<II")
+
+
+@dataclass(frozen=True, slots=True)
+class _Review:
+    target: int
+    stamp: tuple[int, int, int]
+    frame: int
+    words: str
+    command: str
 
 
 class VoiceStream:
@@ -103,15 +113,8 @@ class VoiceStream:
         if op == "voice.start" and not extra:
             return await self._start(language)
         self._require_live()
-        if op in ("voice.confirm", "voice.reject") and extra == {"origin"}:
-            if (not self.playing and self._current_review() and type(msg["origin"]) is int
-                    and self.review[0] == msg["origin"]):
-                self.review = None
-                if op == "voice.confirm":
-                    await self._cancel_task()
-                else:
-                    await self.event("listening")
-            return
+        if op in ("voice.confirm", "voice.reject", "voice.steer") and extra == {"origin"}:
+            return await self._decide(op, msg["origin"])
         if op == "voice.abort" and not extra:
             await self._discard()
             await self.service.call(self.client, "abort")
@@ -127,17 +130,35 @@ class VoiceStream:
         raise ValueError("unknown voice command")
 
     def _current_review(self):
-        return (self.review is not None and self.review[1] == self.delegated_origin
+        return (self.review is not None and self.review.target == self.delegated_origin
                 and self.response is not None and not self.response.done())
 
     async def _present_review_or_listen(self):
         # Desktop clears prior controls when playback drains. Offer the live
         # decision after that boundary, never underneath its spoken reply.
         if self._current_review():
-            origin, _, words = self.review
-            return await self.event("review", origin=origin, text=words)
+            review = self.review
+            event = "steerReview" if review.command == "voice.steer" else "review"
+            return await self.event(event, origin=review.stamp[2], text=review.words)
         self.review = None
         await self.event("listening")
+
+    async def _decide(self, op, origin):
+        from hermes_state_runtime import RuntimeStoreError
+        review = self.review
+        if (self.playing or not self._current_review() or type(origin) is not int
+                or origin != review.stamp[2] or op not in ("voice.reject", review.command)):
+            return
+        self.review = None
+        if op == "voice.reject":
+            return await self.event("listening")
+        if op == "voice.confirm":
+            return await self._cancel_task()
+        try:
+            sent = await self.chat.steer(review.target, review.stamp, review.words, frame=review.frame)
+        except (RuntimeStoreError, ValueError):
+            sent = False
+        await self.event("steerQueued" if sent else "steerUnavailable")
 
     async def _cancel_task(self):
         from hermes_state_runtime import RuntimeStoreError
@@ -159,21 +180,24 @@ class VoiceStream:
             return await self.event("delegateRejected")
         self._require_live()
         try:
-            validate = task_text if proposal["kind"] == "task" else trusted_text
-            words = validate(proposal["text"])
+            kind = proposal["kind"]
+            words = trusted_text(proposal["text"]) if kind == "cancel" else task_text(proposal["text"])
         except ValueError:
             return await self.event("delegateRejected")
-        if proposal["kind"] in ("cancel", "interrupt") and self.response is not None:
-            # Model control intent is only a suggestion. Use the existing
-            # explicit review before affecting a specific executing task.
-            self.review = (stamp[2], self.delegated_origin, words)
+        if kind not in ("task", "cancel", "interrupt") or words.startswith(("/", "／")):
+            return await self.event("delegateRejected")
+        if self.response is not None:
+            # The native model can describe a correction as a follow-up task.
+            # Let the user decide whether to send it to this exact execution.
+            if self.delegated_origin is None or self.delegated_origin >= stamp[0] or self.response.done():
+                return await self.event("delegateBusy")
+            command = "voice.confirm" if kind == "cancel" else "voice.steer"
+            self.review = _Review(self.delegated_origin, tuple(stamp), frame, words, command)
             if not self.playing:
                 await self._present_review_or_listen()
             return
-        if proposal["kind"] != "task" or words.startswith(("/", "／")):
+        if kind != "task":
             return await self.event("delegateRejected")
-        if self.response is not None:
-            return await self.event("delegateBusy")
         meta, _ = await self.service.call(self.client, "delegate", origin=stamp[2], frame=frame)
         if not meta["accepted"]:
             return await self.event("delegateRejected")
