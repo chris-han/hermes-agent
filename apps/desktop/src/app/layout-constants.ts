@@ -33,10 +33,13 @@ export const SIDEBAR_DOCK_MIN_WIDTH_PX = 640
  * Two live side tracks cannot share that single-rail breakpoint. */
 export const ASIMOV_DOCK_CENTER_MIN_PX = 420
 
-export function requiresAsimovDockOverlay(availablePx: number, leftPx: number, rightPx: number): boolean {
-  return Number.isFinite(availablePx) && availablePx > 0 &&
-    leftPx > 0 && rightPx > 0 &&
-    availablePx < leftPx + rightPx + ASIMOV_DOCK_CENTER_MIN_PX + 2
+export function requiresAsimovDockOverlay(availablePx: number, leftPx: number, rightPx: number, flexMinPx = 0): boolean {
+  // A lone fixed sidebar may shrink. A flex tile still enforces its declared
+  // minimum after the opposite rail closes during a keyboard or pointer switch.
+  const demand = leftPx > 0 && rightPx > 0 ? leftPx + rightPx : flexMinPx
+
+  return Number.isFinite(availablePx) && availablePx > 0 && demand > 0 &&
+    availablePx < demand + ASIMOV_DOCK_CENTER_MIN_PX + 2
 }
 // `max-width` is inclusive: shave a hair so an exactly-640px window docks.
 export const SIDEBAR_COLLAPSE_MEDIA_QUERY = `(max-width: ${SIDEBAR_DOCK_MIN_WIDTH_PX - 0.02}px)`

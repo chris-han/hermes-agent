@@ -1463,19 +1463,24 @@ export function refreshAsimovDockFit() {
         if (/^\d+(?:\.\d+)?px$/.test(css)) {return Number.parseFloat(css)}
         return container ? resolveCssPx(container, css, true) : null
       }
+
+      let flexMin = 0
+
       const demand = (child: LayoutNode): number => {
         if (subtreeGone(child, ctx) || (child.type === 'group' && child.minimized)) {return 0}
-        // Flex browser tiles can be physically in the right lane without a
-        // declared sidebar width. Use the existing rail fallback, not a new
-        // route-specific width or a stale override for a flex-at-heart pane.
-        const fixed = px(fixedTrackSize(child, 'row', ctx)) ?? SIDEBAR_DEFAULT_WIDTH
-        const minima = allPaneIds(child).filter(id => !ctx.paneGone(id))
-          .map(id => px(paneChrome(ctx.paneFor(id)).minWidth) ?? 0)
-        return Math.max(fixed, ...minima)
+
+        const fixed = px(fixedTrackSize(child, 'row', ctx))
+
+        const minimum = Math.max(0, ...allPaneIds(child).filter(id => !ctx.paneGone(id))
+          .map(id => px(paneChrome(ctx.paneFor(id)).minWidth) ?? 0))
+
+        if (fixed === null) {flexMin += minimum}
+
+        return Math.max(fixed ?? SIDEBAR_DEFAULT_WIDTH, minimum)
       }
       const left = collapsed.has('left') ? 0 : root.children.slice(0, middle).reduce((sum, child) => sum + demand(child), 0)
       const right = collapsed.has('right') ? 0 : root.children.slice(middle + 1).reduce((sum, child) => sum + demand(child), 0)
-      narrow = requiresAsimovDockOverlay(viewport, left, right)
+      narrow = requiresAsimovDockOverlay(viewport, left, right, flexMin)
     }
   }
   if ($narrowViewport.get() !== narrow) {$narrowViewport.set(narrow)}

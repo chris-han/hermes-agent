@@ -39,7 +39,7 @@ beforeAll(() => stubResizeObserver())
 const disposers: (() => void)[] = []
 let width = 900
 
-function mount(available: number, closed: 'left' | 'right') {
+function mount(available: number, closed: 'left' | 'right', browser = false) {
   width = available
   viewport.width = available
   window.document.documentElement.dataset.hermesDesign = 'asimov'
@@ -52,7 +52,19 @@ function mount(available: number, closed: 'left' | 'right') {
 
   disposers.push(pane('sessions', 'left', 237), pane('workspace', 'main'), pane('files', 'right', 272), pane('review', 'right', 272))
   $hiddenTreePanes.set(new Set(['review']))
-  $layoutTree.set(split('row', [group(['sessions'], { id: 'grp-sessions' }), group(['workspace'], { id: 'grp-main' }), group(['files', 'review'], { id: 'grp-files', tabStrip: 'always' })]))
+  const right = ['files', 'review']
+
+  if (browser) {
+    const id = 'preview-tile:url:handoff'
+
+    disposers.push(registry.register({
+      id, area: 'panes', title: 'Browser', data: { placement: 'main', minWidth: '352px' },
+      render: () => <div data-testid="browser-body" />,
+    }))
+    right.unshift(id)
+  }
+
+  $layoutTree.set(split('row', [group(['sessions'], { id: 'grp-sessions' }), group(['workspace'], { id: 'grp-main' }), group(right, { id: 'grp-files', tabStrip: 'always' })]))
   $collapsedTreeSides.set(new Set([closed]))
   const container = window.document.createElement('div')
   vi.spyOn(container, 'getBoundingClientRect').mockImplementation(() => DOMRect.fromRect({ width, height: 800 }))
@@ -100,6 +112,20 @@ afterEach(() => {
 })
 
 describe('Asimov global panel toggles', () => {
+  it('keeps a wide Browser overlay after closing the opposite rail until the canvas fits', () => {
+    mount(660, 'right', true)
+    click('right')
+    expect(visible()).toEqual({ left: false, right: true })
+    expect(screen.getByTestId('browser-body').closest('[data-narrow-overlay]')).toBeTruthy()
+    click('right')
+    expect(visible()).toEqual({ left: false, right: false })
+    click('right')
+    expect(screen.getByTestId('browser-body').closest('[data-narrow-overlay]')).toBeTruthy()
+    act(() => { width = 1200; viewport.width = width; refreshAsimovDockFit() })
+    expect($narrowViewport.get()).toBe(false)
+    expect(visible()).toEqual({ left: false, right: true })
+  })
+
   it('at an actual two-lane fit constraint opens right in one click, then switches back and closes', () => {
     mount(900, 'right')
     expect(visible()).toEqual({ left: true, right: false })
