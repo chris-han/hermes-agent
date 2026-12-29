@@ -51,14 +51,14 @@ def _db_path() -> Path:
         return selected
     if _protected_execution_path is not None:
         return _protected_execution_path
-    runtime_home = (
-        Path(os.environ.get("SEMANTIER_LOCAL_STATE_DIR") or ".semantier-home")
-        .expanduser()
-        .resolve()
-    )
+    # Use the launcher's shared root only after explicit Work bindings.
+    # PostgreSQL needs the mapping key without creating local storage.
+    from runtime_paths import _DEFAULT_RUNTIME_ROOT, platform_runtime_root
+
     if not hosted.enabled():
-        runtime_home.mkdir(parents=True, exist_ok=True)
-    return runtime_home / "state.db"
+        return platform_runtime_root() / "state.db"
+    root = os.environ.get("SEMANTIER_LOCAL_STATE_DIR") or _DEFAULT_RUNTIME_ROOT
+    return Path(root).expanduser().resolve() / "state.db"
 
 
 def _connect() -> sqlite3.Connection:

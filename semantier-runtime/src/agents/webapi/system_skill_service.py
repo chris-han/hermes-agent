@@ -11,7 +11,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import tempfile
 import threading
 import time
 from typing import Any
@@ -363,13 +362,31 @@ def _uninstall_repo_local_plugin(
 @contextmanager
 def _preserve_pinned_install(home: Path, target: Path, source: Path):
     """Restore the incumbent package and its profile entries if activation fails."""
+    if not home.is_absolute() or home.is_symlink():
+        raise ValueError("Pinned plugin install requires a local workspace")
+    guard = nullcontext()
+    if os.name == "nt":
+        from storage.governed_file_io import pinned_windows_directory
+
+        guard = pinned_windows_directory(home, (), allow_flush=True)
+    with guard, _plugin_rollback(home, target, source):
+        yield
+
+
+@contextmanager
+def _plugin_rollback(home: Path, target: Path, source: Path):
     paths = [target, home / "config.yaml", home / _INSTALL_LOCK_RELATIVE_PATH]
     skill = _plugin_skill_metadata(source)
     if skill:
         paths.append(_materialized_plugin_skill_dir(home, skill_name=skill[0]))
-    if any(not path.resolve().is_relative_to(home.resolve()) or path.is_symlink() for path in paths):
+    root = home.resolve(strict=True)
+    if any(path.is_symlink() or path.is_junction() or not path.resolve().is_relative_to(root)
+           for path in paths):
         raise ValueError("Pinned plugin install path outside the workspace")
-    backup = Path(tempfile.mkdtemp(prefix=".plugin-install-", dir=home))
+    # Exclusive creation inside the locked workspace. Never reuse an existing
+    # recovery directory or delete its contents on a name collision.
+    backup = home / f".plugin-install-{uuid.uuid4().hex}"
+    backup.mkdir(mode=0o700)
     try:
         for index, path in enumerate(paths):
             saved = backup / str(index)
