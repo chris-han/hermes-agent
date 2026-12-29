@@ -21,6 +21,48 @@ from tests.scripts.native_links import directory_link
 from scripts.bundles import native
 
 
+def test_windows_python_symbols_omitted_before_facts_without_pruning_other_tools(tmp_path):
+    payload = tmp_path / "staging"
+    python = payload / "tools" / "python-x64"
+    dlls = python / "DLLs"
+    dlls.mkdir(parents=True)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "python314.pdb").write_bytes(b"keep original symbols")
+    (python / "python314.pdb").hardlink_to(cache / "python314.pdb")
+    (python / "python.exe").write_bytes(b"executable")
+    (dlls / "module.PDB").write_bytes(b"symbols")
+    (dlls / "module.pyd").write_bytes(b"runtime")
+    other = payload / "tools" / "other"
+    other.mkdir()
+    (other / "special.pdb").write_bytes(b"other tool")
+
+    assert native._omit_staged_python_symbols(payload, python / "python.exe") == 2
+    assert native._omit_staged_python_symbols(payload, python / "python.exe") == 0
+    assert not (dlls / "module.PDB").exists()
+    assert not (python / "python314.pdb").exists()
+    assert (python / "python.exe").read_bytes() == b"executable"
+    assert (dlls / "module.pyd").read_bytes() == b"runtime"
+    assert (other / "special.pdb").read_bytes() == b"other tool"
+    assert (cache / "python314.pdb").read_bytes() == b"keep original symbols"
+
+
+def test_staged_windows_symbols_never_follow_a_redirect_or_external_interpreter(tmp_path):
+    payload = tmp_path / "staging"
+    python = payload / "tools" / "python-x64"
+    python.mkdir(parents=True)
+    outside = tmp_path / "original"
+    outside.mkdir()
+    (python / "python.exe").write_bytes(b"exe")
+    (outside / "python.exe").write_bytes(b"exe")
+    (outside / "symbols.pdb").write_bytes(b"private")
+    directory_link(python / "redirect", outside)
+    for candidate in (outside / "python.exe", python / "python.exe"):
+        with pytest.raises(ValueError, match="staged Python"):
+            native._omit_staged_python_symbols(payload, candidate)
+    assert (outside / "symbols.pdb").read_bytes() == b"private"
+
+
 def test_final_windows_product_rejects_lost_embedded_runtime_import_root(tmp_path):
     repo = tmp_path / "hermes-agent"
     site = tmp_path / "venv" / "Lib" / "site-packages"

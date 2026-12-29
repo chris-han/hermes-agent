@@ -72,9 +72,15 @@ Staging does not prove native startup or package replacement. Those checks
 use the [bundled-update acceptance suite](../../tests/install/BUNDLED_UPDATES.md).
 Acceptance requires a native run with the actual signed release artifacts.
 
-Packaged tool facts describe the final bytes, not only the staged archives.
-Windows refreshes the tool digests after sanitization and batch signing.
-Only then does `afterPack` compact the packed copy's offline UV cache into one
+The managed Windows x64 Python stage omits interpreter debug symbols
+(`.pdb`) from the build-owned copy before PM records the final tool digest.
+The source tool cache retains the symbols. Runtime DLLs, extension modules
+and the original package locks are required. The local external-signing
+route signs the whole MSIX and skips the inner binary pass. Preserve the
+PM digest by making content selections before its final calculation.
+
+The Windows batch-signing route refreshes tool digests after sanitization
+and signing. Then `afterPack` compacts the packed copy's offline UV cache into one
 `uv-cache/seed.zip`; every loose PE member is sanitized before archiving.
 Prepared runtime caches remain loose and unchanged.
 Cold Windows preparation first proves a full frozen all-extras environment

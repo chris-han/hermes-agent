@@ -305,6 +305,28 @@ def prune_staged_store(store_dir: Path, names: list[str]) -> None:
             remove_tree(entry)
 
 
+def _omit_staged_python_symbols(payload: Path, python_bin: Path) -> int:
+    """Omit PDBs only from the isolated Windows interpreter before PM seals it."""
+    from pm.filesystem import is_junction
+
+    root = python_bin.parent
+    if root.parent != payload / "tools" or root.resolve(strict=True) != root or not python_bin.is_file():
+        raise ValueError("invalid staged Python root")
+    symbols = []
+    for directory, subdirs, files in os.walk(root):
+        folder = Path(directory)
+        for name in subdirs:
+            child = folder / name
+            if child.is_symlink() or is_junction(child):
+                raise ValueError("redirected staged Python directory")
+        for name in files:
+            if name.lower().endswith(".pdb"):
+                symbols.append(folder / name)
+    for path in symbols:
+        path.unlink()
+    return len(symbols)
+
+
 def prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
                    tools: Path | None = None, env: dict | None = None,
                    runtime_cache: tuple[Path, str] | None = None,
@@ -506,6 +528,9 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
         from scripts.bundles.payload import record_tools
         recorded = {name: fact["entry"] for name in names if (fact := facts.get(name)) and "entry" in fact}
         with measure(log_root, "runtime.tool-digests"):
+            if selected is not None and current_target() == "win32-x64":
+                removed = _omit_staged_python_symbols(out, python_bin)
+                print(f"✓ staged Python (omitted {removed} debug symbol files)", flush=True)
             record_tools(out, paths.lockfile_path(), current_target(), recorded)
     from scripts.build.agent import write_payload_import_paths
     from scripts.build.inputs import AgentInputs, RESOURCE_ENV, dependency_site
