@@ -426,10 +426,66 @@ def _normalize_base_url(base_url: str) -> str:
     return (base_url or "").strip().rstrip("/")
 
 
-def _auth_headers(api_key: object = "") -> dict[str, str]:
+def _official_openai_origin(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+        return (
+            parsed.scheme == "https" and parsed.hostname == "api.openai.com"
+            and parsed.port in (None, 443) and parsed.username is None
+            and parsed.password is None
+        )
+    except (ValueError, TypeError):
+        return False
+
+
+def _official_openai_models_url(url: str) -> bool:
+    return _official_openai_origin(url) and urlparse(url).path in ("/models", "/v1/models")
+
+
+def _auth_headers(api_key: object = "", *, base_url: str = "") -> dict[str, str]:
     from agent.command_token_source import materialize_probe_api_key
     token = materialize_probe_api_key(api_key)
-    return {"Authorization": f"Bearer {token}"} if token else {}
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    # The official OpenAI metadata probe needs the same account tuple as the
+    # native Responses client. Never attach profile headers to an unrelated
+    # route or to another credential, even at the official OpenAI origin.
+    if not token or not base_url:
+        return headers
+    try:
+        parsed = urlparse(base_url)
+        if (
+            not _official_openai_origin(base_url)
+            or parsed.query
+            or parsed.fragment
+            or parsed.path.rstrip("/") not in ("", "/v1")
+        ):
+            return headers
+        from agent.secret_scope import current_secret_scope, is_multiplex_active
+        from hermes_cli.model_switch import _scoped_key_env
+
+        scope = current_secret_scope()
+        if scope is not None:
+            # A bound profile is authoritative; no borrowing a missing
+            # organization/project or key from a sibling process profile.
+            def read(name):
+                return (scope.get(name) or "").strip()
+        elif is_multiplex_active():
+            return headers
+        else:
+            read = _scoped_key_env
+        if token != read("OPENAI_API_KEY"):
+            return headers
+        for header, name in (
+            ("OpenAI-Organization", "OPENAI_ORG_ID"),
+            ("OpenAI-Project", "OPENAI_PROJECT_ID"),
+        ):
+            value = read(name)
+            if value:
+                headers[header] = value
+    except (ValueError, TypeError):
+        # A malformed route cannot acquire extra credential headers.
+        pass
+    return headers
 
 
 def _is_custom_endpoint(base_url: str) -> bool:
@@ -1031,12 +1087,32 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: str = "", force_refres
     if not normalized or base_url_host_matches(normalized, "openrouter.ai"):
         return {}
     local = is_local_endpoint(normalized)
+    # Official metadata is account/project-scoped, not just URL-scoped.
+    # Never read a prior URL-only disk entry or cache an unbound account.
+    try:
+        official_openai = urlparse(normalized).hostname == "api.openai.com"
+    except ValueError:
+        official_openai = False
+    headers = _auth_headers(api_key, base_url=normalized) if official_openai else None
     memo_key = _endpoint_memo_key(normalized, api_key)
-    if not force_refresh:
+    memo_allowed = True
+    if official_openai:
+        from agent.secret_scope import current_secret_scope, current_secret_scope_home, is_multiplex_active
+        from hermes_constants import get_hermes_home, hermes_home_key
+        account = [headers.get(name) for name in ("Authorization", "OpenAI-Organization", "OpenAI-Project")]
+        home = current_secret_scope_home()
+        # An unstamped routed scope is not a known profile identity. Do not share its catalog.
+        if home is None and current_secret_scope() is None and not is_multiplex_active():
+            home = str(get_hermes_home())
+        memo_allowed = bool(all(account) and home)
+        if memo_allowed:
+            identity = ["official-openai-model-metadata-v1", hermes_home_key(home), *account]
+            memo_key = (normalized, hashlib.sha256(json.dumps(identity).encode("utf-8")).hexdigest())
+    if not force_refresh and memo_allowed:
         cached = _endpoint_model_metadata_cache.get(memo_key)
         if cached is not None and (time.time() - _endpoint_model_metadata_cache_time.get(memo_key, 0)) < _ENDPOINT_MODEL_CACHE_TTL:
             return cached
-        memo = _endpoint_disk_cache_get(normalized) if not local else None
+        memo = _endpoint_disk_cache_get(normalized) if not local and not official_openai else None
         if memo is not None:
             return _remember_endpoint_models(memo_key, memo)
     # Blackholed: return empty WITHOUT caching so it is retried once the entry expires.
@@ -1044,7 +1120,8 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: str = "", force_refres
         return {}
     alternate = normalized[:-3].rstrip("/") if normalized.endswith("/v1") else normalized + "/v1"
     candidates = [normalized] + ([alternate] if alternate != normalized else [])
-    headers = _auth_headers(api_key)
+    if headers is None:
+        headers = _auth_headers(api_key, base_url=normalized)
     verify = model_metadata_http.resolve_verify(normalized)
     last_error: Optional[Exception] = None
     if local:
@@ -1063,6 +1140,13 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: str = "", force_refres
         url = request_candidate.rstrip("/") + "/models"
         try:
             with model_metadata_http.stream(url, headers=headers, timeout=(5, 10), verify=verify) as response:
+                if official_openai and (
+                    not _official_openai_models_url(str(response.url))
+                    or any(not _official_openai_models_url(str(h.url)) for h in response.history)
+                ):
+                    # The metadata transport strips private headers across origins. A foreign
+                    # response must not be treated as this account's catalog (even if redirected back).
+                    return {}
                 if response.status_code in (401, 403):
                     logger.debug("Model metadata probe received HTTP %s from %s; stopping candidate probing", response.status_code, url)
                     break
@@ -1073,15 +1157,15 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: str = "", force_refres
             if any(m.get("owned_by") == "llamacpp" for m in payload.get("data", []) if isinstance(m, dict)):
                 with contextlib.suppress(Exception):
                     _apply_llamacpp_props(cache, request_candidate, headers, verify)
-            if cache and not local:
+            if cache and not local and not official_openai:
                 _endpoint_disk_cache_put(normalized, cache)
-            return _remember_endpoint_models(memo_key, cache)
+            return _remember_endpoint_models(memo_key, cache) if memo_allowed else cache
         except Exception as exc:
             last_error = exc
             _note_if_connect_timeout(exc, normalized)
     if last_error:
         logger.debug("Failed to fetch model metadata from %s/models: %s", normalized, last_error)
-    return _remember_endpoint_models(memo_key, {})
+    return _remember_endpoint_models(memo_key, {}) if memo_allowed else {}
 
 
 def _resolve_endpoint_context_length(model: str, base_url: str, api_key: str = "") -> Optional[int]:

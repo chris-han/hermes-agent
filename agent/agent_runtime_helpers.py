@@ -1184,11 +1184,41 @@ def _rebuild_primary_client(agent, rt: dict[str, Any], *, reason: str) -> None:
         agent.client = agent._create_openai_client(dict(rt["client_kwargs"]), reason=reason, shared=True)
 
 
+class OpenAIAccountBindingError(ValueError):
+    """Local account authority refusal; never a provider transport failure."""
+
+
+def _openai_account_binding_refused(agent, error: Exception) -> bool:
+    # The pinned SDK wraps a request-hook exception in APIConnectionError.
+    # Only typed local causes (not error strings from a provider) can trigger this exit.
+    pending = [error]
+    seen = set()
+    while pending:
+        item = pending.pop()
+        if item is None or id(item) in seen:
+            continue
+        seen.add(id(item))
+        if isinstance(item, OpenAIAccountBindingError):
+            return True
+        pending.extend((item.__cause__, item.__context__))
+    # A transport error can precede a profile switch. Never rebuild a previously
+    # scoped client from its stale primary snapshot after that switch.
+    validate = getattr(getattr(agent, "client", None), "_hermes_openai_account_validate_scope", None)
+    if callable(validate):
+        try:
+            validate()
+        except OpenAIAccountBindingError:
+            return True
+    return False
+
+
 def try_recover_primary_transport(
     agent, api_error: Exception, *, retry_count: int, max_retries: int,
 ) -> bool:
     """Rebuild the primary client once and retry after ``max_retries`` exhaust on a transient
     transport error. Skipped for aggregators (OpenRouter, Nous) that manage retries server-side."""
+    if _openai_account_binding_refused(agent, api_error):
+        return False
     error_type = type(api_error).__name__
     if agent._fallback_activated or error_type not in _TRANSIENT_TRANSPORT_ERRORS or agent._is_openrouter_url():
         return False
@@ -1977,6 +2007,121 @@ def _gemini_native_client(agent, client_kwargs: dict, httpx_verify, *, reason: s
     return client
 
 
+def _scope_openai_sdk_account(agent, client_kwargs: dict, *, verify=True, owns_http_client=False):
+    """Bind official native account headers to the actual request, not just SDK options."""
+    from openai import omit
+    from agent.model_metadata import _auth_headers, _normalize_base_url, _official_openai_origin
+    from urllib.parse import urlparse
+
+    base = _normalize_base_url(str(client_kwargs.get("base_url", "") or ""))
+    try:
+        route = urlparse(base)
+        official = (
+            getattr(agent, "provider", "") == "openai-api"
+            and _official_openai_origin(base)
+            and not route.query and not route.fragment and route.path.rstrip("/") in ("", "/v1")
+        )
+    except (TypeError, ValueError):
+        official = False
+    key = client_kwargs.get("api_key")
+    scoped = _auth_headers(key, base_url=base) if official and isinstance(key, str) else {}
+    headers = dict(client_kwargs.get("default_headers") or {})
+    accounts = ("OpenAI-Organization", "OpenAI-Project")
+    inferred = any(scoped.get(name) for name in accounts)
+    if official and inferred:
+        if any(name.lower() == "authorization" and value != scoped.get("Authorization")
+               for name, value in headers.items()):
+            raise OpenAIAccountBindingError("OpenAI account binding mismatch")
+        # Redundant equal defaults still risk multiple case-variant bearer values.
+        headers = {name: value for name, value in headers.items() if name.lower() != "authorization"}
+    for option, header in zip(("organization", "project"), accounts):
+        matches = [name for name in headers if name.lower() == header.lower()]
+        expected = scoped.get(header)
+        if official:
+            if any(headers[name] != expected for name in matches) or client_kwargs.get(option) not in (None, "", expected):
+                raise OpenAIAccountBindingError("OpenAI account binding mismatch")
+            for name in matches:
+                headers.pop(name)
+            client_kwargs[option] = expected or ""
+            if not expected:
+                headers[header] = omit
+        else:
+            # SDK default/header merge is case-sensitive before HTTPX construction.
+            # Preserve explicit foreign values (including Omit), but canonicalize a
+            # case-variant override into exactly one header.
+            if matches:
+                value = headers[matches[0]]
+                if any(headers[name] != value for name in matches):
+                    raise ValueError("Conflicting provider account headers")
+                for name in matches:
+                    headers.pop(name)
+                headers[header] = value
+            if client_kwargs.get(option) is None:
+                client_kwargs[option] = ""
+                if not matches:
+                    headers[header] = omit
+    if headers:
+        client_kwargs["default_headers"] = headers
+    else:
+        client_kwargs.pop("default_headers", None)
+
+    if not official:
+        return
+
+    # The official native service is canonical /v1 even if configured with its root.
+    if route.path.rstrip("/") == "":
+        client_kwargs["base_url"] = base + "/v1"
+    client_kwargs["max_retries"] = 0  # a local authority refusal may not be retried inside SDK
+
+    # Use only an exclusive HTTPX wrapper made by this constructor. Arbitrary
+    # supplied clients may be shared with another SDK/profile; refuse without
+    # mutating their hooks or closing them.
+    from openai import DefaultHttpxClient
+    http_client = client_kwargs.get("http_client")
+    if http_client is not None and not owns_http_client:
+        raise OpenAIAccountBindingError("OpenAI account transport ownership not verified")
+    if http_client is None:
+        http_client = DefaultHttpxClient(verify=verify)
+        client_kwargs["http_client"] = http_client
+
+    def validate_scope():
+        if inferred and _auth_headers(key, base_url=base) != scoped:
+            raise OpenAIAccountBindingError("OpenAI account binding mismatch")
+
+    def guard(request):
+        # HTTPX request hooks run per redirect hop, before dispatch. Allow only
+        # the native primary model catalog or supported Chat/Responses endpoints.
+        allowed = {
+            ("GET", b"/v1/models"),
+            ("POST", b"/v1/chat/completions"),
+            ("POST", b"/v1/responses"),
+        }
+        if (not _official_openai_origin(str(request.url))
+                or (request.method, request.url.raw_path.split(b"?", 1)[0]) not in allowed):
+            raise OpenAIAccountBindingError("OpenAI account route mismatch")
+        for header in accounts:
+            expected = scoped.get(header)
+            if request.headers.get_list(header) != ([expected] if expected else []):
+                raise OpenAIAccountBindingError("OpenAI account binding mismatch")
+        if inferred and request.headers.get_list("Authorization") != [scoped["Authorization"]]:
+            raise OpenAIAccountBindingError("OpenAI account binding mismatch")
+        validate_scope()
+
+    try:
+        hooks = http_client.event_hooks["request"]
+        if any(getattr(hook, "_hermes_openai_account_guard", False) for hook in hooks):
+            raise OpenAIAccountBindingError("OpenAI account transport already bound")
+        guard._hermes_openai_account_guard = True
+        hooks.append(guard)
+    except Exception:
+        # The owned wrapper is per-client; closing it does not close the shared
+        # pool beneath the normal keepalive wrapper.
+        with contextlib.suppress(Exception):
+            http_client.close()
+        raise
+    return http_client, validate_scope
+
+
 def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: bool) -> Any:
     from agent.auxiliary_client import (
         _to_openai_base_url,
@@ -2065,10 +2210,12 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
         configure_bedrock_openai_client_kwargs(
             client_kwargs, timeout=timeout if isinstance(timeout, (int, float)) else None,
         )
+    owns_http_client = False
     if "http_client" not in client_kwargs:
         keepalive_http = agent._build_keepalive_http_client(client_kwargs.get("base_url", ""), verify=httpx_verify)
         if keepalive_http is not None:
             client_kwargs["http_client"] = keepalive_http
+            owns_http_client = True
     # Retries belong to the outer conversation loop (honors Retry-After); SDK retries would
     # double-retry inside it. auxiliary_client keeps SDK retries as it isn't wrapped.
     # Delegate all rate-limit / 5xx retry to hermes's outer conversation loop, which honors Retry-After and
@@ -2088,7 +2235,19 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
     )
     # ``process_bootstrap.OpenAI`` is a lazy SDK proxy; resolved at call time so tests can patch it.
     from agent import process_bootstrap
-    client = process_bootstrap.OpenAI(**client_kwargs)
+    scoped_transport = None
+    try:
+        scoped_transport = _scope_openai_sdk_account(
+            agent, client_kwargs, verify=httpx_verify, owns_http_client=owns_http_client,
+        )
+        client = process_bootstrap.OpenAI(**client_kwargs)
+        if scoped_transport is not None:
+            client._hermes_openai_account_validate_scope = scoped_transport[1]
+    except Exception:
+        if scoped_transport is not None or owns_http_client:
+            with contextlib.suppress(Exception):
+                client_kwargs["http_client"].close()
+        raise
     # Routing proxies name the deployment they served in a response header (#54864).
     from agent.served_model import install_served_model_capture
     install_served_model_capture(agent, client)
