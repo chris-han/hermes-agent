@@ -64,3 +64,29 @@ test('desktop payload exposes only identity-qualified launchers while preserving
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('Semantier Windows bakes only the payload Node from the PM facts into the runtime', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'filex runtime '))
+  const identity = { cliName: 'semantier-test', semantierBuild: true }
+  const node = { target: 'win32-x64', version: '26.7.0', entry: 'node-26.7.0-win32-x64' }
+  const write = fields => fs.writeFileSync(path.join(root, 'tools/facts.json'),
+    JSON.stringify({ packages: { node: { ...node, ...fields } } }))
+
+  try {
+    fs.mkdirSync(path.join(root, 'tools', node.entry), { recursive: true })
+    fs.writeFileSync(path.join(root, 'manifest.json'), JSON.stringify({
+      target: 'win32-x64', runtime: { toolsDir: 'tools', commands: {} }
+    }))
+    write({})
+    assert.throws(() => stamps.stageDesktopLaunchers(root, identity), /Node/)
+    fs.writeFileSync(path.join(root, 'tools', node.entry, 'node.exe'), 'fixture')
+    const staged = stamps.stageDesktopLaunchers(root, identity)
+    assert.equal(staged.runtime.storeNode, 'tools/node-26.7.0-win32-x64/node.exe')
+    for (const invalid of [{ entry: '../external' }, { target: 'linux-x64' }, { version: '25.0.0' }]) {
+      write(invalid)
+      assert.throws(() => stamps.stageDesktopLaunchers(root, identity), /Node/)
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

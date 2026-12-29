@@ -3,6 +3,7 @@ import path from 'node:path'
 import { app, dialog, ipcMain, safeStorage } from 'electron'
 
 import { FileSyncSupervisor } from './file-sync-supervisor'
+import { bundledPayload } from './payload-backend'
 import { workspace } from './semantier-workspace-ipc'
 
 export function createFileSyncIpc(sourceForSender: (senderId: number) => string | null) {
@@ -28,6 +29,7 @@ export function createFileSyncIpc(sourceForSender: (senderId: number) => string 
     stateDir: path.join(app.getPath('userData'), 'file-sync'),
     binary: path.join(assets, process.platform === 'win32' ? 'filex.exe' : 'filex'),
     helper: path.join(assets, 'filex-child.mjs'),
+    storeNode: app.isPackaged && process.platform === 'win32' ? bundledPayload(process.resourcesPath)?.storeNode : undefined,
     identity,
     binding: origin => workspace(origin).client.fileSyncBinding(),
     seal: token => {

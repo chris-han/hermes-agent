@@ -57,6 +57,17 @@ desktop stamp. The desktop build embeds the stamp in Electron.
 `electron/payload-backend.ts` reads `runtime.sitePackages` from this stamp.
 It does not select a Python version or search for dependency directories.
 
+The managed Semantier Windows x64 bundle also records `runtime.storeNode`
+from the staged PM Node facts. The FileX supervisor runs its existing IPC
+helper with that exact executable, an empty Node argument list and its scoped
+environment. No extra Node installation or connection-specific runtime is
+needed. The builder disables Electron RunAsNode, Node options and the Node
+inspector for this bundle. It embeds the ASAR integrity header and restricts
+application loading to ASAR before package signing. Keep the stock Electron
+used to check native modules separate from this packaged executable. The
+protected native launch owner still verifies the installed package, original
+process and live signed scope independently.
+
 Staging does not prove native startup or package replacement. Those checks
 use the [bundled-update acceptance suite](../../tests/install/BUNDLED_UPDATES.md).
 Acceptance requires a native run with the actual signed release artifacts.

@@ -8,7 +8,8 @@ const mocks = vi.hoisted(() => ({ fork: vi.fn() }))
 vi.mock('node:child_process', () => ({ fork: mocks.fork }))
 import { FileSyncSupervisor } from './file-sync-supervisor'
 
-it('does not treat a post-spawn IPC/kill error as proof that the engine stopped', async () => {
+it.each(['bundled', 'development'])('keeps engine stop proof after IPC failure using %s Node', async mode => {
+  mocks.fork.mockClear()
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'filex-stop-proof-'))
   const folder = path.join(root, 'documents')
   await fs.mkdir(folder)
@@ -45,6 +46,7 @@ it('does not treat a post-spawn IPC/kill error as proof that the engine stopped'
     stateDir: path.join(root, 'private'),
     binary: 'pinned',
     helper: 'helper',
+    storeNode: mode === 'bundled' ? path.join(root, 'pinned node', 'node.exe') : undefined,
     identity: async () => ({ userId: 'a', workspaceId: 'wa' }),
     binding: async () => ({
       userId: 'a',
@@ -61,6 +63,23 @@ it('does not treat a post-spawn IPC/kill error as proof that the engine stopped'
   try {
     await supervisor.enable('https://cloud.example', folder)
     expect(supervisor.status().state).toBe('Synced')
+    expect(mocks.fork).toHaveBeenCalled()
+
+    for (const [helper, args, options] of mocks.fork.mock.calls) {
+      expect(helper).toBe('helper')
+      expect(args).toEqual([])
+      expect(options.stdio).toEqual(['ignore', 'pipe', 'ignore', 'ipc'])
+      expect(options.env.NODE_OPTIONS).toBeUndefined()
+
+      if (mode === 'bundled') {
+        expect(options.execPath).toBe(path.join(root, 'pinned node', 'node.exe'))
+        expect(options.execArgv).toEqual([])
+        expect(options.env.ELECTRON_RUN_AS_NODE).toBeUndefined()
+      } else {
+        expect(options.env.ELECTRON_RUN_AS_NODE).toBe('1')
+      }
+    }
+
     vi.useFakeTimers()
     const stopping = expect(supervisor.shutdown()).rejects.toThrow('not stopped')
     await vi.advanceTimersByTimeAsync(8001)

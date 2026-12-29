@@ -35,6 +35,7 @@ type Options = {
   stateDir: string
   binary: string
   helper: string
+  storeNode?: string
   identity: (origin: string) => Promise<Identity>
   binding: (origin: string) => Promise<Credential>
   seal: (value: string) => string
@@ -455,7 +456,7 @@ export class FileSyncSupervisor {
       FILEX_SYNC_DIR: state,
       FILEX_CLI_CONFIG: path.join(state, 'cli.yaml'),
       FILEX_LANG: 'en',
-      ELECTRON_RUN_AS_NODE: '1'
+      ...(this.options.storeNode ? {} : { ELECTRON_RUN_AS_NODE: '1' })
     }
 
     // FileX uses the platform trust store, including a configured Unix CA bundle.
@@ -598,7 +599,13 @@ export class FileSyncSupervisor {
       let child: ReturnType<typeof fork>
 
       try {
-        child = fork(this.options.helper, [], { env, stdio: ['ignore', 'pipe', 'ignore', 'ipc'] })
+        const { helper, storeNode } = this.options
+
+        child = fork(helper, [], {
+          ...(storeNode ? { execPath: storeNode, execArgv: [] } : {}),
+          env,
+          stdio: ['ignore', 'pipe', 'ignore', 'ipc']
+        })
       } catch {
         resolve({ code: 1, stdout: '' })
 

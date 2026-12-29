@@ -33,6 +33,7 @@ test('bundled launch paths come from build metadata without filesystem access', 
     repoDir: 'source-tree',
     toolsDir: 'binary-store',
     storePython: 'binary-store/custom-python/python',
+    storeNode: 'binary-store/custom-node/node.exe',
     sitePackages: 'dependencies/lib/python3.14/site-packages',
     commands: { hermes: 'commands/run-hermes', custom: 'commands/custom' }
   }
@@ -50,6 +51,7 @@ test('bundled launch paths come from build metadata without filesystem access', 
       const result = bundledPayload(resources, stamp(runtime))
       assert.ok(result)
       assert.equal(result.storePython, path.join(resources, 'agent-payload', runtime.storePython))
+      assert.equal(result.storeNode, path.join(resources, 'agent-payload', runtime.storeNode))
       assert.equal(result.sitePackages, path.join(resources, 'agent-payload', runtime.sitePackages))
       assert.equal(result.shim, result.commands.hermes)
       assert.equal(result.commands.custom, path.join(resources, 'agent-payload', runtime.commands.custom))

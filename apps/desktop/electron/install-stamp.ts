@@ -25,6 +25,7 @@ export interface PayloadRuntime {
   repoDir: string
   toolsDir: string
   storePython: string
+  storeNode?: string
   sitePackages: string
   commands: Record<string, string>
 }

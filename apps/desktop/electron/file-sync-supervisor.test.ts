@@ -117,7 +117,9 @@ it('refuses overlapping and symlink aliases for a foreign account', async () => 
   switchTo('b', 'wb')
   await expect(supervisor.enable('https://cloud.example', nested)).rejects.toThrow(/another account/)
   const alias = path.join(root, 'alias')
-  await fs.symlink(folder, alias, 'dir')
+  // Windows directory junctions exercise the same canonical owner check without a symlink privilege.
+  await fs.symlink(folder, alias, process.platform === 'win32' ? 'junction' : 'dir')
+  expect(await fs.realpath(alias)).toBe(await fs.realpath(folder))
   await expect(supervisor.enable('https://cloud.example', alias)).rejects.toThrow(/another account/)
 })
 it('fences an in-flight enable before it may launch after account change', async () => {
