@@ -5,6 +5,7 @@ import asyncio
 import logging
 import struct
 import uuid
+from dataclasses import dataclass
 from time import perf_counter_ns
 
 from .speech import FRAME_BYTES, PLAY_BYTES
@@ -12,6 +13,15 @@ from .speech import task_text, trusted_text
 
 _INPUT = struct.Struct("<I")
 _OUTPUT = struct.Struct("<II")
+
+
+@dataclass(frozen=True, slots=True)
+class _Review:
+    target: int
+    stamp: tuple[int, int, int]
+    frame: int
+    words: str
+    command: str
 
 
 class VoiceStream:
@@ -22,7 +32,7 @@ class VoiceStream:
         self.delegation_counts = dict(proposals=0, delegateSubmitted=0, delegateRejected=0, delegateBusy=0)
         self.history_origin = None
         self.history_reply = ""
-        self.delegated_origin = None
+        self.delegated_origin = self.submitted_origin = None
         self.used = False
         self.generation = self.sequence = self.index = 0
         self.playing = self.finished = False
@@ -37,7 +47,7 @@ class VoiceStream:
         return self.response
 
     async def _discard(self):
-        self.stamp = self.review = self.delegated_origin = None
+        self.stamp = self.review = self.delegated_origin = self.submitted_origin = None
         self.chat.invalidate()
         if self.response:
             self.response.cancel()
@@ -103,15 +113,8 @@ class VoiceStream:
         if op == "voice.start" and not extra:
             return await self._start(language)
         self._require_live()
-        if op in ("voice.confirm", "voice.reject") and extra == {"origin"}:
-            if (self.review is not None and type(msg["origin"]) is int
-                    and self.review == (msg["origin"], self.delegated_origin)):
-                self.review = None
-                if op == "voice.confirm":
-                    await self._cancel_task()
-                else:
-                    await self.event("listening")
-            return
+        if op in ("voice.confirm", "voice.reject", "voice.steer") and extra == {"origin"}:
+            return await self._decide(op, msg["origin"])
         if op == "voice.abort" and not extra:
             await self._discard()
             await self.service.call(self.client, "abort")
@@ -122,9 +125,40 @@ class VoiceStream:
                 meta, _ = await self.service.call(self.client, "drained", generation=self.generation)
                 if meta["accepted"]:
                     self.playing = self.finished = False
-                    await self.event("listening")
+                    await self._present_review_or_listen()
             return
         raise ValueError("unknown voice command")
+
+    def _current_review(self):
+        return (self.review is not None and self.review.target == self.delegated_origin
+                and self.response is not None and not self.response.done())
+
+    async def _present_review_or_listen(self):
+        # Desktop clears prior controls when playback drains. Offer the live
+        # decision after that boundary, never underneath its spoken reply.
+        if self._current_review():
+            review = self.review
+            event = "steerReview" if review.command == "voice.steer" else "review"
+            return await self.event(event, origin=review.stamp[2], text=review.words)
+        self.review = None
+        await self.event("listening")
+
+    async def _decide(self, op, origin):
+        from hermes_state_runtime import RuntimeStoreError
+        review = self.review
+        if (self.playing or not self._current_review() or type(origin) is not int
+                or origin != review.stamp[2] or op not in ("voice.reject", review.command)):
+            return
+        self.review = None
+        if op == "voice.reject":
+            return await self.event("listening")
+        if op == "voice.confirm":
+            return await self._cancel_task()
+        try:
+            sent = await self.chat.steer(review.target, review.stamp, review.words, frame=review.frame)
+        except (RuntimeStoreError, ValueError):
+            sent = False
+        await self.event("steerQueued" if sent else "steerUnavailable")
 
     async def _cancel_task(self):
         from hermes_state_runtime import RuntimeStoreError
@@ -146,19 +180,24 @@ class VoiceStream:
             return await self.event("delegateRejected")
         self._require_live()
         try:
-            validate = task_text if proposal["kind"] == "task" else trusted_text
-            words = validate(proposal["text"])
+            kind = proposal["kind"]
+            words = trusted_text(proposal["text"]) if kind == "cancel" else task_text(proposal["text"])
         except ValueError:
             return await self.event("delegateRejected")
-        if proposal["kind"] in ("cancel", "interrupt") and self.response is not None:
-            # Model control intent is only a suggestion. Use the existing
-            # explicit review before affecting a specific executing task.
-            self.review = (stamp[2], self.delegated_origin)
-            return await self.event("review", origin=stamp[2], text=words)
-        if proposal["kind"] != "task" or words.startswith(("/", "／")):
+        if kind not in ("task", "cancel", "interrupt") or words.startswith(("/", "／")):
             return await self.event("delegateRejected")
         if self.response is not None:
-            return await self.event("delegateBusy")
+            # The native model can describe a correction as a follow-up task.
+            # Let the user decide whether to send it to this exact execution.
+            if self.delegated_origin is None or self.delegated_origin >= stamp[0] or self.response.done():
+                return await self.event("delegateBusy")
+            command = "voice.confirm" if kind == "cancel" else "voice.steer"
+            self.review = _Review(self.delegated_origin, tuple(stamp), frame, words, command)
+            if not self.playing:
+                await self._present_review_or_listen()
+            return
+        if kind != "task":
+            return await self.event("delegateRejected")
         meta, _ = await self.service.call(self.client, "delegate", origin=stamp[2], frame=frame)
         if not meta["accepted"]:
             return await self.event("delegateRejected")
@@ -167,6 +206,9 @@ class VoiceStream:
 
     async def _terminal(self, stamp, words, frame):
         turn = await self.chat.submit(stamp, words, frame=frame)
+        if turn.origin != stamp[2] or self.delegated_origin != turn.origin:
+            raise PermissionError("foreign voice admission")
+        self.submitted_origin = turn.origin
         await self.event("delegateSubmitted")
         await self.chat.wait(turn)
         return turn
@@ -174,10 +216,18 @@ class VoiceStream:
     async def flush(self):
         # Process an already queued stop/disconnect before releasing settlement.
         task = self.response
-        if not task or not task.done():
+        if not task:
+            return
+        # Serialize worker I/O with the microphone loop. A queued submission is
+        # progress only. The authenticated terminal result always takes priority.
+        if not task.done():
+            if self.submitted_origin is not None:
+                self._require_live()
+                origin, self.submitted_origin = self.submitted_origin, None
+                await self.service.call(self.client, "interaction_progress", origin=origin)
             return
         self._require_live()
-        self.response = self.review = None
+        self.response = self.review = self.submitted_origin = None
         origin, self.delegated_origin = self.delegated_origin, None
         try:
             turn = task.result()
@@ -225,6 +275,7 @@ class VoiceStream:
         if result["interrupted"]:
             generation, reason = result["interrupted"]
             if self.playing and generation == self.generation:
+                self.review = None
                 self.playing = self.finished = False
                 await self.event("yield", generation=generation, reason=reason)
         if "complete" in result:
@@ -245,6 +296,12 @@ class VoiceStream:
         await self.flush()
 
     async def _direct_interaction(self, result):
+        if "started" in result:
+            if self.playing or result["started"] != self.generation + 1:
+                raise ValueError("unexpected native local generation")
+            self.generation += 1
+            self.playing, self.finished, self.index = True, False, 0
+            await self.event("reply", generation=self.generation, preparationUs=0)
         for interaction in result.get("interaction", ()):
             kind = interaction.get("kind")
             if kind == "reply_text":
@@ -256,12 +313,6 @@ class VoiceStream:
                 await self._delegate(interaction.get("proposal"), result["frame"])
             elif kind == "delegate_rejected":
                 await self.event("delegateRejected")
-        if "started" in result:
-            if self.playing or result["started"] != self.generation + 1:
-                raise ValueError("unexpected native local generation")
-            self.generation += 1
-            self.playing, self.finished, self.index = True, False, 0
-            await self.event("reply", generation=self.generation, preparationUs=0)
 
     async def _output(self, pair, block):
         if not self.playing or pair != [self.generation, self.index] or len(block) != PLAY_BYTES:

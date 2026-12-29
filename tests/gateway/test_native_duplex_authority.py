@@ -333,3 +333,86 @@ async def test_pending_voice_control_needs_one_bound_confirmation_and_leaves_typ
     finally:
         await stream._discard()
         route.end()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,mode", [
+    ("task", "apply"), ("interrupt", "apply"), ("task", "queued"),
+    ("task", "denied"), ("task", "reject"), ("task", "settled"),
+    ("task", "newer"), ("task", "unavailable"), ("task", "declined"),
+])
+async def test_voice_follow_up_targets_only_the_confirmed_running_admission(fixture, kind, mode):
+    from gateway.native_duplex.stream import VoiceStream
+    from gateway.session_contract import Submission
+    from gateway.session_controls import AuthorityConnection
+
+    db, owner, original, _, _ = fixture
+    events, steers = [], []
+
+    class Device:
+        def status(self, key):
+            return "ready"
+
+        async def send_json(self, message):
+            events.append(message)
+
+    device = Device()
+    rights = ["session:read", "session:submit"]
+    if mode != "denied":
+        rights.append("session:control")
+    connection = AuthorityConnection(owner, device, dict(
+        provider="local", user_id="human", native_bootstrap=True,
+        profile_id="p", instance_id="current", capabilities=rights))
+    route = Chat(connection, original.ref)
+    route.start("live", "zh")
+    turn = await route.submit([1, 10, 23], "请比较火车和飞机。", frame=24)
+    typed = await owner.submit(route.actor, Submission("typed", route.ref, {"text": "另一项。"}, "queue"))
+    text = "等等，我改变主意了，只说火车的优点。"
+
+    def steer(words):
+        steers.append(words)
+        return mode != "declined"
+
+    if mode != "queued":
+        row = claim_session_input(db, epoch=owner.epoch, session_id="chat")
+        assert row["admission_id"] == turn.admission
+        agent = SimpleNamespace() if mode == "unavailable" else SimpleNamespace(steer=steer)
+        owner.adopt_agent("chat", row["generation"], agent)
+
+    scope = dict(epoch="window", profile="p", session="chat")
+    stream = VoiceStream(device, device, route, "worker", scope)
+    stream.epoch, stream.delegated_origin = route.epoch, turn.origin
+    stream.response = asyncio.create_task(route.wait(turn))
+    stream.stamp = (30, 44, 57)
+    try:
+        await stream._delegate(dict(kind=kind, text=text), 58)
+        assert events[-1] == dict(scope, type="voice.steerReview", origin=57, text=text)
+        send = dict(scope, type="voice.steer", origin=57)
+        with pytest.raises(ValueError):
+            await stream.control(dict(send, text="replacement"), "zh")
+        with pytest.raises(PermissionError):
+            await stream.control(dict(send, session="foreign"), "zh")
+        await stream.control(dict(send, origin=56), "zh")
+        await stream.control(dict(send, type="voice.confirm"), "zh")
+        assert not steers and stream.review
+        if mode in ("newer", "settled"):
+            settle_session_input(db, epoch=owner.epoch, admission_id=turn.admission,
+                                 generation=row["generation"], outcome="completed", result={})
+            if mode == "newer":
+                later = claim_session_input(db, epoch=owner.epoch, session_id="chat")
+                assert later["admission_id"] == typed.admission_id
+                owner.adopt_agent("chat", later["generation"], agent)
+        if mode == "reject":
+            await stream.control(dict(send, type="voice.reject"), "zh")
+        await stream.control(send, "zh")
+        await stream.control(send, "zh")
+        assert stream.review is None
+        assert steers == ([text] if mode in ("apply", "declined") else [])
+        outcome = {"apply": "steerQueued", "reject": "listening"}.get(mode, "steerUnavailable")
+        assert events[-1]["type"] == "voice." + outcome
+        rows = list_session_admissions(db, session_id="chat", pending_only=False)
+        assert {row["admission_id"] for row in rows} == {typed.admission_id, turn.admission}
+        assert not any(row["outcome"] == "cancelled" for row in rows)
+    finally:
+        await stream._discard()
+        route.end()

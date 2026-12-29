@@ -155,17 +155,22 @@ class Chat:
         # The Desktop may have detached while waiting for the session writer.
         self.verify()
 
+    async def _control_receipt(self, turn):
+        self._check_live(turn)
+        self.owner.authorize(self.actor, self.ref, "session:control")
+        receipt = await self.owner.receipt(self.actor, self.ref, turn.admission)
+        self._check_live(turn)
+        if (receipt.ref != self.ref or receipt.authority_epoch != self.term
+                or receipt.admission_id != turn.admission):
+            raise PermissionError("foreign voice control")
+        return receipt
+
     async def cancel(self):
         """Explicit control targets only this voice request in its current generation."""
         turn = self.current
         if not turn or not turn.admission:
             return False
-        self._check_live(turn)
-        self.owner.authorize(self.actor, self.ref, "session:control")
-        receipt = await self.owner.receipt(self.actor, self.ref, turn.admission)
-        self._check_live(turn)
-        if receipt.ref != self.ref or receipt.authority_epoch != self.term:
-            raise PermissionError("foreign cancellation")
+        receipt = await self._control_receipt(turn)
         if receipt.status == "queued":
             await self.connection.cancel(self.ref, {"admission_id": turn.admission})
         elif receipt.status == "started" and type(receipt.execution_generation) is int:
@@ -174,15 +179,45 @@ class Chat:
             return False
         return True
 
+    def _utterance(self, stamp, frame):
+        start, last, origin = stamp
+        utterance = dict(epoch=self.epoch, start=start, last=last, end=origin, frame=frame, kind="task")
+        if not valid_native_utterance(utterance) or self.latest >= start:
+            raise ValueError("invalid or replayed utterance")
+        return utterance
+
+    async def steer(self, target, stamp, text, *, frame):
+        """A reviewed addition reaches only the voice claim that was shown."""
+        from gateway.session_busy_controls import correct
+
+        turn = self.current
+        if not turn or not turn.admission or type(target) is not int or target != turn.origin:
+            return False
+        self._utterance(stamp, frame)
+        words = task_text(text)
+        if words.startswith(("/", "／")):
+            return False
+        receipt = await self._control_receipt(turn)
+        generation = receipt.execution_generation
+        if receipt.status != "started" or type(generation) is not int:
+            return False
+        # session.steer rechecks the generation under its stream lock. Do not
+        # queue a new admission when there is no steerable running owner.
+        self.latest = frame
+        accepted = await correct(self.connection, self.ref, {
+            "text": words, "execution_generation": generation,
+        }, verb="steer")
+        return (accepted["status"] == "queued" and accepted["authority_epoch"] == self.term
+                and accepted["execution_generation"] == generation)
+
     async def submit(self, stamp, text, *, frame):
         """Only the server's closed evidence can call this, never a socket payload."""
         self.verify()
-        start, last, origin = stamp
         value = task_text(text)
-        utterance = dict(epoch=self.epoch, start=start, last=last, end=origin, frame=frame, kind="task")
-        if (not self.epoch or self.current
-                or not valid_native_utterance(utterance) or self.latest >= start):
+        if self.current:
             raise ValueError("invalid or replayed utterance")
+        utterance = self._utterance(stamp, frame)
+        origin = utterance["end"]
         key = f"duplex-{self.epoch}-{origin}"
         first = self.latest == -1
         self.latest = frame

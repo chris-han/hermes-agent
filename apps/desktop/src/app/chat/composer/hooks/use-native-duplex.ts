@@ -306,8 +306,9 @@ export function useNativeDuplex(
 
   const toggleMute = useCallback(() => owner.current?.toggleMute(), [])
   const stopTurn = useCallback(() => owner.current?.stopTurn(), [])
-  const review = useCallback((accept: boolean) => owner.current?.review(accept), [])
   const { view, canStart } = nativeControls(scope, session, Boolean(binding), observed)
+  const proposal = view?.review
+  const review = useCallback((accept: boolean) => owner.current?.review(accept, proposal), [proposal])
 
   return {
     view, selected: scope.selected, pending: scope.pending, local: Boolean(endpoint), canAttach, canStart,

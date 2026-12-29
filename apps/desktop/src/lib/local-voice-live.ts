@@ -13,8 +13,8 @@ export interface NativeView extends NativeAvailability {
   level: number
   elapsedSeconds: number
   canAttach?: boolean
-  review?: { origin: number; text: string }
-  notice?: 'unclear' | 'inChat' | 'delegateSubmitted' | 'delegateRejected' | 'delegateBusy'
+  review?: { action: 'stop' | 'steer'; origin: number; text: string }
+  notice?: 'unclear' | 'inChat' | 'delegateSubmitted' | 'delegateRejected' | 'delegateBusy' | 'steerQueued' | 'steerUnavailable'
   warning?: 'microphone' | 'overload'
 }
 
@@ -194,12 +194,12 @@ export class LocalVoice {
     }
   }
 
-  private requestReview(msg: Record<string, unknown>) {
+  private requestReview(msg: Record<string, unknown>, action: 'stop' | 'steer') {
     if (!Number.isSafeInteger(msg.origin) || typeof msg.text !== 'string' || !msg.text) {
       throw new Error('Invalid review')
     }
 
-    this.update({ phase: 'listening', review: { text: msg.text, origin: Number(msg.origin) } })
+    this.update({ phase: 'listening', notice: undefined, review: { action, text: msg.text, origin: Number(msg.origin) } })
   }
 
   private message(msg: Record<string, unknown>) {
@@ -245,7 +245,12 @@ export class LocalVoice {
         break
 
       case 'voice.review':
-        this.requestReview(msg)
+        this.requestReview(msg, 'stop')
+
+        break
+
+      case 'voice.steerReview':
+        this.requestReview(msg, 'steer')
 
         break
 
@@ -275,7 +280,9 @@ export class LocalVoice {
     const notices = new Map<unknown, NativeView['notice']>([
       ['voice.delegateSubmitted', 'delegateSubmitted'],
       ['voice.delegateRejected', 'delegateRejected'],
-      ['voice.delegateBusy', 'delegateBusy']
+      ['voice.delegateBusy', 'delegateBusy'],
+      ['voice.steerQueued', 'steerQueued'],
+      ['voice.steerUnavailable', 'steerUnavailable']
     ])
 
     const notice = notices.get(type)
@@ -341,11 +348,12 @@ export class LocalVoice {
     this.update({ muted, level: 0 })
   }
 
-  review(accept: boolean) {
-    const proposal = this.view.review
-
-    if (!proposal) { return }
-    this.send(accept ? 'confirm' : 'reject', { origin: proposal.origin })
+  review(accept: boolean, proposal: NativeView['review']) {
+    // A click can outlive the rendered proposal, even across a new socket
+    // whose frame numbers start over. Bind it to that exact review object.
+    if (!proposal || proposal !== this.view.review) { return }
+    const action = proposal.action === 'steer' ? 'steer' : 'confirm'
+    this.send(accept ? action : 'reject', { origin: proposal.origin })
     this.update({ review: undefined })
   }
 
