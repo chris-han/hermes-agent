@@ -15,12 +15,12 @@ def test_aligned_playback_match_requires_residual_check_and_expires():
     pcm = np.rint(np.repeat(src, 3) * 32768).astype('<i2').tobytes()
     echo = EchoGuard()
     echo.rendered(pcm)
-    assert echo.replayed(src[123:1403] * .4)
-    assert not echo.replayed(src[:1280] * .4 + rng.normal(0., .07, 1280).astype('f4'))
-    assert not echo.replayed(np.zeros(1280, 'f4'))
+    assert echo.near_end(src[123:1403] * .4) is None
+    assert echo.near_end(src[:1280] * .4 + rng.normal(0., .07, 1280).astype('f4')) is not None
+    assert echo.near_end(np.zeros(1280, 'f4')) is not None
     for _ in range(28):
-        echo.replayed(np.zeros(1280, 'f4'))
-    assert not echo.replayed(src[:1280] * .4)
+        echo.near_end(np.zeros(1280, 'f4'))
+    assert echo.near_end(src[:1280] * .4) is not None
 
 
 def test_band_limited_device_resampling_rejects_sibilant_echo_but_preserves_overlap():
@@ -34,9 +34,9 @@ def test_band_limited_device_resampling_rejects_sibilant_echo_but_preserves_over
     echo.rendered(np.rint(full * 32768).astype("<i2").tobytes())
     mic = (np.arange(1280, dtype="f8") + 81) / 16000
     feedback = (.25 * band(mic)).astype("f4")
-    assert echo.replayed(feedback)
+    assert echo.near_end(feedback) is None
     mixed = feedback + (.022 * np.sin(2*np.pi*320*mic)).astype("f4")
-    assert not echo.replayed(mixed)
+    assert echo.near_end(mixed) is not None
 
 
 def test_endpoint_keeps_short_pause_and_both_boundaries():

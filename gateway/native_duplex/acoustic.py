@@ -69,7 +69,8 @@ class EchoGuard:
     def __init__(self):
         self.reference = np.empty(0, np.float32)
         self.filtered = np.empty(0, np.float32)
-        self.age = 0
+        self.age = self.tick = self.rendered_samples = 0
+        self.path = None
 
     def rendered(self, output: bytes):
         if len(output) != PLAY_BYTES:
@@ -77,21 +78,61 @@ class EchoGuard:
         pcm = np.frombuffer(output, "<i2").astype(np.float32) / 32768
         reference = pcm.reshape(-1, 3).mean(axis=1)
         filtered = np.convolve(pcm, self._lowpass, "same")[::3]
+        self.rendered_samples += reference.size
         self.reference = np.concatenate((self.reference, reference))[-16000:]
         self.filtered = np.concatenate((self.filtered, filtered))[-16000:]
         self.age = 0
 
-    def replayed(self, samples):
+    def condition(self, packet):
+        """Silero and the listener receive the same quantized near signal."""
+        samples = np.frombuffer(packet, "<i2").astype(np.float32) / 32768
+        near = self.near_end(samples)
+        if near is None:
+            return bytes(FRAME_BYTES), np.zeros_like(samples), True
+        if near is not samples:
+            packet = np.rint(near * 32768).clip(-32768, 32767).astype("<i2").tobytes()
+            samples = np.frombuffer(packet, "<i2").astype(np.float32) / 32768
+        return packet, samples, False
+
+    def near_end(self, samples):
+        """Return the near signal, or None for isolated speaker playback."""
         self.age += 1
+        self.tick += 1
         if self.age == 13:
             self.reference = self.filtered = np.empty(0, np.float32)
+            self.path = None
         energy = float(samples @ samples)
         if len(self.reference) < samples.size or energy < samples.size * .01 ** 2:
+            return samples
+        clean = samples
+        for channel, ref in enumerate((self.reference, self.filtered)):
+            fit = self._fit(ref, samples, energy)
+            if fit is None:
+                continue
+            index, score, gain = fit
+            block = ref[index:index + samples.size]
+            location = self.rendered_samples - ref.size + index
+            residual = samples - block * gain
+            if float(residual @ residual) < samples.size * .01 ** 2:
+                if score >= .96:
+                    self.path = (channel, self.tick, location, float(gain))
+                return None
+            if self._aligned(channel, location, gain, samples.size):
+                # Never fit subtraction to the user's voice. Use only the gain
+                # measured on an earlier isolated copy at this exact delay.
+                clean = samples - block * self.path[-1]
+        return clean
+
+    def _aligned(self, channel, location, gain, size):
+        if self.path is None:
             return False
-        return any(self._isolated(ref, samples, energy) for ref in (self.reference, self.filtered))
+        source, tick, offset, prior = self.path
+        elapsed = self.tick - tick
+        return (source == channel and 0 < elapsed <= 8 and location == offset + elapsed * size
+                and abs(gain - prior) <= .1 * abs(prior))
 
     @staticmethod
-    def _isolated(ref, samples, energy):
+    def _fit(ref, samples, energy):
         count = samples.size
         dots = np.correlate(ref, samples, "valid")
         power = np.concatenate(([0.], np.cumsum(ref * ref, dtype=np.float64)))
@@ -99,9 +140,8 @@ class EchoGuard:
         score = dots ** 2 / np.maximum(1.e-8, energy * weight)
         index = int(score.argmax())
         if score[index] < .65 or weight[index] < 1.e-8:
-            return False
-        residual = samples - ref[index:index + count] * (dots[index] / weight[index])
-        return float(residual @ residual) < count * .01 ** 2
+            return None
+        return index, score[index], dots[index] / weight[index]
 
 
 @dataclass(frozen=True, slots=True)

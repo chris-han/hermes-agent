@@ -64,6 +64,40 @@ def input_turn(c, length=8):
     return [c.ingest(c.turn.sequence, block) for block in [SPEECH] * length + [SILENCE] * 13]
 
 
+@pytest.mark.parametrize("scenario", ["steady", "rolling", "no_reference", "shift", "changed_gain", "expired"])
+def test_playback_path_can_remove_only_the_confirmed_echo_from_overlap(scenario):
+    c, model = conversation({})
+    measured, received = [], []
+    model.push = lambda packet: received.append(packet) or (object(),)
+    model.measure = lambda samples: measured.append(samples.copy()) or VoiceBlock(.95, float(samples.std()))
+    rng = np.random.default_rng(51)
+    blocks = rng.integers(-6000, 6001, size=(20, 1280), dtype=np.int16)
+    near = rng.integers(-1400, 1401, 1280, dtype=np.int16)
+    blocks *= np.int16(2)
+    for i in range(0, 12, 2):
+        c.echo.rendered(np.repeat(blocks[i:i+2], 3).astype("<i2").tobytes())
+    at = 0 if scenario == "expired" else 10
+    first = blocks[at] // 2
+    f = c.ingest(0, SILENCE if scenario == "no_reference" else first.astype("<i2").tobytes())
+    assert received[-1] == SILENCE
+    assert bool(f.echo) == (scenario != "no_reference")
+    if scenario == "rolling":
+        c.echo.rendered(np.repeat(blocks[12:14], 3).astype("<i2").tobytes())
+    if scenario == "expired":
+        for _ in range(8):
+            c.ingest(c.turn.sequence, SILENCE)
+    reflected = blocks[at + c.turn.sequence] // (1 if scenario == "changed_gain" else 2)
+    if scenario == "shift":
+        reflected = np.roll(reflected, 1)
+    mixture = (reflected + near).astype("<i2")
+    frame = c.ingest(c.turn.sequence, mixture.tobytes())
+    assert not frame.echo and frame.onset
+    expected = near if scenario in ("steady", "rolling") else mixture
+    assert received[-1] == expected.astype("<i2").tobytes()
+    np.testing.assert_array_equal(measured[-1], expected.astype("f4") / 32768)
+    c.end()
+
+
 def test_only_one_reply_for_an_acoustic_turn_no_stale_retry():
     c, model = conversation({0: START, 2: TOOL_OPEN, 21: START, 22: END, 27: START, 28: TOOL_OPEN})
     assert not any(f.interaction for f in input_turn(c)[:-1])

@@ -4,8 +4,6 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 
-import numpy as np
-
 from .acoustic import Completed, EchoGuard, Utterance
 from .floor import END, PAD, START, Floor, ForcedReply
 from .interaction import TOOL_OPEN, InteractionEvent, NativeDialogue
@@ -383,22 +381,20 @@ class Conversation:
         if (type(sequence) is not int or sequence != self.turn.sequence
                 or len(packet) != FRAME_BYTES):
             raise ValueError("microphone discontinuity")
-        samples = np.frombuffer(packet, "<i2").astype(np.float32) / 32768
-        echo = self.echo.replayed(samples)
-        evidence = self.detector.measure(np.zeros_like(samples) if echo else samples)
+        packet, samples, echo = self.echo.condition(packet)
+        evidence = self.detector.measure(samples)
         onset = not self.turn.active and evidence.audible and not echo
         if onset:
             self._onset(sequence)
-        clean = bytes(FRAME_BYTES) if echo else packet
         was_active = self.turn.active
-        complete = self.turn.observe(sequence, clean, evidence)
+        complete = self.turn.observe(sequence, packet, evidence)
         short = was_active and not self.turn.active and 2 <= self.turn.voiced <= 8 and not self.suppressed
         if self.turn.active and self.turn.voiced >= 8:
             # A substantial new voice turn defers the previous result to Chat.
             if self.delegate_origin is not None:
                 self.resuming = True
                 self.delegate_result = self.delegate_origin = None
-        self.features.extend(self.listener.push(clean))
+        self.features.extend(self.listener.push(packet))
         if len(self.features) not in (1, 2):
             raise RuntimeError("invalid native input clock")
         dense = self.features.popleft()
