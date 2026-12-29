@@ -19,6 +19,7 @@ interface NativeCopy {
   inChat: string
   taskInChat: string
   controlHint: string
+  reviewCancel: string
   delegateSubmitted: string
   delegateRejected: string
   delegateBusy: string
@@ -42,7 +43,8 @@ const english: NativeCopy = {
   unclear: 'I couldn’t hear that clearly. Please say it again.',
   inChat: 'Check Chat for the full reply or task status.',
   taskInChat: 'Stopping playback doesn’t cancel the task. Check its status in Chat.',
-  controlHint: 'To stop or change the task, say what you want to do or use Chat.',
+  controlHint: 'The task is in Chat. To change it, say what to change or use Chat.',
+  reviewCancel: 'Review stop options',
   delegateSubmitted: 'Sent to Fidelis.', delegateRejected: 'Not sent to Fidelis. Please say it again or use Chat.',
   delegateBusy: 'Fidelis is still working. Use Chat to steer that task.',
   preparing: { inventory: 'Checking voice model', resources: 'Checking resources', model: 'Loading voice model' },
@@ -70,7 +72,8 @@ const chinese: NativeCopy = {
   check: '要停止当前后台任务吗？', stopTask: '停止任务', keepTask: '继续运行',
   unclear: '没听清，请再说一次。', inChat: '请在对话中查看完整回复或任务状态。',
   taskInChat: '停止播报不会取消任务。请在对话中查看任务状态。',
-  controlHint: '要停止或调整任务，请再说一次具体要求，或在对话中操作。',
+  controlHint: '任务仍在对话中。要调整任务，请说出具体要求，或在对话中操作。',
+  reviewCancel: '查看停止选项',
   delegateSubmitted: '已交给 Fidelis。', delegateRejected: '未提交给 Fidelis，请重新说明或使用对话框。',
   delegateBusy: 'Fidelis 正在处理任务，请通过对话框调整该任务。',
   preparing: { inventory: '正在校验语音模型', resources: '正在检查资源', model: '正在加载语音模型' },

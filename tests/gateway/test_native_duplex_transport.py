@@ -425,3 +425,133 @@ async def test_review_is_actionable_only_after_the_matching_playback_drains(cut)
         assert len(host.requests) == 1
     finally:
         await stream.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["drain", "onset", "settled", "proposal", "rejected"])
+async def test_short_hint_never_interrupts_playback_or_replaces_a_review(outcome):
+    host, stream = create()
+    host.done.clear()
+    host.frames[26][0]["onset"] = True
+    host.frames[42][0].update(short=True, complete=[26, 29, 42])
+    host.frames[43][0]["started"] = 1
+    host.frames[45][0]["finished"] = 1
+    if outcome == "onset":
+        host.frames[44][0]["onset"] = True
+    if outcome == "proposal":
+        host.frames[43][0]["interaction"] = [dict(
+            kind="delegate_proposal", generation=2, proposal=dict(kind="cancel", text="请取消。"))]
+    if outcome == "rejected":
+        host.frames[43][0]["interaction"] = [dict(kind="delegate_rejected", generation=2)]
+    await stream.control(command("start"), "zh")
+    try:
+        for frame in range(44):
+            await stream.audio(packet(frame))
+            if frame == 24:
+                await asyncio.wait_for(host.waiting.wait(), 2)
+        assert command("controlHint", frame=42) in host.sent
+        await stream.control(command("reviewCancel", frame=41), "zh")
+        await stream.control(command("reviewCancel", frame=42), "zh")
+        await stream.control(command("confirm", frame=42), "zh")
+        assert stream.playing and not any(op == "abort" for op, _ in host.calls)
+        assert not any(msg["type"] == "voice.cancelReview" for msg in host.sent)
+        if outcome == "settled":
+            host.done.set()
+            await asyncio.wait_for(stream.pending, 2)
+        for frame in (44, 45):
+            await stream.audio(packet(frame))
+        await stream.control(command("drained", generation=1), "zh")
+        if outcome in ("drain", "rejected"):
+            assert host.sent[-1] == command("cancelReview", frame=42)
+            await stream.control(command("reject", frame=42), "zh")
+        elif outcome == "proposal":
+            assert host.sent[-1] == command("review", origin=42, text="请取消。")
+            await stream.control(command("reject", origin=42), "zh")
+        else:
+            assert command("cancelReview", frame=42) not in host.sent
+            if outcome == "settled":
+                assert command("controlClosed") in host.sent
+        assert len(host.requests) == 1
+    finally:
+        await stream.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["settlement", "cancel"])
+async def test_cancel_and_terminal_observer_never_retire_each_other(first):
+    host, stream = create()
+    host.done.clear()
+    host.frames[40][0].update(short=True)
+    awake, reading, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    original = host.wait
+    attempts = []
+
+    async def wait(turn):
+        await original(turn)
+        awake.set()
+
+    async def answer(turn):
+        reading.set()
+        await release.wait()
+        return "A result"
+
+    async def cancel(snapshot):
+        attempts.append(snapshot)
+        # The real cancellation transaction wakes the terminal observer
+        # before returning its verified receipt to the voice controls.
+        host.done.set()
+        await awake.wait()
+        return "cancelled"
+
+    host.wait, host.answer, host.cancel = wait, answer, cancel
+    await stream.control(command("start"), "en")
+    try:
+        for frame in range(41):
+            await stream.audio(packet(frame))
+            if frame == 24:
+                await asyncio.wait_for(host.waiting.wait(), 2)
+        await stream.control(command("reviewCancel", frame=40), "en")
+        assert host.sent[-1] == command("cancelReview", frame=40)
+        if first == "settlement":
+            host.done.set()
+            await asyncio.wait_for(reading.wait(), 2)
+        await asyncio.wait_for(stream.control(command("confirm", frame=40), "en"), 2)
+        if first == "settlement":
+            assert not attempts and host.sent[-1] == command("inChat")
+        else:
+            assert not reading.is_set() and attempts == [23]
+            assert host.sent[-1] == command("yield", generation=0, reason="stopped")
+        await stream.audio(packet(41))
+    finally:
+        release.set()
+        await stream.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late", ["task", "cancel"])
+async def test_short_choice_cannot_become_fresh_work_or_repeat_a_rejected_stop(late):
+    host, stream = create()
+    host.done.clear()
+    host.frames[26][0]["onset"] = True
+    host.frames[46][0].update(short=True, complete=[26, 33, 46])
+    host.frames[47][0]["interaction"] = [dict(
+        kind="delegate_proposal", generation=2, proposal=dict(kind=late, text="Change the task."))]
+    await stream.control(command("start"), "en")
+    try:
+        for frame in range(47):
+            await stream.audio(packet(frame))
+            if frame == 24:
+                await asyncio.wait_for(host.waiting.wait(), 2)
+        assert host.sent[-1] == command("controlHint", frame=46)
+        if late == "task":
+            host.done.set()
+            await asyncio.wait_for(stream.pending, 2)
+            await stream.flush()
+        else:
+            await stream.control(command("reviewCancel", frame=46), "en")
+            await stream.control(command("reject", frame=46), "en")
+        await stream.audio(packet(47))
+        assert sum(op == "delegate" for op, _ in host.calls) == 1
+        assert stream.review is None and len(host.requests) == 1
+    finally:
+        await stream.stop()

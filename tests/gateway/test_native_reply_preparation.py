@@ -47,3 +47,30 @@ def test_retract_resets_fusion_and_yield_and_advances_only_real_frames():
     t.offset += 4
     with pytest.raises(RuntimeError):
         t.restore_listening(mark, [])
+
+
+def test_prepared_partial_utf8_does_not_insert_a_second_header_on_release():
+    from unittest.mock import Mock
+
+    from gateway.native_duplex.floor import END, START
+    from tests.gateway.test_native_duplex_engine import SILENCE, input_turn, preparation_turn
+
+    # The first two tokens of a three-byte character still decode to U+FFFD.
+    # A PAD after turn close must not consume the assistant prefix again.
+    call, model = preparation_turn({19: START, 20: 11, 21: PAD, 22: 12, 23: END})
+    model.interaction_header = Mock(wraps=model.interaction_header)
+    call.dialogue.decode = lambda ids: "\ufffd" if len(ids) < 3 else "中"
+    try:
+        waiting = input_turn(call)
+        assert waiting[-1].complete.completed == 20
+        assert not any(f.interaction or f.audio or f.started for f in waiting)
+        released = call.ingest(21, SILENCE)
+        model.interaction_header.assert_called_once_with(delegate_enabled=True)
+        assert not released.audio and not released.started
+        assert not any(e.kind == "reply_text" for e in released.interaction)
+        call.ingest(22, SILENCE)
+        completed = call.ingest(23, SILENCE)
+        assert completed.started == 1
+        assert "".join(e.delta for e in completed.interaction) == "中"
+    finally:
+        call.end()

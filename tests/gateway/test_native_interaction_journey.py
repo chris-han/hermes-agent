@@ -251,6 +251,41 @@ async def test_native_local_audio_while_hermes_work_is_pending(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
+async def test_reconnect_during_pending_chat_retires_only_unfinished_playback(tmp_path, monkeypatch):
+    import json
+    from gateway.native_duplex.playback import Playback
+
+    owner, route, ref = await _voice_owner(tmp_path, monkeypatch)
+    try:
+        route.start("original", "en")
+        await route.submit([1, 10, 23], "Please calculate.", frame=24)
+        states = ["playing", "unknown", "drained", "interrupted"]
+        for index, state in enumerate(states, start=1):
+            origin = 23 + index * 25
+            record = Playback(origin, index, "direct", queued=7680, played=7680 if state == "drained" else 0,
+                              state=state).snapshot(route.epoch)
+            await route.stage_dialogue(origin, assistant=f"Local answer {index}", playback=record,
+                                       close=state in ("drained", "interrupted"))
+        assert [row["playback"] for row in json.loads(route.history()) if "playback" in row] == states
+        original = list(owner.db.list_meta_prefix(route.dialogue_history.prefix))
+        route.end()
+        reconnected = Chat(route.connection, ref)
+        # VoiceStream reads history before opening the next epoch. The active
+        # admission prevents projection, so the detached receipt view must
+        # already distinguish a lost cursor from a live speaker.
+        assert await reconnected.project_dialogue() == 0
+        before = reconnected.history()
+        reconnected.start("next", "en")
+        assert reconnected.history() == before
+        assert [row["playback"] for row in json.loads(before) if "playback" in row] == [
+            "incomplete", "incomplete", "drained", "interrupted"]
+        assert list(owner.db.list_meta_prefix(route.dialogue_history.prefix)) == original
+        assert len(list_session_admissions(owner.db, session_id=ref.session_id, pending_only=True)) == 1
+    finally:
+        owner.db.close()
+
+
+@pytest.mark.asyncio
 async def test_cold_owner_recovers_unclosed_local_receipt_without_duplicate_or_provider(tmp_path, monkeypatch):
     from gateway.native_duplex.history import project_owner_idle
     from gateway.session_local_recovery import local_history
@@ -429,3 +464,103 @@ def test_fresh_native_epoch_never_speaks_until_current_input_is_complete(history
         assert frame.audio is not None and frame.audio[:2] == (1, 0)
     finally:
         c.end()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("voiced,decision", [
+    (2, "keep"), (4, "confirm"), (7, "claimed"), (8, "denied"), (2, "onset"), (2, "confirm"),
+])
+async def test_short_pad_clarification_uses_existing_admission_only(tmp_path, monkeypatch, voiced, decision):
+    from gateway.session_contract import Submission
+    from gateway.session_controls import AuthorityConnection
+
+    owner, _, ref = await _voice_owner(tmp_path, monkeypatch)
+    model = SyntheticInteraction({21: TOOL_OPEN})
+    state = SimpleNamespace(epoch=None, conversation=Conversation(
+        model, model, model, model, lambda _: [13, 14]))
+    messages = []
+    submitted = asyncio.Event()
+    scope = dict(epoch="window", profile="p", session=ref.session_id)
+
+    class Device:
+        def status(self, key):
+            return "ready"
+
+        async def start(self, key, epoch, language, history, **identity):
+            meta, _ = exchange_frame(state, dict(op="start", epoch=epoch, language=language, history=history, **identity), b"")
+            return meta["op"] == "started"
+
+        async def call(self, key, op, data=b"", **fields):
+            return exchange_frame(state, dict(epoch=state.epoch, op=op, **fields), data)
+
+        async def end(self, key):
+            await self.call(key, "end")
+
+        async def send_json(self, msg):
+            messages.append(msg)
+            if msg["type"] == "voice.delegateSubmitted":
+                submitted.set()
+
+    capabilities = ["session:read", "session:submit"]
+    if decision != "denied":
+        capabilities.append("session:control")
+    device = Device()
+    connection = AuthorityConnection(owner, device, dict(
+        provider="local", user_id="human", native_bootstrap=True, profile_id="p",
+        instance_id="current", capabilities=capabilities))
+    chat = Chat(connection, ref)
+    stream = VoiceStream(device, device, chat, object(), scope)
+
+    async def send(op, **fields):
+        await stream.control(dict(scope, type="voice." + op, **fields), "en")
+
+    async def speak(count):
+        for block in [SPEECH] * count + [SILENCE] * 13:
+            await stream.audio(struct.pack("<I", stream.sequence) + block)
+
+    def statuses():
+        rows = list_session_admissions(owner.db, session_id=ref.session_id, pending_only=False)
+        return {row["admission_id"]: (row["status"], row["outcome"]) for row in rows}
+
+    await send("start")
+    try:
+        await speak(8)
+        await stream.audio(struct.pack("<I", stream.sequence) + SILENCE)
+        await asyncio.wait_for(submitted.wait(), 3)
+        task = chat.current.admission
+        typed = await owner.submit(chat.actor, Submission("typed", ref, {"text": "Unrelated job."}, "queue"))
+        await speak(voiced)
+        frame = stream.sequence - 1
+        assert messages[-1] == dict(scope, type="voice.controlHint", frame=frame)
+        assert (stream.stamp is None) == (voiced == 2)
+        assert stream.review is None
+        await send("confirm", frame=frame)
+        await send("reviewCancel", frame=frame-1)
+        assert stream.review is None
+        await send("reviewCancel", frame=frame)
+        expected = {task: ("queued", None), typed.admission_id: ("queued", None)}
+        assert statuses() == expected
+        if decision == "denied":
+            assert messages[-1]["type"] == "voice.inChat" and stream.review is None
+        else:
+            assert messages[-1] == dict(scope, type="voice.cancelReview", frame=frame)
+        await send("confirm", origin=frame)
+        assert statuses() == expected
+        if decision == "onset":
+            await stream.audio(struct.pack("<I", stream.sequence) + SPEECH)
+        elif decision == "claimed":
+            claim = claim_session_input(owner.db, epoch=owner.epoch, session_id=ref.session_id)
+            assert claim["admission_id"] == task
+            expected[task] = ("started", None)
+        if decision == "keep":
+            await send("reject", frame=frame)
+        await send("confirm", frame=frame)
+        if decision == "confirm":
+            expected[task] = ("terminal", "cancelled")
+        await send("reviewCancel", frame=frame)
+        await send("confirm", frame=frame)
+        assert statuses() == expected
+        assert stream.review is None
+    finally:
+        await stream.stop()
+        owner.db.close()

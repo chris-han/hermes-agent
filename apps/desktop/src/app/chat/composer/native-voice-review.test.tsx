@@ -25,3 +25,21 @@ it('distinguishes sending a proposed addition from stopping the current task', (
   ui.rerender(<NativeVoiceReview decide={decide} view={view} />)
   expect(screen.queryByRole('button')).toBeNull()
 })
+
+it('offers an optional clarification without treating a short sound as a request to stop', () => {
+  const decide = vi.fn()
+  const view = { ...inactive('starting'), active: true, controlHint: { frame: 17 } }
+  const ui = render(<NativeVoiceReview decide={decide} view={{ ...view, notice: 'delegateRejected' }} />)
+  expect(screen.getByRole('status').textContent).toContain('调整任务')
+  expect(screen.queryByText('停止任务')).toBeNull()
+  expect(decide).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '查看停止选项' }))
+  expect(decide.mock.calls).toEqual([['review']])
+  ui.rerender(<NativeVoiceReview decide={decide} view={{ ...view, controlHint: { frame: 17, requested: true } }} />)
+  expect(screen.getByRole('button').hasAttribute('disabled')).toBe(true)
+  ui.rerender(<NativeVoiceReview decide={decide} view={{ ...view, review: { action: 'stop', frame: 17 } }} />)
+  expect(screen.getByRole('status').textContent).toBe('要停止当前后台任务吗？')
+  expect(screen.queryByText('查看停止选项')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '继续运行' }))
+  expect(decide).toHaveBeenLastCalledWith(false)
+})

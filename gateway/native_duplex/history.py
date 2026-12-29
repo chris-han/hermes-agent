@@ -50,9 +50,13 @@ class DialogueHistory:
             return None
         if not key.startswith(self.delivery):
             raise PermissionError("foreign native delivery")
-        value = json.loads(db.get_meta(key))
+        return self._playback_view(json.loads(db.get_meta(key)))
+
+    def _playback_view(self, value):
+        # Reconnecting while Chat owns the transcript can defer projection.
+        # A cursor from that prior socket is no longer a live speaker.
         if value["epoch"] != self.chat.epoch and value["state"] not in ("interrupted", "drained"):
-            value["state"] = "incomplete"
+            return dict(value, state="incomplete")
         return value
 
     def _stage_delivery(self, conn, origin, playback):
@@ -122,6 +126,9 @@ class DialogueHistory:
     def pending(self):
         db = self.chat.owner.db
         rows = [(key, json.loads(value)) for key, value in db.list_meta_prefix(self.prefix)]
+        for _, value in rows:
+            if playback := value.get("playback"):
+                value["playback"] = self._playback_view(playback)
         return sorted(rows, key=lambda row: (row[1]["time"], row[1]["origin"]))
 
     def project(self, *, closed_only=False):

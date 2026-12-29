@@ -96,6 +96,44 @@ describe('native voice on the current Composer', () => {
     expect(audio.open).not.toHaveBeenCalled()
   })
 
+  it('binds both manual clicks to their own call even when another chat repeats the frame number', async () => {
+    const { result, rerender } = nativeDesktop()
+
+    async function offer() {
+      await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+      const wire = sockets.at(-1)!
+
+      await act(async () => {
+        wire.ready()
+        result.current.start()
+        wire.message({ type: 'voice.started', language: 'zh' })
+        wire.message({ type: 'voice.controlHint', frame: 42 })
+      })
+
+      return wire
+    }
+
+    const previous = await offer()
+    const oldHint = result.current.review
+    act(() => oldHint('review'))
+    expect(previous.sent.at(-1)).toMatchObject({ type: 'voice.reviewCancel', frame: 42 })
+    act(() => previous.message({ type: 'voice.cancelReview', frame: 42 }))
+    const oldDecision = result.current.review
+
+    rerender('b')
+    const current = await offer()
+    expect(current).not.toBe(previous)
+    act(() => oldHint('review'))
+    expect(current.sent.at(-1)?.type).toBe('voice.start')
+    act(() => result.current.review('review'))
+    act(() => current.message({ type: 'voice.cancelReview', frame: 42 }))
+    act(() => oldDecision(true))
+    expect(current.sent.at(-1)?.type).toBe('voice.reviewCancel')
+    act(() => result.current.review(false))
+    expect(current.sent.at(-1)).toMatchObject({ type: 'voice.reject', frame: 42 })
+    expect(audio.stop).not.toHaveBeenCalled()
+  })
+
   it('releases the active epoch and watcher when a mounted pane hides', async () => {
     const { result, rerender } = nativeDesktop()
     await act(async () => { await vi.advanceTimersByTimeAsync(2) })

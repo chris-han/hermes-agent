@@ -13,9 +13,11 @@ export interface NativeView extends NativeAvailability {
   level: number
   elapsedSeconds: number
   canAttach?: boolean
-  review?: { action: 'stop' | 'steer'; origin: number; text: string }
+  controlHint?: { frame: number; requested?: boolean }
+  review?: { action: 'stop' | 'steer'; origin: number; text: string; frame?: never }
+    | { action: 'stop'; frame: number; origin?: never; text?: never }
   notice?: 'unclear' | 'inChat' | 'delegateSubmitted' | 'delegateRejected' | 'delegateBusy' | 'steerQueued' | 'steerUnavailable'
-    | 'controlHint' | 'taskInChat'
+    | 'taskInChat'
   warning?: 'microphone' | 'overload'
 }
 
@@ -247,6 +249,8 @@ export class LocalVoice {
     if (this.closed) { return }
 
     // The user may already have stopped this generation locally.
+    this.clearControls()
+
     if (msg.taskInChat === true) { this.update({ notice: 'taskInChat' }) }
 
     if (playing) { this.listening() }
@@ -257,7 +261,10 @@ export class LocalVoice {
       throw new Error('Invalid review')
     }
 
-    this.update({ phase: 'listening', notice: undefined, review: { action, text: msg.text, origin: Number(msg.origin) } })
+    this.update({
+      phase: 'listening', notice: undefined, controlHint: undefined,
+      review: { action, text: msg.text, origin: Number(msg.origin) }
+    })
   }
 
   private message(msg: Record<string, unknown>) {
@@ -284,6 +291,8 @@ export class LocalVoice {
       case 'voice.clock':
         if (!this.device) { throw new Error('Missing capture') }
         this.device.timing.heard(msg as unknown as Heard, performance.now())
+
+        if (msg.onset) { this.clearControls() }
 
         break
 
@@ -328,15 +337,36 @@ export class LocalVoice {
         break
 
       default:
-        this.handleNotice(msg.type)
+        this.handleNotice(msg)
     }
   }
 
-  private handleNotice(type: unknown) {
+  private clearControls() {
+    if (this.view.review || this.view.controlHint) { this.update({ controlHint: undefined, review: undefined }) }
+  }
+
+  private handleNotice({ type, frame }: Record<string, unknown>) {
+    if (type === 'voice.controlClosed') { return this.clearControls() }
+
+    if (type === 'voice.controlHint' || type === 'voice.cancelReview') {
+      if (typeof frame !== 'number' || !Number.isSafeInteger(frame) || frame < 0) {
+        throw new Error('Invalid control frame')
+      }
+
+      if (this.view.review) { return }
+
+      if (type === 'voice.controlHint') {
+        this.update({ controlHint: { frame } })
+      } else if (!this.playing && this.view.controlHint?.requested && this.view.controlHint.frame === frame) {
+        this.update({ phase: 'listening', notice: undefined, review: { action: 'stop', frame } })
+      }
+
+      return
+    }
+
     const notices = new Map<unknown, NativeView['notice']>([
       ['voice.unclear', 'unclear'],
       ['voice.inChat', 'inChat'],
-      ['voice.controlHint', 'controlHint'],
       ['voice.delegateSubmitted', 'delegateSubmitted'],
       ['voice.delegateRejected', 'delegateRejected'],
       ['voice.delegateBusy', 'delegateBusy'],
@@ -348,7 +378,9 @@ export class LocalVoice {
 
     if (!notice) { throw new Error('Invalid voice event') }
 
-    if (notice === 'unclear' || notice === 'inChat') {
+    if (notice === 'inChat' || notice === 'steerUnavailable') {
+      this.update({ phase: 'listening', controlHint: undefined, review: undefined, notice })
+    } else if (notice === 'unclear') {
       this.update({ phase: 'listening', review: undefined, notice })
     } else {
       this.update({ notice })
@@ -357,7 +389,7 @@ export class LocalVoice {
 
   private listening() {
     const { notice } = this.view
-    const keep = notice === 'inChat' || notice === 'controlHint' || notice === 'taskInChat'
+    const keep = notice === 'inChat' || notice === 'steerUnavailable' || notice === 'taskInChat'
     this.update({ phase: 'listening', review: undefined, notice: keep ? notice : undefined })
   }
 
@@ -415,13 +447,23 @@ export class LocalVoice {
     this.update({ muted, level: 0 })
   }
 
+  reviewCancel(hint: NativeView['controlHint']) {
+    // The first click requests a scoped review only. It never stops audio.
+    if (!hint || hint !== this.view.controlHint || hint.requested || this.view.review) { return }
+
+    if (this.send('reviewCancel', { frame: hint.frame })) {
+      this.update({ controlHint: { ...hint, requested: true } })
+    }
+  }
+
   review(accept: boolean, proposal: NativeView['review']) {
     // A click can outlive the rendered proposal, even across a new socket
     // whose frame numbers start over. Bind it to that exact review object.
     if (!proposal || proposal !== this.view.review) { return }
     const action = proposal.action === 'steer' ? 'steer' : 'confirm'
-    this.send(accept ? action : 'reject', { origin: proposal.origin })
-    this.update({ review: undefined })
+    const key = proposal.frame === undefined ? { origin: proposal.origin } : { frame: proposal.frame }
+    this.send(accept ? action : 'reject', key)
+    this.clearControls()
   }
 
   private cut(interrupted = false) {
@@ -434,6 +476,7 @@ export class LocalVoice {
   stopTurn() {
     if (!this.view.active) { return }
     this.cut()
+    this.clearControls()
 
     if (this.send('abort')) { this.listening() }
   }

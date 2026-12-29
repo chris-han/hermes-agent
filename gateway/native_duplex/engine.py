@@ -234,9 +234,11 @@ class Conversation:
             # follow-up as silence rather than sending the same END twice.
             token = TOOL_OPEN if first.token == TOOL_OPEN else PAD
         events, self.prepared_events = self.prepared_events, []
-        if token is not None:
-            events.extend(dialogue.consume(token))
-        if events and events[-1].kind == "header":
+        current = dialogue.consume(token) if token is not None else ()
+        events.extend(current)
+        # A prepared header already entered the model, even if its first
+        # UTF-8 character is still incomplete at release.
+        if current and current[-1].kind == "header":
             self.direct_text = ""
             # The fixed assistant header is not an additional microphone tick.
             first = self.thinker.interaction_header(delegate_enabled=True)
