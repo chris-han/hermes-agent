@@ -6,7 +6,7 @@ pending challenge; it cannot dispatch, change source, or create another Work.
 No static RPC callback, additional queue, credential or durable authority.
 """
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 import json
 import re
 import secrets
@@ -67,7 +67,7 @@ class NativeLastSendProofAuthority:
         if type(permit) is not str or not re.fullmatch(r"[a-f0-9]{64}", permit):
             _deny()
         self._current(handle, context, selection)
-        expires = datetime.now(timezone.utc) + timedelta(seconds=self._timeout)
+        expires = datetime.now(UTC) + timedelta(seconds=self._timeout)
         challenge = b"semantier.native-main.gesture.v1\x00" + json.dumps({
             "action": "last_send", "session": selection.session_id,
             "operation": selection.operation, "selection": selection.digest(),

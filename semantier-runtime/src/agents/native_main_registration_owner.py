@@ -6,7 +6,7 @@ bootstrap before any request path is admitted. This is not a key-registration
 RPC, a device ticket, a pipe-opener observation, or an additional durable store.
 """
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 
 from cryptography.hazmat.primitives import serialization
@@ -46,7 +46,7 @@ class NativeMainRegistrationOwner:
                     or actual.subject != (context.user_id, context.workspace_id, context.organization_id)
                     or actual.session_id != session_id or type(actual.valid_until) is not datetime
                     or actual.valid_until.utcoffset() != timedelta(0)
-                    or actual.valid_until <= datetime.now(timezone.utc)
+                    or actual.valid_until <= datetime.now(UTC)
                     or not all(type(x) is str and 0 < len(x) <= 256 and x.isprintable() for x in (
                         actual.registration_id, actual.issuer, actual.device_id, actual.launch_id,
                         actual.window_binding, actual.session_id, *actual.subject))

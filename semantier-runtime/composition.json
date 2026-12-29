@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "parent_commit": "bdcb1d41fd91ef20c00206ef01a86177178c1b8f",
+  "parent_commit": "bbcd9330a7ac3c3050dfd7525ad75586064642a5",
   "files": [
     {
       "path": "MODEL-NOTICE.txt",
@@ -716,7 +716,7 @@
     },
     {
       "path": "src/agents/native_gesture_proof.py",
-      "sha256": "c17e7f7f7f5939b9dcc1054f786d79edce23ee2cf10d0837c1b8e882777e6846"
+      "sha256": "083f91fb953e4ad7b0cc5be42ce0bb9234df71e04375f5a9b4f0e9f29c84bd4f"
     },
     {
       "path": "src/agents/native_hosted_handoff.py",
@@ -732,15 +732,15 @@
     },
     {
       "path": "src/agents/native_last_send_proof.py",
-      "sha256": "77afe5b48dc634f7fb318eadb136cf468e9325a1f290ac4a3081cf178973fe19"
+      "sha256": "c9d5021e3bb2f927e44cf8a0f4ad9174ea7108e073395857079a2c7526225951"
     },
     {
       "path": "src/agents/native_main_identity.py",
-      "sha256": "87be4db0669ecde6134c815cb6396f16e3f7778ae2d062194d3913eb22075f95"
+      "sha256": "09f4fbcc6fcd59f80c826a6a8d68fbe0093c68655769c448c35a80026eb83ba1"
     },
     {
       "path": "src/agents/native_main_registration_owner.py",
-      "sha256": "bcc5d503ac7305736463aac9ade14ae435da6955fa056fa61231c7d4e93924aa"
+      "sha256": "f2cae1262b899169f4fe5fd4b365050c0438724adf60002be0e55ed8cb2d764f"
     },
     {
       "path": "src/agents/native_protected_operation.py",

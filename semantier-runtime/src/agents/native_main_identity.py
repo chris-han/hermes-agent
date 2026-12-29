@@ -7,7 +7,7 @@ durable registration stay with the external provisioning owner. No lookup is
 installed by default. Handles are process-local and cannot approve an effect.
 """
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 import json
 import re
 import secrets
@@ -87,14 +87,14 @@ class NativeMainIdentityAuthority:
                 or type(item.public_key_pem) is not str or not 0 < len(item.public_key_pem) <= 2048
                 or type(item.key_fingerprint) is not str or not re.fullmatch("[0-9a-f]{64}", item.key_fingerprint)
                 or type(item.valid_until) is not datetime or item.valid_until.utcoffset() != timedelta(0)
-                or item.valid_until <= datetime.now(timezone.utc)):
+                or item.valid_until <= datetime.now(UTC)):
             _deny()
         return _Binding(item, session_id, context.session_token_hash)
 
     def begin(self, context, session_id):
         current = self._current(context, session_id)
         item = current.registration
-        expiry = min(item.valid_until, datetime.now(timezone.utc) + timedelta(seconds=30))
+        expiry = min(item.valid_until, datetime.now(UTC) + timedelta(seconds=30))
         message = b"semantier.native-main.identity.v1\x00" + json.dumps({
             "issuer": item.issuer, "registration": item.registration_id,
             "device": item.device_id, "launch": item.launch_id, "window": item.window_binding,
@@ -137,7 +137,7 @@ class NativeMainIdentityAuthority:
         with self._lock:
             if self._pending.pop(pending, None) is not challenge:
                 _deny()
-            if (current != challenge.binding or datetime.now(timezone.utc) >= challenge.expires_at
+            if (current != challenge.binding or datetime.now(UTC) >= challenge.expires_at
                     or time.monotonic() >= challenge.deadline):
                 _deny()
             handle = _Handle()

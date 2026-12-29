@@ -5,7 +5,7 @@ sign this challenge. Trusted startup must supply the independent original-main
 registration and current installed/source selection provider.
 """
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 import json
 import secrets
 from threading import Lock
@@ -61,7 +61,7 @@ class NativeGestureProofAuthority:
     def prepare(self, handle, selection):
         context = resolve_authenticated_tool_context()
         self._current(handle, context, selection)
-        expires = datetime.now(timezone.utc) + timedelta(seconds=30)
+        expires = datetime.now(UTC) + timedelta(seconds=30)
         message = b"semantier.native-main.gesture.v1\x00" + json.dumps({
             "action": "allow_once", "session": selection.session_id, "operation": selection.operation,
             "selection": selection.digest(), "expires": expires.isoformat(), "nonce": secrets.token_hex(32),
