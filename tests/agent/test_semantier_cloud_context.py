@@ -28,6 +28,7 @@ def cloud(tmp_path, monkeypatch, request):
     class Service(BaseHTTPRequestHandler):
         reads = []
         status = 200
+        failure_detail = {"code": "cloud_supplier_execution_unavailable"}
         first_tools = None
         tool_rounds = None
 
@@ -50,7 +51,7 @@ def cloud(tmp_path, monkeypatch, request):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             sent.append((self.headers, body))
             if self.status != 200:
-                self.reply(self.status, {"detail": {"code": "cloud_supplier_execution_unavailable",
+                self.reply(self.status, {"detail": {**self.failure_detail,
                                                     "message": "private diagnostic"}})
                 return
             if body.get("stream"):
@@ -281,9 +282,12 @@ def test_required_checkpoint_cannot_be_bypassed_by_local_recovery(cloud):
     assert len(db.get_messages_as_conversation(SESSION)) >= len(history)
 
 
-def test_dispatched_cloud_failure_never_compacts_or_replays(cloud):
+@pytest.mark.parametrize("supplier_auth", [False, True])
+def test_dispatched_cloud_failure_never_compacts_or_replays(cloud, supplier_auth):
     agent, db, sent, service = cloud
     service.status = 502
+    if supplier_auth:
+        service.failure_detail = {"code": "cloud_supplier_auth_rejected", "supplier_http_status": 401}
     history = _history(db)
     result = agent.run_conversation(ASK, task_id="duplex-3", conversation_history=history)
     assert len(sent) == 1
@@ -291,6 +295,11 @@ def test_dispatched_cloud_failure_never_compacts_or_replays(cloud):
     assert "private diagnostic" not in result["error"]
     assert "usage" in result["error"].lower() and "refresh" not in result["error"].lower()
     assert result["failure_reason"] == "cloud_request_stopped"
+    assert result["cloud_evidence"]["http_status"] == 502
+    assert result["cloud_evidence"]["gateway_code"] == service.failure_detail["code"]
+    if supplier_auth:
+        assert "supplier HTTP 401" in result["error"]
+    assert "private diagnostic" not in str(result["cloud_evidence"])
 
 
 def test_local_summary_scope_is_per_compressor_and_unwinds_after_failure(cloud, monkeypatch):

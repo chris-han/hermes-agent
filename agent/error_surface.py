@@ -198,6 +198,11 @@ def build_error_surface_from_result(result: Any, provider: str = "", model: str 
                     "provider": "custom", "message": "The selected custom provider has no configured endpoint or credential. "
                     "Select a configured provider in the model menu, then send again."}
         surface = _surface(_result_layer(reason, error_text, provider), reason, retryable, provider, model)
+        if reason == "cloud_request_stopped":
+            from agent.cloud_error_evidence import sanitize_cloud_evidence
+            evidence = sanitize_cloud_evidence(result.get("cloud_evidence"))
+            if evidence:
+                surface["cloud_evidence"] = evidence
         # When the provider named the moment its limit lifts (Retry-After / ``resets_at``,
         # ``agent/turn_recovery.py::_stamp_limit_reset``) the card can say "Limit resets at HH:mm"
         # next to Retry instead of leaving the user to guess (#98852). Epoch seconds.
