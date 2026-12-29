@@ -58,9 +58,7 @@ class NativeRpcTransport:
                     ctypes.memmove(response, output, len(output))
                 size[0] = len(output)
                 return 0
-            except Exception:
-                # Generic bounded transport error: never expose input, approval,
-                # credential values, or plugin/provider exceptions via RPC.
+            except Exception:  # health: allow BLE001 -- ctypes callbacks cannot propagate Python exceptions or log protected RPC data.
                 return _ERROR_ACCESS_DENIED
 
         self._callback = dispatch_type(dispatch)

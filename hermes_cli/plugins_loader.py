@@ -18,6 +18,7 @@ import sys
 import threading
 import types
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Union
@@ -29,7 +30,7 @@ from hermes_cli.plugins_manifest import PluginManifest, manifest_key, portable_m
 from hermes_cli.plugins_state import _plugin_settings_entry
 
 if TYPE_CHECKING:  # pragma: no cover
-    from hermes_cli.plugins import LoadedPlugin, PluginContext
+    from hermes_cli.plugins import PluginContext
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -197,6 +198,24 @@ def _dist_installed(req: str) -> Optional[bool]:
         return False
     except Exception:
         return None
+
+
+@dataclass
+class LoadedPlugin:
+    """Runtime state for a single loaded plugin."""
+
+    manifest: PluginManifest
+    module: Optional[types.ModuleType] = None
+    tools_registered: list[str] = field(default_factory=list)
+    hooks_registered: list[str] = field(default_factory=list)
+    middleware_registered: list[str] = field(default_factory=list)
+    commands_registered: list[str] = field(default_factory=list)
+    enabled: bool = False
+    error: Optional[str] = None
+    # Bundled platform recorded as a not-yet-imported loader (see _register_deferred_platform).
+    deferred: bool = False
+    # Exact native-only source actually executed by this incumbent loaded module.
+    native_release_load: Any = None
 
 
 class PluginLoaderMixin:
@@ -453,6 +472,29 @@ class PluginLoaderMixin:
             settings = {}
         for warning in validate_config_schema(plugin_id, manifest.config_schema, settings):
             logger.warning("Plugin %s config: %s", plugin_id, warning)
+
+    def native_operation_export(self, installed_root, content_hash, entry_sha256):
+        """Resolve the existing exact loaded native-only module; not a grant."""
+        from hermes_cli.native_release_load import capture_native_release_load
+
+        root = Path(installed_root).resolve()
+        with self._discovery_lock:
+            matches = [item for item in self._plugins.values()
+                       if item.enabled and not item.error and item.module is not None
+                       and item.native_release_load is not None
+                       and item.native_release_load.root == root]
+            if len(matches) != 1:
+                raise PermissionError("Native-only Hermes module unavailable")
+            loaded = matches[0]
+            witness = loaded.native_release_load
+            if (witness.content_hash != content_hash or witness.entry_sha256 != entry_sha256
+                    or capture_native_release_load(root) != witness
+                    or Path(loaded.module.__file__).resolve() != root / "__init__.py"):
+                raise PermissionError("Native-only Hermes module differs from installed release")
+            factory = getattr(loaded.module, "protected_registrations", None)
+            if not callable(factory):
+                raise PermissionError("Native-only operation export unavailable")
+            return loaded.module, witness, factory
 
     def _load_plugin(self, manifest: PluginManifest) -> None:
         """Import a plugin module and call its ``register(ctx)`` function."""

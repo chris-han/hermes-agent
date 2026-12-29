@@ -163,6 +163,21 @@ export async function decodeHostedProjectFileResponse(resource:string, method:st
   return {hash,bytes:raw.buffer,contentType:response.headers.get('content-type')||'application/octet-stream'}
 }
 
+function publicDataOperation(id: string, url: URL, method: string, body: unknown): string | null {
+  const parts = url.pathname.split('/')
+  const identity = /^[A-Za-z0-9_.:-]{1,128}$/
+  const fields = ['release_id', 'occurrence_id']
+  const keys = Array.from(url.searchParams.keys())
+  if (method !== 'GET' || body !== undefined || parts.length !== 6 ||
+      parts[4] !== 'products' || parts[5] !== id || !identity.test(parts[3]) ||
+      parts[3] === '.' || parts[3] === '..' ||
+      keys.some(k => !fields.includes(k) || url.searchParams.getAll(k).length !== 1 ||
+        !identity.test(url.searchParams.get(k) || ''))) {return null}
+  // Scope is limited to the exact installed application product. Runtime
+  // independently checks the signed consumer grant and supported pin schema.
+  return 'public-data.read'
+}
+
 /** Application transport is limited to its own reviewed Hermes namespace.
  * Operation-specific data validation and side-effect admission remain in the
  * exact verified plugin and its existing owner services. */
@@ -173,18 +188,7 @@ export function applicationOperation(id: string, path: string, method: string, b
   try {url = new URL(path, 'https://desktop.invalid')} catch {return null}
   if (path !== url.pathname + url.search) {return null}
   if (url.pathname.startsWith('/api/public-data-pipelines/')) {
-    const parts = url.pathname.split('/')
-    const identity = /^[A-Za-z0-9_.:-]{1,128}$/
-    const fields = ['release_id', 'occurrence_id']
-    const keys = Array.from(url.searchParams.keys())
-    if (method !== 'GET' || body !== undefined || parts.length !== 6 ||
-        parts[4] !== 'products' || parts[5] !== id || !identity.test(parts[3]) ||
-        parts[3] === '.' || parts[3] === '..' ||
-        keys.some(k => !fields.includes(k) || url.searchParams.getAll(k).length !== 1 ||
-          !identity.test(url.searchParams.get(k) || ''))) {return null}
-    // Scope is limited to the exact installed application product. Runtime
-    // independently checks the signed consumer grant and supported pin schema.
-    return 'public-data.read'
+    return publicDataOperation(id, url, method, body)
   }
   if (!url.pathname.startsWith('/api/plugins/')) {return null}
   const parts = url.pathname.split('/')

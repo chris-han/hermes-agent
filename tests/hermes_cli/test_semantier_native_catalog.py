@@ -50,23 +50,30 @@ def test_native_release_uses_real_immutable_manifest_without_renderer(package_ro
         catalog.verify_native_release(row, release, package_root)
 
 
-@pytest.mark.parametrize("changed", ["renderer", "local_setup", "roles", "duplicate-op", "foreign-release", "missing-primary"])
-def test_native_policy_does_not_inherit_or_mix_renderer_settings(package_root, changed):
+@pytest.mark.parametrize(("path", "invalid"), [
+    (("application",), {"routes": ["/fake"], "roles": ["owner"], "operations": []}),
+    (("local_setup",), []),
+    (("native", "roles"), ["owner", "owner"]),
+    (("native", "device_operations", 0, "operations"), OPS + OPS),
+], ids=["renderer", "local_setup", "roles", "duplicate-op"])
+def test_native_policy_does_not_mix_renderer_settings(package_root, path, invalid):
+    row, _ = make_row(package_root)
+    target = row
+    for field in path[:-1]:
+        target = target[field]
+    target[path[-1]] = invalid
+    with pytest.raises(ValueError):
+        catalog.approved_native_releases(row, with_operations=True)
+
+
+@pytest.mark.parametrize("approved", [False, True], ids=["foreign-release", "missing-primary"])
+def test_native_policy_requires_the_primary_release(package_root, approved):
     row, release = make_row(package_root)
-    if changed == "renderer":
-        row["application"] = {"routes": ["/fake"], "roles": ["owner"], "operations": []}
-    elif changed == "local_setup":
-        row["local_setup"] = []
-    elif changed == "roles":
-        row["native"]["roles"] = ["owner", "owner"]
-    elif changed == "duplicate-op":
-        row["native"]["device_operations"][0]["operations"] = OPS + OPS
-    elif changed == "foreign-release":
-        row["native"]["device_operations"][0]["release"] = {**release, "package_ref": "2"*40}
-    elif changed == "missing-primary":
-        old = {**release, "package_ref": "2"*40, "version": "0.0.9"}
-        row["approved_releases"] = [old]
-        row["native"]["device_operations"] = [{"release": old, "operations": OPS}]
+    other = {**release, "package_ref": "2" * 40}
+    if approved:
+        other["version"] = "0.0.9"
+        row["approved_releases"] = [other]
+    row["native"]["device_operations"][0]["release"] = other
     with pytest.raises(ValueError):
         catalog.approved_native_releases(row, with_operations=True)
 

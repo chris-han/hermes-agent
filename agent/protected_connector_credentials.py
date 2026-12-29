@@ -7,6 +7,7 @@ getter, secondary store, user-supplied transport or live fallback exists here.
 """
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import wraps
 import re
 from threading import get_ident
 import uuid
@@ -45,6 +46,20 @@ class RegisteredConnectorIssuer:
         return (callable(self.validate_pair) and callable(self.issue)
                 and (self.settings_operation is None or
                      type(self.settings_operation) is str and bool(self.settings_operation)))
+
+
+def _private_provider_call(function):
+    """Do not carry provider exceptions or their tracebacks across this boundary."""
+    @wraps(function)
+    def guarded(*args, **kwargs):
+        try:
+            return function(*args, **kwargs)
+        except Exception:  # health: allow BLE001 -- Provider-defined failures may contain secrets, including in their tracebacks.
+            denied = PermissionError("PROTECTED_CONNECTOR_CREDENTIAL_UNAVAILABLE")
+        # Raising in the except block retains the private exception as __context__.
+        raise denied
+
+    return guarded
 
 
 class ProtectedConnectorCredentials:
@@ -94,93 +109,87 @@ class ProtectedConnectorCredentials:
     def _matches(records, partition):
         return [row for row in records if row.get("kind") == _KIND and row.get("scope") == partition]
 
+    @_private_provider_call
     def current_pair(self, active, partition, revision, *, issue=False):
         """Only the exact active provider can request a token; never return raw fields."""
-        try:
-            selection, original = self._binding(active)
-            issuer = self._issuer(active)
-            thread = get_ident()
-            if partition != original.partition or revision != original.revision or not revision or type(issue) is not bool:
+        selection, original = self._binding(active)
+        issuer = self._issuer(active)
+        thread = get_ident()
+        if partition != original.partition or revision != original.revision or not revision or type(issue) is not bool:
+            _deny()
+
+        def binding_current():
+            if get_ident() != thread or self._binding(active) != (selection, original) or self._issuer(active) is not issuer:
                 _deny()
 
-            def binding_current():
-                if get_ident() != thread or self._binding(active) != (selection, original) or self._issuer(active) is not issuer:
+        def read_pair():
+            with self._vault._official_locked(original.partition):
+                rows = self._matches(self._vault._read_all(), original.partition)
+                if len(rows) != 1 or rows[0].get("id") != revision or type(rows[0].get("pair")) is not dict:
                     _deny()
+                pair = deepcopy(rows[0]["pair"])
+            if issuer.validate_pair(pair, original.provider_context) is not True:
+                _deny()
+            return pair
 
-            def read_pair():
-                with self._vault._official_locked(original.partition):
-                    rows = self._matches(self._vault._read_all(), original.partition)
-                    if len(rows) != 1 or rows[0].get("id") != revision or type(rows[0].get("pair")) is not dict:
-                        _deny()
-                    pair = deepcopy(rows[0]["pair"])
-                if issuer.validate_pair(pair, original.provider_context) is not True:
-                    _deny()
-                return pair
+        pair = read_pair()
+        binding_current()
+        if not issue:
+            return None
 
-            pair = read_pair()
+        def last_send():
             binding_current()
-            if not issue:
-                return None
+            if read_pair() != pair:
+                _deny()
+            binding_current()
 
-            def last_send():
-                binding_current()
-                if read_pair() != pair:
-                    _deny()
-                binding_current()
+        last_send()
+        result = issuer.issue(pair, original.provider_context, last_send)
+        last_send()
+        return result
 
-            last_send()
-            result = issuer.issue(pair, original.provider_context, last_send)
-            last_send()
-            return result
-        except Exception:
-            # Credential/transport failures must not leak underlying secret data.
-            # The registered domain issuer may return a reduced diagnostic as data.
-            raise PermissionError("PROTECTED_CONNECTOR_CREDENTIAL_UNAVAILABLE") from None
-
+    @_private_provider_call
     def edit_current(self, active):
         """One genuine native Settings interaction; not a caller-supplied credential."""
-        try:
-            selection, original = self._binding(active)
-            issuer = self._issuer(active)
-            if self._settings_observation is None or selection.operation != issuer.settings_operation:
+        selection, original = self._binding(active)
+        issuer = self._issuer(active)
+        if self._settings_observation is None or selection.operation != issuer.settings_operation:
+            _deny()
+        edit = self._settings_observation(active)
+        if type(edit) is not NativeCredentialEdit or edit.action not in ("set", "clear"):
+            _deny()
+        if (edit.action == "set" and (type(edit.pair) is not dict or
+                issuer.validate_pair(edit.pair, original.provider_context) is not True)) or (
+                edit.action == "clear" and edit.pair is not None):
+            _deny()
+        partition = original.partition
+        with self._vault._official_locked(partition):
+            records = self._vault._read_all()
+            prior = self._matches(records, partition)
+            if len(prior) > 1 or bool(prior) != bool(original.revision) or (
+                    prior and prior[0].get("id") != original.revision):
                 _deny()
-            edit = self._settings_observation(active)
-            if type(edit) is not NativeCredentialEdit or edit.action not in ("set", "clear"):
+        if self._binding(active) != (selection, original) or self._issuer(active) is not issuer:
+            _deny()
+        # Do not hold the encrypted store lock while the live native owner
+        # rechecks, or while a real settings interaction can cancel.
+        with self._vault._official_locked(partition):
+            if records != self._vault._read_all():
                 _deny()
-            if (edit.action == "set" and (type(edit.pair) is not dict or
-                    issuer.validate_pair(edit.pair, original.provider_context) is not True)) or (
-                    edit.action == "clear" and edit.pair is not None):
-                _deny()
-            partition = original.partition
-            with self._vault._official_locked(partition):
-                records = self._vault._read_all()
-                prior = self._matches(records, partition)
-                if len(prior) > 1 or bool(prior) != bool(original.revision) or (
-                        prior and prior[0].get("id") != original.revision):
-                    _deny()
-            if self._binding(active) != (selection, original) or self._issuer(active) is not issuer:
-                _deny()
-            # Do not hold the encrypted store lock while the live native owner
-            # rechecks, or while a real settings interaction can cancel.
-            with self._vault._official_locked(partition):
-                if records != self._vault._read_all():
-                    _deny()
+            if prior:
+                records.remove(prior[0])
+            if edit.action == "clear":
                 if prior:
-                    records.remove(prior[0])
-                if edit.action == "clear":
-                    if prior:
-                        self._vault._write_official(records, partition["profile"])
-                    result = {"status": "unset", "revision": None}
-                else:
-                    revision = "native_pair_" + uuid.uuid4().hex
-                    records.append({"kind": _KIND, "id": revision, "scope": partition, "pair": deepcopy(edit.pair)})
                     self._vault._write_official(records, partition["profile"])
-                    result = {"status": "set", "revision": revision}
-            # If native context changes after the durable edit, do not expose
-            # a stale success. Existing encrypted evidence is not rolled back.
-            live, observed = self._binding(active)
-            if live != selection or observed.partition != partition or self._issuer(active) is not issuer:
-                _deny()
-            return result
-        except Exception:
-            raise PermissionError("PROTECTED_CONNECTOR_CREDENTIAL_UNAVAILABLE") from None
+                result = {"status": "unset", "revision": None}
+            else:
+                revision = "native_pair_" + uuid.uuid4().hex
+                records.append({"kind": _KIND, "id": revision, "scope": partition, "pair": deepcopy(edit.pair)})
+                self._vault._write_official(records, partition["profile"])
+                result = {"status": "set", "revision": revision}
+        # If native context changes after the durable edit, do not expose
+        # a stale success. Existing encrypted evidence is not rolled back.
+        live, observed = self._binding(active)
+        if live != selection or observed.partition != partition or self._issuer(active) is not issuer:
+            _deny()
+        return result

@@ -9,7 +9,7 @@ import { launchCloudWorkerTurn } from './cloud-worker-turn'
 import { SEMANTIER_UI } from './desktop-experience'
 import type {ManagedDeviceEnrollment} from './managed-device-enrollment'
 import { nativeHostedRequestHash, observeHostedTurn, requireSameHostedTurn } from './native-hosted-turn'
-import { bindOriginalNativeWindow, type BindProtectedNativeOperation, type NativeForegroundApproval } from './native-protected-window'
+import { bindOriginalNativeWindow, type BindProtectedNativeOperation } from './native-protected-window'
 import type {PersonalCapabilitySync,PersonalPin,PersonalSnapshot} from './personal-capability-sync'
 import type { TenderWorkbenchOperationResult, TenderWorkbenchReadResult } from './semantier-tender-workbench-transport'
 import type { WorkspaceAuthApi } from './semantier-workspace-auth'
@@ -265,6 +265,87 @@ async function withProjectScope<T>(
   assertWorkspaceScope(await client.identity(), scope)
 
   return result
+}
+
+function assertCloudTurnHistory(result: WorkspaceHistory, requestIdentity: string, message: string, cloudAnswer: string) {
+  const requestHash = createHash('sha256').update(message).digest('hex')
+
+  const matches = result.messages.flatMap((row, index) =>
+    row.role === 'user' && row.metadata?.durable_request_id === requestIdentity ? [index] : [])
+
+  const start = matches[0]
+
+  if (matches.length !== 1 || result.messages[start].metadata?.durable_request_hash !== requestHash) {
+    throw new Error('The local Cloud turn receipt is uncertain. Recover the original conversation.')
+  }
+
+  const tail = result.messages.slice(start + 1)
+  const nextUser = tail.findIndex(row => row.role === 'user')
+  const replies = nextUser < 0 ? tail : tail.slice(0, nextUser)
+
+  if (!replies.some(row => row.role === 'assistant' && (row.text ?? row.content) === cloudAnswer)) {
+    throw new Error('The local Cloud answer is not in the authoritative history.')
+  }
+}
+
+/** Bind the originating window synchronously, before either worker or hosted admission. */
+function captureProtectedTurn(
+  event: Electron.IpcMainInvokeEvent, scope: WorkspaceScope, sessionId: string, message: string, requestIdentity: string,
+  stream: { origin: string; local: boolean; controller: AbortController }, isCurrent: () => boolean,
+  client: ReturnType<typeof workspace>['client'], identitySignal: AbortSignal | undefined, setup?: WechatSetupContext,
+  bindProtectedNativeOperation?: BindProtectedNativeOperation,
+) {
+  if (!bindProtectedNativeOperation || !setup || !identitySignal) {return null}
+  const originalRoute = setup.routes.get(event.sender.id)
+  const ownedRoute = () => {
+    const current = setup.routes.get(event.sender.id)
+    if (!originalRoute?.registryScoped || originalRoute.profile !== 'default' ||
+        !originalRoute.connectionId || current !== originalRoute) { return null }
+    const rows = setup.registry().connections.filter(row => row.id === originalRoute.connectionId)
+    const source = rows[0]
+    return rows.length === 1 && source.kind === 'cloud' && source.transport === 'semantier-workspace-http' &&
+      !!source.url && new URL(source.url).origin === stream.origin ? originalRoute : null
+  }
+  const foreground = bindOriginalNativeWindow(event, AbortSignal.any([stream.controller.signal, identitySignal]),
+    () => setup.assertViewer(event), ownedRoute, isCurrent)
+  if (!foreground) {return null}
+
+  return {
+    dispose: () => foreground.dispose(),
+    async local(canonicalSessionId: string, retireUnstarted: () => Promise<void>) {
+      if (identitySignal.aborted) {return}
+      const nativeTurn = Object.freeze({ origin: stream.origin, scope: Object.freeze({ ...scope }),
+        canonicalSessionId, renderedSessionId: sessionId,
+        senderId: event.sender.id, streamId: requestIdentity })
+      try {
+        await bindProtectedNativeOperation(nativeTurn, AbortSignal.any([stream.controller.signal, identitySignal]), foreground)
+      } catch (error) {
+        foreground.dispose()
+        await retireUnstarted()
+        throw error
+      }
+    },
+    async hosted() {
+      if (stream.local) {return}
+      const signal = AbortSignal.any([stream.controller.signal, identitySignal])
+      const current = () => isCurrent() && !event.sender.isDestroyed()
+      // Existing normal chat must stay usable if a native source cannot be
+      // established. No protected operation is admitted from that absence.
+      const receipt = await Promise.resolve().then(() => observeHostedTurn(client, scope, sessionId,
+        requestIdentity, nativeHostedRequestHash(message), signal, current)).catch(() => null)
+      if (receipt && !signal.aborted) {
+        const turn = Object.freeze({ origin: stream.origin, scope: Object.freeze({ ...scope }),
+          canonicalSessionId: receipt.canonicalSessionId, renderedSessionId: receipt.renderedSessionId,
+          senderId: event.sender.id, streamId: receipt.requestId, hostedReceipt: receipt })
+        const refresh = async () => {
+          const observed = await observeHostedTurn(client, scope, sessionId, requestIdentity, receipt.requestHash, signal, current)
+          requireSameHostedTurn(observed, receipt)
+          return observed
+        }
+        await bindProtectedNativeOperation(turn, signal, foreground, refresh)
+      }
+    },
+  }
 }
 
 export function registerSemantierWorkspaceIpc(onAccountChanged?: (origin: string, authenticated: boolean) => void, beforeAccountChange?: (origin:string)=>Promise<void>, enrollment?:ManagedDeviceEnrollment, personal?:PersonalCapabilitySync,
@@ -586,35 +667,20 @@ return personal}
     const { client, identity: identitySignal } = workspace(origin)
     const key = streamKey(event.sender.id, origin, scope, sessionId)
     const sitrepAction = agentSitrepAction(message)
+    const ordinaryTurn = !sitrepAction && !/^\/followup(?:\s|$)/.test(message)
 
     if (streams.has(key)) {throw new Error('A Main stream is already pending in this renderer.')}
     let settled!: () => void
     const done = new Promise<void>(resolve => {settled = resolve})
 
     const stream = { controller: new AbortController(), requestId: requestIdentity, origin: new URL(origin).origin,
-      local: Boolean(resolveCloudLocalRuntime && !sitrepAction && !/^\/followup(?:\s|$)/.test(message)), ownsWorkerAdmission: false, done }
+      local: Boolean(resolveCloudLocalRuntime && ordinaryTurn), ownsWorkerAdmission: false, done }
 
     let admissionUnconfirmed = false
 
     streams.set(key, stream)
-    // Capture the actual originating window before the first async boundary.
-    // The optional startup-native binding below never comes from renderer or worker input.
-    let foreground: NativeForegroundApproval | null = null
-    const ordinaryTurn = !sitrepAction && !/^\/followup(?:\s|$)/.test(message)
-    if (bindProtectedNativeOperation && setup && identitySignal && ordinaryTurn) {
-      const originalRoute = setup.routes.get(event.sender.id)
-      const ownedRoute = () => {
-        const current = setup.routes.get(event.sender.id)
-        if (!originalRoute?.registryScoped || originalRoute.profile !== 'default' ||
-            !originalRoute.connectionId || current !== originalRoute) { return null }
-        const rows = setup.registry().connections.filter(row => row.id === originalRoute.connectionId)
-        const source = rows[0]
-        return rows.length === 1 && source.kind === 'cloud' && source.transport === 'semantier-workspace-http' &&
-          !!source.url && new URL(source.url).origin === stream.origin ? originalRoute : null
-      }
-      foreground = bindOriginalNativeWindow(event, AbortSignal.any([stream.controller.signal, identitySignal]),
-        () => setup.assertViewer(event), ownedRoute, () => streams.get(key) === stream)
-    }
+    const native = ordinaryTurn ? captureProtectedTurn(event, scope, sessionId, message, requestIdentity,
+      stream, () => streams.get(key) === stream, client, identitySignal, setup, bindProtectedNativeOperation) : null
 
     try {
       assertWorkspaceScope(await client.identity(), scope)
@@ -675,18 +741,7 @@ return personal}
         admissionUnconfirmed = false
 
         const socialEffect = new SocialDraftEffectOwner(worker.sessionId, sessionId, worker.socialDraftQualification)
-        if (bindProtectedNativeOperation && foreground && identitySignal && !identitySignal.aborted) {
-          const nativeTurn = Object.freeze({ origin: stream.origin, scope: Object.freeze({ ...scope }),
-            canonicalSessionId: worker.sessionId, renderedSessionId: sessionId,
-            senderId: event.sender.id, streamId: requestIdentity })
-          try {
-            await bindProtectedNativeOperation(nativeTurn, AbortSignal.any([stream.controller.signal, identitySignal]), foreground)
-          } catch (error) {
-            foreground.dispose()
-            await retireUnstarted()
-            throw error
-          }
-        }
+        if (native) {await native.local(worker.sessionId, retireUnstarted)}
         const completed = await launchCloudWorkerTurn({
           python: runtime.python, cwd: runtime.cwd, env: runtime.env,
           signal: stream.controller.signal, worker: { ...worker, retireUnstarted },
@@ -772,45 +827,10 @@ return personal}
       // not the development-only local worker or its private claim. This
       // supplies an observed source anchor to the optional trusted startup
       // native owner. It does not authorize an operation on its own.
-      if (!stream.local && ordinaryTurn && bindProtectedNativeOperation && foreground && identitySignal) {
-        const signal = AbortSignal.any([stream.controller.signal, identitySignal])
-        const current = () => streams.get(key) === stream && !event.sender.isDestroyed()
-        // Existing normal chat must stay usable if a native source cannot be
-        // established. No protected operation is admitted from that absence.
-        const receipt = await Promise.resolve().then(() => observeHostedTurn(client, scope, sessionId,
-          requestIdentity, nativeHostedRequestHash(message), signal, current)).catch(() => null)
-        if (receipt && !signal.aborted) {
-          const turn = Object.freeze({ origin: stream.origin, scope: Object.freeze({ ...scope }),
-            canonicalSessionId: receipt.canonicalSessionId, renderedSessionId: receipt.renderedSessionId,
-            senderId: event.sender.id, streamId: receipt.requestId, hostedReceipt: receipt })
-          const refresh = async () => {
-            const observed = await observeHostedTurn(client, scope, sessionId, requestIdentity, receipt.requestHash, signal, current)
-            requireSameHostedTurn(observed, receipt)
-            return observed
-          }
-          await bindProtectedNativeOperation(turn, signal, foreground, refresh)
-        }
-      }
+      if (native) {await native.hosted()}
 
       if (cloudAnswer !== undefined) {
-        const requestHash = createHash('sha256').update(message).digest('hex')
-
-        const matches = result.messages.flatMap((row, index) =>
-          row.role === 'user' && row.metadata?.durable_request_id === requestIdentity ? [index] : [])
-
-        const start = matches[0]
-
-        if (matches.length !== 1 || result.messages[start].metadata?.durable_request_hash !== requestHash) {
-          throw new Error('The local Cloud turn receipt is uncertain. Recover the original conversation.')
-        }
-
-        const tail = result.messages.slice(start + 1)
-        const nextUser = tail.findIndex(row => row.role === 'user')
-        const replies = nextUser < 0 ? tail : tail.slice(0, nextUser)
-
-        if (!replies.some(row => row.role === 'assistant' && (row.text ?? row.content) === cloudAnswer)) {
-          throw new Error('The local Cloud answer is not in the authoritative history.')
-        }
+        assertCloudTurnHistory(result, requestIdentity, message, cloudAnswer)
       }
 
       return result
@@ -821,7 +841,7 @@ return personal}
 
       throw error
     } finally {
-      foreground?.dispose()
+      native?.dispose()
       settled()
 
       if (streams.get(key) === stream) {streams.delete(key)}

@@ -110,3 +110,22 @@ def test_foreign_partition_or_stale_revision_never_issues(private_vault, monkeyp
         with pytest.raises(PermissionError):
             owner.current_pair(active, bad_partition, bad_revision, issue=True)
     assert not calls
+
+
+@pytest.mark.parametrize("entry", ["current_pair", "edit_current"])
+def test_provider_failure_retains_no_exception_with_secret_material(private_vault, monkeypatch, entry):
+    owner, active, _, partition, _, revisions, _, calls, _ = fixture(private_vault, monkeypatch)
+
+    class PrivateProviderFailure(Exception):
+        pass
+
+    def unavailable(_active):
+        raise PrivateProviderFailure("sensitive fixture detail")
+
+    monkeypatch.setattr(owner, "_binding", unavailable)
+    args = (active, partition, revisions[0]) if entry == "current_pair" else (active,)
+    with pytest.raises(PermissionError, match="^PROTECTED_CONNECTOR_CREDENTIAL_UNAVAILABLE$") as denied:
+        getattr(owner, entry)(*args)
+    assert denied.value.__context__ is None
+    assert denied.value.__cause__ is None
+    assert not calls
