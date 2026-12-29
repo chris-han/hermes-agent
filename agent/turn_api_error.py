@@ -81,7 +81,7 @@ def handle_api_error(
 
     # A local account authority refusal is terminal even when the SDK wraps it
     # in APIConnectionError. Do not enter any repair, rotation, rebuild or fallback.
-    from agent.agent_runtime_helpers import _openai_account_binding_refused
+    from agent.openai_account_binding import _openai_account_binding_refused
     if _openai_account_binding_refused(agent, api_error):
         message = "OpenAI account binding changed or could not be verified. Refresh the account configuration before starting a new task."
         return _verdict("return", {

@@ -73,7 +73,7 @@ def _validate_primary_account_reuse(agent, old_client, client_kwargs) -> None:
     key = client_kwargs.get("api_key")
     if not isinstance(key, str) or key != getattr(old_client, "api_key", None):
         return
-    from agent.model_metadata import _official_openai_origin
+    from agent.openai_account_binding import _official_openai_origin
     if _official_openai_origin(str(client_kwargs.get("base_url", "") or "")):
         validate()
 
