@@ -33,6 +33,8 @@ class SyntheticInteraction(Native):
         if len(args) >= 2:  # Thinker epoch, not the synthetic Talker
             self.frame_id = 0
         super().start(*args)
+    def begin_utterance(self, withdrawn_frames):
+        self.calls.append(("utterance", self.frame_id, withdrawn_frames))
     def interaction_progress(self, origin):
         self.calls.append(("progress", origin))
     def enable_interaction(self, *, delegate_enabled=False):

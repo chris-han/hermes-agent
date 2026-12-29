@@ -133,6 +133,7 @@ class Thinker:
         self.progress_slots = []
         self.control_origin = None
         self.keep = len(ids)
+        self.utterance_start = self.withdrawn = None
         self.tool_start = None
         self.position = self.physical = self.offset = 0
         self.past.zero()
@@ -140,6 +141,18 @@ class Thinker:
         self.yield_head.i["history"].zero()
         self._prefill(ids)
         self.device.sync()
+
+    def begin_utterance(self, withdrawn_frames):
+        """Keep ordinary listening intact when an unspoken draft loses the floor."""
+        here = self.position + self.offset
+        # Only a contiguous acoustic span can be attributed to the withdrawn
+        # input. Never infer positions across inserted tool or assistant text.
+        if withdrawn_frames and self.utterance_start == here - withdrawn_frames:
+            first = self.withdrawn[0] if self.withdrawn else self.utterance_start
+            self.withdrawn = first, here
+        else:
+            self.withdrawn = None
+        self.utterance_start = here
 
     def _interaction_event(self, body):
         rendered = "<|im_start|>tool\n" + body + "<|im_end|>"
@@ -209,6 +222,11 @@ class Thinker:
         mask[:, :, :, :self.position] = 0.
         if self.progress_slots:
             self._mask_progress(mask)
+        # Only the non-acoustic proposal body excludes a superseded request.
+        # The prompt, current input and subsequent recall retain their slots.
+        if self.tool_start is not None and self.withdrawn is not None:
+            left, right = self.withdrawn
+            mask[..., max(self.keep, left - self.offset):max(self.keep, right - self.offset)] = -np.inf
         mask[:, :, :, _CONTEXT:] = np.triu(np.full((width, width), -np.inf, "<f4"), k=1)
         net.feed(sin=bf16(np.sin(angle)), cos=bf16(np.cos(angle)), mask=mask)
         net.i["x"].copy(x, offset=off * _ROW_BYTES, size=width * _ROW_BYTES)

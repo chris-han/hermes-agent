@@ -372,6 +372,13 @@ class Conversation:
             # _defer can start feeding queued audio on this very tick.
             self.thinker.discard_tool()
             self.dialogue.interrupt()
+        withdrawn = 0
+        if (self.origin is not None and self.origin.completed + 1 == sequence
+                and self.preparation.point is not None and self.origin.last == self.preparation.last):
+            # Restore the physical suffix before recording the next onset.
+            self.preparation.discard()
+            withdrawn = sequence - self.origin.start
+        self.thinker.begin_utterance(withdrawn)
         self.origin = self.delegate_proposal = None
         self.suppressed = False
 

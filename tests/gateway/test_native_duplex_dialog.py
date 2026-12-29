@@ -12,6 +12,7 @@ def test_result_inserts_each_real_token_only_once_across_packed_batches(size):
     from gateway.native_duplex.device import bf16
 
     brain = object.__new__(Thinker)
+    brain.tool_start = None
     brain.position, brain.offset = 136, 100
     brain.progress_slots = []
     brain.freq = np.ones(64, dtype="<f4")
@@ -94,6 +95,43 @@ def test_pending_slots_hide_from_answers_and_partial_or_foreign_controls():
         if origin != 3:
             expected[..., 17:21] = -np.inf
         np.testing.assert_array_equal(mask, expected)
+
+
+@pytest.mark.parametrize("slide,withdrawn", [(0, 21), (13, 21), (32, 21), (0, 20), (0, 42)])
+def test_withdrawn_input_is_hidden_only_while_decoding_tool_arguments(slide, withdrawn):
+    brain = object.__new__(Thinker)
+    brain.position, brain.offset, brain.keep = 18, 50, 10
+    brain.tool_start = None
+    brain.progress_slots = [(7, 112, 115)]
+    brain.control_origin = None
+    brain.freq = np.ones(64, dtype="<f4")
+    brain.past = SimpleNamespace(insert=lambda *args: None)
+    seen = []
+    net = SimpleNamespace(
+        i={"x": SimpleNamespace(shape=(1, 1, 2560), copy=lambda *args, **kwargs: None)},
+        o={"hidden": None, "delta": None},
+        feed=lambda **kw: seen.append(np.isfinite(kw["mask"][0, 0, 0, :90])), run=lambda: None,
+    )
+    brain.begin_utterance(0)
+    for _ in range(2 if withdrawn == 42 else 1):
+        brain.position += 21
+        brain.begin_utterance(min(withdrawn, 21))
+    brain.position, brain.offset = 90 - slide, 50 + slide
+    brain._forward(net, None, 1)
+    brain.tool_start = (141, False)
+    brain._forward(net, None, 1)
+    brain.tool_start = None
+    brain._forward(net, None, 1)
+    # New ordinary speech cannot inherit a previous tool's exclusion.
+    brain.begin_utterance(0)
+    brain.tool_start = (143, False)
+    brain._forward(net, None, 1)
+    for i, visible in enumerate(seen):
+        expected = np.arange(90) < 90 - slide + i
+        expected[62 - slide:65 - slide] = False
+        if i == 1 and withdrawn != 20:
+            expected[max(10, 18 - slide):max(10, 18 + withdrawn - slide)] = False
+        assert np.array_equal(visible, expected)
 
 
 def test_progress_keeps_the_physical_fusion_history_and_hides_task_text():

@@ -201,6 +201,7 @@ def test_batch_visible_positions_match_step_attention():
 
     thinker = object.__new__(Thinker)
     thinker.position, thinker.offset = 2, 40
+    thinker.tool_start = None
     thinker.progress_slots = []
     thinker.freq = np.ones(64, "<f4")
     updates = []

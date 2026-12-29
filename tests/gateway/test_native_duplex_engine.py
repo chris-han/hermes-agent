@@ -790,6 +790,26 @@ def preparation_turn(predictions):
     return c, model
 
 
+def test_draft_rollback_precedes_new_onset_and_only_new_origin_can_claim_the_proposal():
+    c, model = preparation_turn({15: START, **dict.fromkeys(range(16, 21), 11), 42: TOOL_OPEN})
+    input_turn(c)
+    input_turn(c)
+    c.dialogue.decode = lambda _: ("<tool_call><function=delegate><parameter=text>New request</parameter>"
+                                   "</function></tool_call>")
+    # The new input consumes the first release slot. The draft has already
+    # rolled back by the time the model establishes its new tool scope.
+    assert ("restored", 16, tuple(range(16, 21))) in model.calls
+    assert ("utterance", 21, 21) in model.calls
+    assert model.calls.index(("restored", 16, tuple(range(16, 21)))) < model.calls.index(("utterance", 21, 21))
+    proposal = c.ingest(42, SILENCE)
+    assert any(e.kind == "delegate_proposal" for e in proposal.interaction)
+    assert not c.take_delegate(20, 42)
+    assert c.take_delegate(41, 42)
+    assert [event for event in model.calls if event[0] == "utterance"] == [
+        ("utterance", 0, 0), ("utterance", 21, 21)]
+    c.end()
+
+
 def test_preparation_is_invisible_until_real_completion_and_preserves_every_tick():
     c, model = preparation_turn({15: START, 16: 11, 17: 12, 18: 13, 19: 14, 20: 15, 21: END})
     frames = input_turn(c)
