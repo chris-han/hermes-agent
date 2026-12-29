@@ -265,3 +265,71 @@ async def test_explicit_correction_keeps_its_full_context_and_limits(fixture, pr
     await route.submit([1, 17, 30], proposal, frame=31)
     row, = list_session_admissions(db, session_id="chat")
     assert row["payload"]["text"] == proposal
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["reject", "confirm", "no-control"])
+async def test_pending_voice_control_needs_one_bound_confirmation_and_leaves_typed_work(fixture, decision):
+    from gateway.native_duplex.stream import VoiceStream
+    from gateway.session_contract import Submission
+    from gateway.session_controls import AuthorityConnection
+
+    db, owner, original, _, _ = fixture
+    messages, calls = [], []
+
+    class Device:
+        def status(self, key):
+            return "ready"
+
+        async def send_json(self, message):
+            messages.append(message)
+
+        async def call(self, key, op):
+            calls.append(op)
+
+    device = Device()
+    capabilities = ["session:read", "session:submit"]
+    if decision != "no-control":
+        capabilities.append("session:control")
+    connection = AuthorityConnection(owner, device, dict(
+        provider="local", user_id="human", native_bootstrap=True, profile_id="p",
+        instance_id="current", capabilities=capabilities))
+    route = Chat(connection, original.ref)
+    route.start("live", "zh")
+    turn = await route.submit([1, 10, 23], "请整理资料。", frame=24)
+    await owner.submit(route.actor, Submission("typed", route.ref, {"text": "另一份资料。"}, "queue"))
+    scope = dict(epoch="window", profile="p", session=route.ref.session_id)
+    stream = VoiceStream(device, device, route, "worker", scope)
+    stream.epoch, stream.delegated_origin = route.epoch, turn.origin
+    stream.response = asyncio.create_task(route.wait(turn))
+    stream.stamp = (30, 44, 57)
+
+    def statuses():
+        rows = list_session_admissions(db, session_id="chat", pending_only=False)
+        return {row["admission_id"]: (row["status"], row["outcome"]) for row in rows}
+
+    try:
+        await stream._delegate({"kind": "cancel", "text": "请取消。"}, 58)
+        assert messages[-1]["type"] == "voice.review" and messages[-1]["origin"] == 57
+        queued = statuses()
+        assert len(queued) == 2 and set(queued.values()) == {("queued", None)}
+        confirm = dict(scope, type="voice.confirm", origin=57)
+        with pytest.raises(PermissionError):
+            await stream.control(dict(confirm, session="foreign"), "zh")
+        await stream.control(dict(confirm, origin=56), "zh")
+        assert statuses() == queued and not calls
+        expected = queued.copy()
+        if decision == "no-control":
+            await stream.control(confirm, "zh")
+            assert messages[-1]["type"] == "voice.inChat"
+        elif decision == "reject":
+            await stream.control(dict(confirm, type="voice.reject"), "zh")
+        else:
+            await stream.control(confirm, "zh")
+            expected[turn.admission] = ("terminal", "cancelled")
+        await stream.control(confirm, "zh")
+        assert stream.review is None and statuses() == expected
+        assert calls == (["abort"] if decision == "confirm" else [])
+    finally:
+        await stream._discard()
+        route.end()
