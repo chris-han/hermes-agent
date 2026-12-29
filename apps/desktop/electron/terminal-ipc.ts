@@ -332,13 +332,23 @@ export function registerTerminalIpc({
         ? buildWindowsInteractiveCommand(String(payload?.cwd || '').trim())
         : undefined
 
+    // With RunAsNode fused off, node-pty's default Windows teardown would
+    // fork another copy of the app. The bundled ConPTY DLL closes natively.
+    const options = {
+      cols,
+      cwd: remote ? app.getPath('home') : cwd,
+      env: terminalShellEnv(),
+      name: 'xterm-256color',
+      rows,
+      ...(isWindows && app.isPackaged ? { useConptyDll: true } : {})
+    }
     const ptyProcess = remote
       ? nodePty.spawn(
           sshBinary(),
           buildInteractiveSshArgs(sshTarget.ssh, String(payload?.cwd || '').trim(), undefined, remoteCommand),
-          { cols, cwd: app.getPath('home'), env: terminalShellEnv(), name: 'xterm-256color', rows }
+          options
         )
-      : nodePty.spawn(command, args, { cols, cwd, env: terminalShellEnv(), name: 'xterm-256color', rows })
+      : nodePty.spawn(command, args, options)
 
     const send = (suffix, payload) => {
       if (event.sender.isDestroyed()) {

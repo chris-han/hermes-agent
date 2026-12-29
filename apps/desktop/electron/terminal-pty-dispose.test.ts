@@ -7,10 +7,17 @@ import { test, vi } from 'vitest'
 // a fake that captures its onData/onExit listeners.
 const handles = vi.hoisted(() => ({ map: new Map<string, (...args: never[]) => unknown>() }))
 const spawnMock = vi.hoisted(() => ({ fn: vi.fn() }))
-const appName = vi.hoisted(() => ({ value: 'Hermes' }))
+const desktop = vi.hoisted(() => ({ name: 'Hermes', isPackaged: false }))
 
 vi.mock('electron', () => ({
-  app: { getPath: () => '/tmp', getVersion: () => '0.0.77', getName: () => appName.value },
+  app: {
+    getPath: () => '/tmp',
+    getVersion: () => '0.0.77',
+    getName: () => desktop.name,
+    get isPackaged() {
+      return desktop.isPackaged
+    }
+  },
   ipcMain: {
     handle: (channel: string, listener: (...args: never[]) => unknown) => {
       handles.map.set(channel, listener)
@@ -60,9 +67,9 @@ function makeSender(id: number) {
   }
 }
 
-async function startSession() {
+async function startSession(isWindows = false) {
   registerTerminalIpc({
-    isWindows: false,
+    isWindows,
     findOnPath: () => null,
     rememberLog: () => {},
     activeSshTerminalTarget: () => null,
@@ -95,7 +102,7 @@ function fireExit(fake: FakePty, event: { exitCode: number | null; signal: strin
 }
 
 test('the Windows product sets Semantier CLI branding only inside a Semantier terminal', async () => {
-  appName.value = 'Semantier Agent 0.0.77'
+  desktop.name = 'Semantier Agent 0.0.77'
 
   try {
     await startSession()
@@ -104,7 +111,7 @@ test('the Windows product sets Semantier CLI branding only inside a Semantier te
     assert.equal(branded?.SEMANTIER_CLI_BRAND, '1')
     assert.equal(branded?.SEMANTIER_CLI_VERSION, '0.0.77')
   } finally {
-    appName.value = 'Hermes'
+    desktop.name = 'Hermes'
   }
 
   await startSession()
@@ -140,6 +147,22 @@ test('an exited shell releases its PTY handle without waiting for tab dispose', 
   const write = handles.map.get('hermes:terminal:write') as (event: unknown, id: string, data: string) => boolean
 
   assert.equal(write({}, session.id, 'echo hi'), false)
+})
+
+test('packaged Windows PTYs dispose through bundled ConPTY without forking Electron as Node', async () => {
+  desktop.isPackaged = true
+
+  try {
+    await startSession(true)
+    assert.equal(spawnMock.fn.mock.lastCall?.[2]?.useConptyDll, true)
+    await startSession()
+    assert.equal(spawnMock.fn.mock.lastCall?.[2]?.useConptyDll, undefined)
+  } finally {
+    desktop.isPackaged = false
+  }
+
+  await startSession(true)
+  assert.equal(spawnMock.fn.mock.lastCall?.[2]?.useConptyDll, undefined)
 })
 
 test('explicit dispose kills the PTY and drops the session', async () => {

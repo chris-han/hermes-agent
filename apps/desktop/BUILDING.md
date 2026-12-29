@@ -200,6 +200,21 @@ parent. A dirty, redirected, foreign or active checkout stops the transfer.
 Resume an interrupted owner on its exact run before changing revisions.
 Other modes keep their existing run-specific staging and retirement.
 
+For an explicit `-LocalOnly -BuildMode Prod` install, add
+`-LocalProfileBackup` when the output drive cannot also hold the full
+profile. Check available space on both drives first. The independent
+backup goes under the current user's Windows known folder at
+`LocalApplicationData\SemantierAgent-ProfileBackups\<output run name>`.
+The original output still holds the MSIX, profile inventory, receipt and
+checkpoints. Existing backups stay in place. The normal transient-file
+exclusions, SQLite snapshots and Prod verification still apply.
+
+Use the same switch and output on resume. The checkpoint binds the backup
+path to the run, profile, source and version and records the inventory hash.
+A redirected, shared or overlapping path stops the run. Preserve any partial
+backup without a completed checkpoint for review. Without this switch the
+backup stays in the original deployment layout.
+
 At a handoff Git checks out the exact detached revision while preserving the
 absolute paths used by editable environments and npm workspace links. The
 driver cleans prior application outputs, revalidates each prepared component

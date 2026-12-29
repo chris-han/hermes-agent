@@ -31,6 +31,7 @@
   are never embedded in this script. The single-MSIX operator composes a small
   stdlib metadata transaction and scoped WSL OSS IO; no second controller or release database,
   split packages, bundles, ZIPs, or CH2/R2 operations.
+  -LocalProfileBackup keeps this LocalOnly Prod install's full backup in private LocalApplicationData.
   -BuildOnly with -Commit stops after the unsigned package build: no signing, install or publication.
   -SkipLocalInstall signs and publishes without touching the installed app/profile; local acceptance is explicitly skipped.
   -PreflightOnly with the pinned OSS publish-only options checks release readiness
@@ -86,6 +87,7 @@ param(
   [string]$CredentialsEnv = '',
   [string]$TimestampUrl = 'http://timestamp.digicert.com',
   [Alias('PrepareOnly')][switch]$LocalOnly,
+  [switch]$LocalProfileBackup,
   [switch]$RebuildLocalVersion,
   [switch]$BuildOnly,
   [switch]$SkipLocalInstall,
@@ -128,6 +130,11 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $script:ossSession=$null
 $ExpressLocalUpdate=!$PSBoundParameters.ContainsKey('BuildMode')
+if($LocalProfileBackup -and ($ExpressLocalUpdate -or !$LocalOnly -or $BuildMode -cne 'Prod' -or $BuildOnly -or
+   $SkipLocalInstall -or $DesktopOnly -or $SetupOnly -or $LocalSetup -or $UpdateSetup -or $PreflightOnly -or
+   $NativePublishOnly -or $NativeUpdateFrom -or $FirstChannel1Head -or $ResumeSigned -or $ForwardOnly)){
+  throw '-LocalProfileBackup requires an explicit -LocalOnly -BuildMode Prod application install.'
+}
 if($ExpressLocalUpdate){$LocalOnly=$true}
 if($RebuildLocalVersion -and (!$ExpressLocalUpdate -or !$ExpectedVersion -or !$Commit)){throw 'RebuildLocalVersion requires express local mode, an exact commit and ExpectedVersion.'}
 if($ExpressLocalUpdate -and (!$LocalOnly -or $BuildMode -cne 'Prod' -or $BuildOnly -or $DesktopOnly -or $SetupOnly -or $LocalSetup -or $UpdateSetup -or $NativePublishOnly -or $PreflightOnly -or $Latest -or $ResumeSigned -or $RetireRollbackBuild -or $NativeUpdateFrom -or $FirstChannel1Head)){
@@ -338,6 +345,95 @@ function Get-DeploymentPath([string]$Run,[string]$Relative) {
   }
   if($group){return (Join-Path (Join-Path $Run $group) $Relative)}
   return (Join-Path $Run $Relative)
+}
+function Get-LocalProfileBackupRoot {
+  $local=Assert-LocalWindowsPath ([Environment]::GetFolderPath('LocalApplicationData'))
+  return (Join-Path $local 'SemantierAgent-ProfileBackups')
+}
+function Get-ProfileBackupPath([string]$Run) {
+  if(!$LocalProfileBackup){return (Get-DeploymentPath $Run 'profile-backup')}
+  if(!(Test-DeploymentDirectoryName $Run)){throw 'Local profile backup requires an approved deployment run name.'}
+  $base=Get-LocalProfileBackupRoot
+  $path=Join-Path $base (Split-Path -Leaf $Run)
+  $paths=@($base,$Run,$UserProfile)
+  for($i=0;$i -lt $paths.Count;$i++){
+    $full=Assert-LocalWindowsPath $paths[$i]
+    if($full.TrimEnd('\') -ine $paths[$i].TrimEnd('\') -or $full -match '([. ](?:\\|$)|~\d+|^.{2}.*:)'){
+      throw 'Local profile backup requires canonical paths.'
+    }
+    Assert-NoReparseAncestor $full
+    $paths[$i]=$full.TrimEnd('\')+'\'
+    for($j=0;$j -lt $i;$j++){
+      if($paths[$i].StartsWith($paths[$j],[StringComparison]::OrdinalIgnoreCase) -or
+         $paths[$j].StartsWith($paths[$i],[StringComparison]::OrdinalIgnoreCase)){throw 'Local profile backup paths overlap.'}
+    }
+  }
+  Assert-NoReparseAncestor $path
+  return $path
+}
+function Get-DeploymentBinding([string]$Run) {
+  $fields=$bindingFields
+  if($LocalProfileBackup){$fields+=[ordered]@{output=$Run;profileBackup=(Get-ProfileBackupPath $Run)}}
+  return ($fields | ConvertTo-Json -Compress)
+}
+function Assert-PrivateProfileDirectory([string]$Path) {
+  Assert-NoReparseAncestor $Path
+  $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $acl=Get-Acl -LiteralPath $Path
+  if(!(Test-Path -LiteralPath $Path -PathType Container) -or !$acl.AreAccessRulesProtected -or
+     $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $sid){throw 'Local profile backup requires a private, user-owned directory.'}
+  foreach($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
+    if($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -cnotin @($sid,'S-1-5-18','S-1-5-32-544')){
+      throw 'Local profile backup directory has foreign access.'
+    }
+  }
+}
+function Assert-LocalProfileSource {
+  # The live profile can change while the installer is stopped or running.
+  Assert-NoReparseAncestor $UserProfile
+  if((Test-Path -LiteralPath $UserProfile) -and
+     (Get-ChildItem -LiteralPath $UserProfile -Force -Recurse -Attributes ReparsePoint | Select-Object -First 1)){
+    throw 'Reparse point in profile source.'
+  }
+}
+function Assert-LocalProfileBackupCheckpoint($Saved) {
+  $path=Get-ProfileBackupPath $Output
+  $base=Split-Path -Parent $path
+  if(Test-Path -LiteralPath $base){Assert-PrivateProfileDirectory $base}
+  if($Saved -and ($Saved.binding -cne $script:runBinding -or $Saved.receipt.profileBackup -cne $path -or
+     $Saved.receipt.plan.profileBackup -cne $path -or $Saved.receipt.plan.output -cne $Output -or
+     $Saved.receipt.plan.sourceCommit -cne $SourceCommit -or $Saved.receipt.plan.version -cne $Version)){
+    throw 'Local profile backup checkpoint binding mismatch.'
+  }
+  $inventory=Get-DeploymentPath $Output 'profile-files.json'
+  foreach($item in @($inventory,($inventory+'.tmp'),($inventory+'.previous'))){
+    Assert-NoReparseAncestor $item
+    if((Test-Path -LiteralPath $item) -and (Get-Item -LiteralPath $item -Force).LinkType){throw 'Linked profile inventory refused.'}
+  }
+  if($Saved -and $Saved.completed.PSObject.Properties['backup']){
+    Assert-PrivateProfileDirectory $path
+    if(Get-ChildItem -LiteralPath $path -Force -Recurse -Attributes ReparsePoint | Select-Object -First 1){throw 'Reparse point in local profile backup.'}
+    if((Hash $inventory) -cne $Saved.receipt.profileInventorySha256){throw 'Local profile inventory changed.'}
+  } elseif($Saved -and ($Saved.completed.PSObject.Properties['installed'] -or $Saved.completed.PSObject.Properties['local'])){
+    throw 'Local install checkpoint lacks its profile backup.'
+  } elseif(Test-Path -LiteralPath $path){
+    throw 'Local profile backup already exists without a completed backup checkpoint. Preserve it for review.'
+  }
+  Assert-LocalProfileSource
+}
+function New-LocalProfileBackup {
+  $path=Get-ProfileBackupPath $Output
+  $base=Split-Path -Parent $path
+  # Reuse the installed-acceptance owner to apply a protected DACL at creation.
+  $owner=Join-Path $Repository 'apps\desktop\scripts\native-package-update.ps1'
+  $create="`$ErrorActionPreference='Stop'; . '"+$owner.Replace("'","''")+"'; `$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
+  foreach($dir in @($base,$path)){
+    if($dir -eq $base -and (Test-Path -LiteralPath $dir)){Assert-PrivateProfileDirectory $dir;continue}
+    $create+="New-NativeOwnedDirectory '"+$dir.Replace("'","''")+"' `$sid; "
+  }
+  Run (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') @('-NoProfile','-NonInteractive','-EncodedCommand',[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($create)))
+  Assert-PrivateProfileDirectory $base
+  Assert-PrivateProfileDirectory $path
 }
 function Initialize-DeploymentDirectory([string]$Run) {
   Assert-NoReparseAncestor $Run
@@ -1916,7 +2012,55 @@ function Run-Setup([string]$Exe, [string[]]$Arguments) {
   Report-Status ("Setup completed: {0}" -f $Arguments[0])
 }
 function Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant() }
+function Read-ProfileBackup([string]$Backup) {
+  # Direct assignment avoids nesting the JSON array in Windows PowerShell 5.1.
+  $profileFiles=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText((Get-DeploymentPath $Output 'profile-files.json')))
+  foreach($file in $profileFiles){
+    if($file.relative -isnot [string]){throw 'Invalid profile inventory entry: expected a single relative path.'}
+    $target=$Backup+'\'+$file.relative
+    if($LocalProfileBackup -and ($file.relative -match '[:/]|[. ](?:\\|$)' -or [IO.Path]::GetFullPath($target) -cne $target)){
+      throw 'Invalid relative path in profile inventory.'
+    }
+    if(!(Test-Path -LiteralPath $target -PathType Leaf)){throw 'Checkpoint profile backup file missing.'}
+    if($LocalProfileBackup -and (Get-Item -LiteralPath $target -Force).LinkType){throw 'Linked profile backup file refused.'}
+  }
+  return $profileFiles
+}
+function Save-ProfileBackup([string]$Backup) {
+  if($LocalProfileBackup){Assert-LocalProfileSource}
+  $profileFiles=@()
+  if (Test-Path -LiteralPath $UserProfile) {
+    $profilePath=(Resolve-Path -LiteralPath $UserProfile).Path.TrimEnd('\')
+    # Runtime coordination files are regenerated, not persistent user state.
+    $runtimeFiles=@('gateway.lock','gateway.pid','gateway_state.json','cron.pid','processes.json')
+    Report-Status 'Backing up profile files, excluding transient gateway/PID state; no per-file hashing.'
+    $databasePatterns=@('*.db','*.db-wal','*.db-shm','*.db-journal','*.sqlite','*.sqlite-*','*.sqlite3','*.sqlite3-*')
+    & robocopy.exe $profilePath $backup /E /XJ /R:1 /W:1 /NFL /NDL /NP /XF @runtimeFiles @databasePatterns | Out-Host
+    if ($LASTEXITCODE -gt 7) {
+      Report-Status 'Checking for browser processes holding files in the selected profile.'
+      if((Stop-ProfileBrowserHolders $profilePath) -gt 0) {
+        & robocopy.exe $profilePath $backup /E /XJ /R:1 /W:1 /NFL /NDL /NP /XF @runtimeFiles @databasePatterns | Out-Host
+      }
+      if($LASTEXITCODE -gt 7) { throw "Profile backup failed (robocopy exit $LASTEXITCODE). Close any remaining file holders and retry." }
+    }
+    Report-Status 'Taking consistent SQLite snapshots, including committed WAL data; live databases are not byte-hashed.'
+    Preserve-Databases 'backup'
+    $profileFiles=@(Get-ChildItem -LiteralPath $profilePath -Recurse -Force:$LocalProfileBackup -File | Where-Object { $_.Name -notin $runtimeFiles -and $_.Name -notmatch '\.(db|sqlite|sqlite3)(-wal|-shm|-journal)?$' } | ForEach-Object {
+      $relative=$_.FullName.Substring($profilePath.Length+1)
+      if (!(Test-Path -LiteralPath (Join-Path $backup $relative) -PathType Leaf)) {throw "Profile backup file missing: $relative"}
+      @{relative=$relative}
+    })
+    $profileFiles+=@(Get-ChildItem -LiteralPath $backup -Recurse -Force:$LocalProfileBackup -File | Where-Object { $_.Extension -in @('.db','.sqlite','.sqlite3') } | ForEach-Object {
+      @{relative=$_.FullName.Substring($backup.Length+1)}
+    })
+  }
+  Save-Json @($profileFiles) (Get-DeploymentPath $Output 'profile-files.json')
+  if($LocalProfileBackup){$receipt.profileInventorySha256=Hash (Get-DeploymentPath $Output 'profile-files.json')}
+  Complete-Checkpoint 'backup'
+  return $profileFiles
+}
 function Preserve-Databases([string]$Mode) {
+  if($LocalProfileBackup){Assert-LocalProfileSource}
   $python=$BuildPython
   $code=@'
 import os,sqlite3,sys,time,uuid
@@ -2745,7 +2889,7 @@ function Build-CommitPackage {
       source=$script:SourceBinding;localBuildSource=$BuildSource;credentialsEnv=$CredentialsEnv;python=$BuildPython;node=$Node;
       electronDistribution=$electronIdentity;supersededBuildOutput=$SupersededBuildOutput;mode=$BuildMode;
       verification=($(if($BuildMode -eq 'Beta'){'SKIPPED_BETA'}else{'REQUIRED_PROD'}));cache=$BuildCache;
-      output=$Output;publish=(!$LocalOnly -and !$BuildOnly);unsignedOnly=[bool]$BuildOnly} | ConvertTo-Json
+      output=$Output;profileBackup=(Get-ProfileBackupPath $Output);publish=(!$LocalOnly -and !$BuildOnly);unsignedOnly=[bool]$BuildOnly} | ConvertTo-Json
     return
   }
   if(!(Test-Path -LiteralPath $BuildPython -PathType Leaf)){throw 'Existing build Python is unavailable; specify -BuildPython.'}
@@ -3049,6 +3193,7 @@ if($Commit){
     }
   }
   $reuse=$BuildMode -ceq 'Prod' -and ($BuildOnly -or (Test-LocalCommitRecoveryMode))
+  if($LocalProfileBackup){$null=Get-ProfileBackupPath $Output}
   Set-RunBuildSource -Reuse:$reuse
 }
 if($DesktopOnly){
@@ -3100,7 +3245,7 @@ if($SetupOnly -or $UpdateSetup){Publish-IndependentSetup;return}
 $plan = [ordered]@{input=$Msix;version=$Version;sourceCommit=$SourceCommit;ssh=$SshTarget;
   buildId=$BuildId;
   remoteRoot=$RemoteRoot;fixedMsixUrl="$PublicBase/releases/SemantierAgent.msix";
-  profileBackup=(Get-DeploymentPath $Output 'profile-backup');output=$Output;
+  profileBackup=(Get-ProfileBackupPath $Output);output=$Output;
   supersededBuildOutput=$SupersededBuildOutput;mode=$BuildMode;verification=($(if($BuildMode -eq 'Beta'){'SKIPPED_BETA'}else{'REQUIRED_PROD'}));stages=@('verify existing input','sign one MSIX','check independently published Setup',
     'back up profile','install and observe Electron/real PTY','SFTP reput upload with progress to unpublished directory',
     'verify remote hash','atomic replace stable MSIX and commit current channel metadata',
@@ -3169,7 +3314,7 @@ $bindingFields=[ordered]@{mode=$BuildMode;skipLocalInstall=[bool]$SkipLocalInsta
 if($ExpressLocalUpdate){$bindingFields.expressLocalUpdate=$true}
 if($ChannelRecoveryMsix){$bindingFields.channelRecoveryMsix=$ChannelRecoveryMsix}
 if($ForwardOnly){$bindingFields.forwardOnly=$true}
-$script:runBinding=$bindingFields | ConvertTo-Json -Compress
+$script:runBinding=Get-DeploymentBinding $Output
 if (!$Commit -and !$NewRun -and !$directoryVersion -and !$PSBoundParameters.ContainsKey('Output')) {
   $candidates=Get-ChildItem -LiteralPath (Split-Path -Parent $Output) -Directory -Filter 'ecs-deploy-*' |
     Sort-Object LastWriteTime -Descending
@@ -3177,6 +3322,10 @@ if (!$Commit -and !$NewRun -and !$directoryVersion -and !$PSBoundParameters.Cont
     $savedPath=Get-DeploymentPath $candidate.FullName 'checkpoints.jsonl'
     if (!(Test-Path -LiteralPath $savedPath)) {continue}
     $saved=Read-RunCheckpoint $savedPath
+    if($LocalProfileBackup){
+      if(!(Test-DeploymentDirectoryName $candidate.FullName)){continue}
+      $script:runBinding=Get-DeploymentBinding $candidate.FullName
+    }
     if ($saved -and $saved.binding -ceq $script:runBinding) {
       if (!$saved.completed.PSObject.Properties['finished']) {$Output=$candidate.FullName}
       # A successful latest run starts fresh; do not revive older failed runs.
@@ -3185,13 +3334,15 @@ if (!$Commit -and !$NewRun -and !$directoryVersion -and !$PSBoundParameters.Cont
   }
 }
 Initialize-DeploymentDirectory $Output
-$plan.output=$Output;$plan.profileBackup=Get-DeploymentPath $Output 'profile-backup'
+$plan.output=$Output;$plan.profileBackup=Get-ProfileBackupPath $Output
+if($LocalProfileBackup){$script:runBinding=Get-DeploymentBinding $Output}
 $script:statusLog = Get-DeploymentPath $Output 'checkpoints.jsonl'
 Report-Status "Input verification passed. Run log: $script:statusLog"
 $receipt=[ordered]@{result='IN_PROGRESS';mode=$BuildMode;plan=$plan;unsignedSha256=$ExpectedInputSha256;CH2='UNCHANGED';
   reused=@('complete MSIX','npm dependencies','node-pty','Electron inputs','Python runtime/venv','uv cache','.NET/NuGet cache');
   signedMsix=$null;sha256=$null;localAcceptance=$null;publication='NOT_STARTED';
   h3='NOT_RUN';publicReadback='NOT_RUN';cleanup='NOT_STARTED';landingCutover='NOT_VERIFIED'}
+if($LocalProfileBackup){$receipt.profileBackup=$plan.profileBackup}
 if($NativeUpdateFrom){$receipt.nativePreflight=$script:nativePreflight;$receipt.llmCalls=0}
 if($NativeUpdateFrom -and !$Commit){
   $receipt.tooling=@{applicationCommit=$SourceCommit;toolingCommit=$script:SourceBinding.toolingHermesHead;
@@ -3216,6 +3367,10 @@ if($saved -and $saved.binding -cne $script:runBinding){
   Write-RunEvent @{type='unsigned-repackage-binding';at=[DateTime]::UtcNow.ToString('o');previousBinding=$saved.binding;binding=$script:runBinding;reason='Same source/version; replacement unsigned build; no completed release stages'}
   Report-Status 'Adopting the replacement unsigned MSIX for the same source/version; no completed signing, installation or publication stages exist.'
   $saved=$null;$rebound=$true
+}
+if($LocalProfileBackup){
+  Assert-LocalProfileBackupCheckpoint $saved
+  if($saved -and $saved.completed.PSObject.Properties['backup']){$verifiedProfileFiles=@(Read-ProfileBackup $plan.profileBackup)}
 }
 if($saved) {
   # Generic local-only checkpoints predate native publication tooling receipts.
@@ -3300,50 +3455,20 @@ try {
     $receipt.localAcceptance='SKIPPED_USER_REQUEST_NO_LOCAL_INSTALL'
     Report-Status 'Skipping local installation and acceptance as requested; installed application and profile remain untouched.'
   } elseif(!$script:checkpoints.ContainsKey('local')) {
+  if($LocalProfileBackup -and !$script:checkpoints.ContainsKey('backup')){New-LocalProfileBackup}
   $registered=@(Get-AppxPackage -Name $identity)
   Report-Status 'Closing the installed application and backing up the user profile.'
   foreach ($package in $registered) {
     $prefix=$package.InstallLocation.TrimEnd('\')+'\'
     Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force
   }
-  $backup=Get-DeploymentPath $Output 'profile-backup'
+  $backup=Get-ProfileBackupPath $Output
   $profileFiles=@()
   if($script:checkpoints.ContainsKey('backup')) {
-    # Direct assignment avoids nesting the JSON array in Windows PowerShell 5.1.
-    $profileFiles=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText((Get-DeploymentPath $Output 'profile-files.json')))
-    foreach($file in $profileFiles){
-      if($file.relative -isnot [string]){throw 'Invalid profile inventory entry: expected a single relative path.'}
-      if(!(Test-Path -LiteralPath (Join-Path $backup $file.relative) -PathType Leaf)){throw 'Checkpoint profile backup file missing.'}
-    }
+    if($LocalProfileBackup){$profileFiles=$verifiedProfileFiles}else{$profileFiles=@(Read-ProfileBackup $backup)}
     Report-Status 'Reusing original verified profile backup.'
   } else {
-  if (Test-Path -LiteralPath $UserProfile) {
-    $profilePath=(Resolve-Path -LiteralPath $UserProfile).Path.TrimEnd('\')
-    # Runtime coordination files are regenerated, not persistent user state.
-    $runtimeFiles=@('gateway.lock','gateway.pid','gateway_state.json','cron.pid','processes.json')
-    Report-Status 'Backing up profile files, excluding transient gateway/PID state; no per-file hashing.'
-    $databasePatterns=@('*.db','*.db-wal','*.db-shm','*.db-journal','*.sqlite','*.sqlite-*','*.sqlite3','*.sqlite3-*')
-    & robocopy.exe $profilePath $backup /E /XJ /R:1 /W:1 /NFL /NDL /NP /XF @runtimeFiles @databasePatterns | Out-Host
-    if ($LASTEXITCODE -gt 7) {
-      Report-Status 'Checking for browser processes holding files in the selected profile.'
-      if((Stop-ProfileBrowserHolders $profilePath) -gt 0) {
-        & robocopy.exe $profilePath $backup /E /XJ /R:1 /W:1 /NFL /NDL /NP /XF @runtimeFiles @databasePatterns | Out-Host
-      }
-      if($LASTEXITCODE -gt 7) { throw "Profile backup failed (robocopy exit $LASTEXITCODE). Close any remaining file holders and retry." }
-    }
-    Report-Status 'Taking consistent SQLite snapshots, including committed WAL data; live databases are not byte-hashed.'
-    Preserve-Databases 'backup'
-    $profileFiles=@(Get-ChildItem -LiteralPath $profilePath -Recurse -File | Where-Object { $_.Name -notin $runtimeFiles -and $_.Name -notmatch '\.(db|sqlite|sqlite3)(-wal|-shm|-journal)?$' } | ForEach-Object {
-      $relative=$_.FullName.Substring($profilePath.Length+1)
-      if (!(Test-Path -LiteralPath (Join-Path $backup $relative) -PathType Leaf)) {throw "Profile backup file missing: $relative"}
-      @{relative=$relative}
-    })
-    $profileFiles+=@(Get-ChildItem -LiteralPath $backup -Recurse -File | Where-Object { $_.Extension -in @('.db','.sqlite','.sqlite3') } | ForEach-Object {
-      @{relative=$_.FullName.Substring($backup.Length+1)}
-    })
-  }
-  Save-Json @($profileFiles) (Get-DeploymentPath $Output 'profile-files.json')
-  Complete-Checkpoint 'backup'
+    $profileFiles=@(Save-ProfileBackup $backup)
   }
   Report-Status 'Preparing clean local installation; preserving the backed-up user profile.'
   $installTime=$null
@@ -3401,6 +3526,7 @@ try {
   if ($ui.result -cne 'WINDOW_PTY_PASS' -or $ui.binding.artifactSha256 -cne $hash) {throw 'Installed UI/PTY evidence mismatch.'}
   $receipt.uiReceipt=Join-Path $uiOutput 'acceptance.json'
   }
+  if($LocalProfileBackup){Assert-LocalProfileSource}
   foreach ($file in $profileFiles) {
     if($file.relative -match '\.(db|sqlite|sqlite3)$'){continue}
     if (!(Test-Path -LiteralPath (Join-Path $UserProfile $file.relative) -PathType Leaf)) {throw "User profile file missing: $($file.relative)"}
