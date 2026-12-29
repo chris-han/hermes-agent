@@ -43,7 +43,7 @@ def setup_operation(row, selection):
     if (not isinstance(name, str) or not re.fullmatch("[a-z0-9][a-z0-9_-]*", name)
             or row.get("id") != f"{REPO}/plugins/{name}" or row.get("path") != f"plugins/{name}"
             or row.get("repo") != f"https://github.com/{REPO}" or row.get("type") != "plugin"
-            or row.get("source") != "custom-marketplace" or "application" in row):
+            or row.get("source") != "custom-marketplace" or "application" in row or "native" in row):
         raise ValueError("Invalid setup owner")
     releases = _release_set(row)
     rules = row.get("local_setup")
@@ -86,29 +86,78 @@ def approved_application_releases(row, *, with_operations=False):
     if (not isinstance(policy, dict) or not isinstance(policy.get("routes"), list)
             or not policy["routes"] or not isinstance(policy.get("roles"), list)
             or not policy["roles"] or not isinstance(policy.get("operations"), list)
-            or "local_setup" in row):
+            or "local_setup" in row or "native" in row):
         raise ValueError("Invalid application publication")
     releases = _release_set(row)
     # Device declarations are not SDK request permissions. Never merge with
     # renderer operations or inherit the primary release's declaration.
+    declarations = (_device_operation_declarations(policy["device_operations"], releases, policy["operations"], required=False)
+                    if "device_operations" in policy else {})
+    return (releases, declarations) if with_operations else releases
+
+
+def _device_operation_declarations(rules, releases, renderer_operations, *, required):
+    if not isinstance(rules, list) or not rules:
+        raise ValueError("Invalid device operation declarations")
     by_ref = {}
-    if "device_operations" in policy:
-        rules = policy["device_operations"]
-        if not isinstance(rules, list) or not rules:
-            raise ValueError("Invalid device operation declarations")
-        for rule in rules:
-            if (not isinstance(rule, dict) or set(rule) != {"release", "operations"}
-                    or rule["release"] not in releases):
-                raise ValueError("Unapproved device operation release")
-            ref = rule["release"]["package_ref"]
-            ops = rule["operations"]
-            if (ref in by_ref or not isinstance(ops, list) or not ops
-                    or any(not isinstance(op, str) or not re.fullmatch(r"[a-z][a-z0-9_.-]*", op)
-                           or op in policy["operations"] for op in ops)
-                    or len(set(ops)) != len(ops)):
-                raise ValueError("Invalid device operation declaration")
-            by_ref[ref] = tuple(ops)
-    return (releases, by_ref) if with_operations else releases
+    for rule in rules:
+        if (not isinstance(rule, dict) or set(rule) != {"release", "operations"}
+                or rule["release"] not in releases):
+            raise ValueError("Unapproved device operation release")
+        ref = rule["release"]["package_ref"]
+        ops = rule["operations"]
+        if (ref in by_ref or not isinstance(ops, list) or not ops
+                or any(not isinstance(op, str) or not re.fullmatch(r"[a-z][a-z0-9_.-]*", op)
+                       or op in renderer_operations for op in ops)
+                or len(set(ops)) != len(ops)):
+            raise ValueError("Invalid device operation declaration")
+        by_ref[ref] = tuple(ops)
+    if required and releases[0]["package_ref"] not in by_ref:
+        raise ValueError("Primary native release has no device operations")
+    return by_ref
+
+
+def approved_native_releases(row, *, with_operations=False):
+    """Exact native-only package declarations, not a renderer route or effect grant."""
+    name = row.get("name")
+    policy = row.get("native")
+    if (not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name)
+            or row.get("id") != f"{REPO}/plugins/{name}" or row.get("path") != f"plugins/{name}"
+            or row.get("repo") != f"https://github.com/{REPO}" or row.get("type") != "plugin"
+            or row.get("source") != "custom-marketplace" or "application" in row or "local_setup" in row
+            or not isinstance(policy, dict) or set(policy) != {"roles", "device_operations"}
+            or not isinstance(policy["roles"], list) or not policy["roles"]
+            or any(not isinstance(role, str) or not re.fullmatch(r"[a-z][a-z0-9_-]*", role) for role in policy["roles"])
+            or len(set(policy["roles"])) != len(policy["roles"])):
+        raise ValueError("Invalid native-only release policy")
+    releases = _release_set(row)
+    declarations = _device_operation_declarations(policy["device_operations"], releases, (), required=True)
+    return (releases, declarations) if with_operations else releases
+
+
+def verify_native_release(row, selection, root):
+    """Verify the same immutable release bytes; result is only a declaration."""
+    import hermes_yaml
+    releases, declarations = approved_native_releases(row, with_operations=True)
+    if selection not in releases or selection["package_ref"] not in declarations:
+        raise ValueError("Native operation release unavailable")
+    path = root / "plugin.yaml"
+    if root.is_symlink() or is_junction(root) or path.is_symlink() or is_junction(path):
+        raise ValueError("Unsafe native package")
+    try:
+        manifest = hermes_yaml.safe_load(path.read_bytes())
+    except hermes_yaml.YAMLError as exc:
+        raise ValueError("Invalid native manifest") from exc
+    if (not isinstance(manifest, dict) or manifest.get("kind") != "standalone"
+            or manifest.get("exact_market_release") is not True
+            or any(key in manifest for key in ("renderer_module", "operations", "local_setup"))):
+        raise ValueError("Native-only manifest differs from selected release")
+    ops = declarations[selection["package_ref"]]
+    entry = verify_release_tree(selection, manifest, root, device_operations=ops, strict_manifest=True)
+    if not entry:
+        raise ValueError("Native package has no verified entry")
+    return {"release": dict(selection), "operations": ops, "roles": tuple(row["native"]["roles"]),
+            "entry_sha256": entry}
 
 
 def load_semantier_plugin_catalog():
@@ -140,18 +189,38 @@ def load_semantier_plugin_catalog():
             rows[name]["approved_releases"] = releases[1:]
             if declarations:
                 rows[name]["device_operations"] = declarations
+        if "native" in row:
+            releases, declarations = approved_native_releases(row, with_operations=True)
+            rows[name]["approved_releases"] = releases[1:]
+            rows[name]["device_operations"] = declarations
+            rows[name]["native_roles"] = tuple(row["native"]["roles"])
     return rows
 
 
-def resolve_selected_release(selection, identifier, ref, *, with_operations=False):
+def _selected_release_row(selection, identifier, ref):
     if not isinstance(selection, dict):
         raise ValueError("Invalid Semantier selection")
     rows = load_semantier_plugin_catalog()
     row = next((r for r in rows.values() if r["release"] == selection or selection in r.get("approved_releases", [])), None)
     if not row or identifier != f"{REPO}#{row['subdir']}" or ref != selection["package_ref"]:
         raise ValueError("Selected Semantier release is unavailable")
+    return row
+
+
+def resolve_selected_release(selection, identifier, ref, *, with_operations=False):
+    row = _selected_release_row(selection, identifier, ref)
     operations = row.get("device_operations", {}).get(ref, ())
     return (dict(selection), operations) if with_operations else dict(selection)
+
+
+def resolve_native_selected_release(selection, identifier, ref):
+    """Original installer lookup; only immutable native-only metadata is returned."""
+    row = _selected_release_row(selection, identifier, ref)
+    operations = row.get("device_operations", {}).get(ref, ())
+    roles = row.get("native_roles")
+    if not operations or not roles:
+        raise ValueError("Selected native-only release is unavailable")
+    return dict(selection), operations, roles
 
 
 def _release_files(path):
@@ -177,10 +246,13 @@ def verify_release_tree(release, manifest, root, *, device_operations=(), strict
             raise ValueError("Device operations differ from the selected release")
     digest = hashlib.sha256()
     pinned_manifest = None
+    entry_digest = None
     for file in _release_files(root):
         relative = file.relative_to(root)
         if "__pycache__" not in relative.parts:
             raw = file.read_bytes()
+            if strict_manifest and relative.as_posix() == "__init__.py":
+                entry_digest = hashlib.sha256(raw).hexdigest()
             if (device_operations or strict_manifest) and relative.as_posix() == "plugin.yaml":
                 pinned_manifest = raw
             digest.update(relative.as_posix().encode() + b"\0" + raw + b"\0")
@@ -195,6 +267,7 @@ def verify_release_tree(release, manifest, root, *, device_operations=(), strict
                 raise ValueError("Ambiguous device operation manifest")
         except hermes_yaml.YAMLError as exc:
             raise ValueError("Invalid device operation manifest") from exc
+    return entry_digest
 
 
 def project_installed_tutor_progress(release, project_ref, plan_ref, objectives):

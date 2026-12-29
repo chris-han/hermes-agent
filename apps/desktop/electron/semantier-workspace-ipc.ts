@@ -8,6 +8,8 @@ import { agentSitrepAction, assertAgentSitrepHistory } from '../../shared/src/wo
 import { launchCloudWorkerTurn } from './cloud-worker-turn'
 import { SEMANTIER_UI } from './desktop-experience'
 import type {ManagedDeviceEnrollment} from './managed-device-enrollment'
+import { nativeHostedRequestHash, observeHostedTurn, requireSameHostedTurn } from './native-hosted-turn'
+import { bindOriginalNativeWindow, type BindProtectedNativeOperation, type NativeForegroundApproval } from './native-protected-window'
 import type {PersonalCapabilitySync,PersonalPin,PersonalSnapshot} from './personal-capability-sync'
 import type { TenderWorkbenchOperationResult, TenderWorkbenchReadResult } from './semantier-tender-workbench-transport'
 import type { WorkspaceAuthApi } from './semantier-workspace-auth'
@@ -112,7 +114,7 @@ export function workspace(origin: string) {
 
   const identity = canWatchIdentity ? watchedIdentityPartitions.get(owned)?.signal : undefined
 
-  return { owned, origin: canonicalOrigin, partition, client: createSemantierWorkspaceClient(canonicalOrigin, owned.fetch.bind(owned), identity) }
+  return { owned, origin: canonicalOrigin, partition, identity, client: createSemantierWorkspaceClient(canonicalOrigin, owned.fetch.bind(owned), identity) }
 }
 
 /** These local Gateway surfaces have no Workspace HTTP adapter. */
@@ -267,7 +269,8 @@ async function withProjectScope<T>(
 
 export function registerSemantierWorkspaceIpc(onAccountChanged?: (origin: string, authenticated: boolean) => void, beforeAccountChange?: (origin:string)=>Promise<void>, enrollment?:ManagedDeviceEnrollment, personal?:PersonalCapabilitySync,
                                                 resolveCloudLocalRuntime?: (origin: string, scope: WorkspaceScope) => Promise<CloudLocalRuntime>,
-                                                setup?: WechatSetupContext): void {
+                                                setup?: WechatSetupContext,
+                                                bindProtectedNativeOperation?: BindProtectedNativeOperation): void {
 
   const personalOwner=()=>{if(!personal){throw new Error('Personal sync is unavailable')}
 
@@ -580,7 +583,7 @@ return personal}
     return result
   })
   ipcMain.handle('hermes:workspace:send', async (event, origin: string, scope: WorkspaceScope, sessionId: string, message: string, requestIdentity: string) => {
-    const { client } = workspace(origin)
+    const { client, identity: identitySignal } = workspace(origin)
     const key = streamKey(event.sender.id, origin, scope, sessionId)
     const sitrepAction = agentSitrepAction(message)
 
@@ -594,6 +597,24 @@ return personal}
     let admissionUnconfirmed = false
 
     streams.set(key, stream)
+    // Capture the actual originating window before the first async boundary.
+    // The optional startup-native binding below never comes from renderer or worker input.
+    let foreground: NativeForegroundApproval | null = null
+    const ordinaryTurn = !sitrepAction && !/^\/followup(?:\s|$)/.test(message)
+    if (bindProtectedNativeOperation && setup && identitySignal && ordinaryTurn) {
+      const originalRoute = setup.routes.get(event.sender.id)
+      const ownedRoute = () => {
+        const current = setup.routes.get(event.sender.id)
+        if (!originalRoute?.registryScoped || originalRoute.profile !== 'default' ||
+            !originalRoute.connectionId || current !== originalRoute) { return null }
+        const rows = setup.registry().connections.filter(row => row.id === originalRoute.connectionId)
+        const source = rows[0]
+        return rows.length === 1 && source.kind === 'cloud' && source.transport === 'semantier-workspace-http' &&
+          !!source.url && new URL(source.url).origin === stream.origin ? originalRoute : null
+      }
+      foreground = bindOriginalNativeWindow(event, AbortSignal.any([stream.controller.signal, identitySignal]),
+        () => setup.assertViewer(event), ownedRoute, () => streams.get(key) === stream)
+    }
 
     try {
       assertWorkspaceScope(await client.identity(), scope)
@@ -654,6 +675,18 @@ return personal}
         admissionUnconfirmed = false
 
         const socialEffect = new SocialDraftEffectOwner(worker.sessionId, sessionId, worker.socialDraftQualification)
+        if (bindProtectedNativeOperation && foreground && identitySignal && !identitySignal.aborted) {
+          const nativeTurn = Object.freeze({ origin: stream.origin, scope: Object.freeze({ ...scope }),
+            canonicalSessionId: worker.sessionId, renderedSessionId: sessionId,
+            senderId: event.sender.id, streamId: requestIdentity })
+          try {
+            await bindProtectedNativeOperation(nativeTurn, AbortSignal.any([stream.controller.signal, identitySignal]), foreground)
+          } catch (error) {
+            foreground.dispose()
+            await retireUnstarted()
+            throw error
+          }
+        }
         const completed = await launchCloudWorkerTurn({
           python: runtime.python, cwd: runtime.cwd, env: runtime.env,
           signal: stream.controller.signal, worker: { ...worker, retireUnstarted },
@@ -735,6 +768,30 @@ return personal}
       assertWorkspaceScope(await client.identity(), scope)
       if (sitrepAction) {assertAgentSitrepHistory(result, requestIdentity)}
 
+      // Normal packaged Hosted turns use the real signed Workspace history,
+      // not the development-only local worker or its private claim. This
+      // supplies an observed source anchor to the optional trusted startup
+      // native owner. It does not authorize an operation on its own.
+      if (!stream.local && ordinaryTurn && bindProtectedNativeOperation && foreground && identitySignal) {
+        const signal = AbortSignal.any([stream.controller.signal, identitySignal])
+        const current = () => streams.get(key) === stream && !event.sender.isDestroyed()
+        // Existing normal chat must stay usable if a native source cannot be
+        // established. No protected operation is admitted from that absence.
+        const receipt = await Promise.resolve().then(() => observeHostedTurn(client, scope, sessionId,
+          requestIdentity, nativeHostedRequestHash(message), signal, current)).catch(() => null)
+        if (receipt && !signal.aborted) {
+          const turn = Object.freeze({ origin: stream.origin, scope: Object.freeze({ ...scope }),
+            canonicalSessionId: receipt.canonicalSessionId, renderedSessionId: receipt.renderedSessionId,
+            senderId: event.sender.id, streamId: receipt.requestId, hostedReceipt: receipt })
+          const refresh = async () => {
+            const observed = await observeHostedTurn(client, scope, sessionId, requestIdentity, receipt.requestHash, signal, current)
+            requireSameHostedTurn(observed, receipt)
+            return observed
+          }
+          await bindProtectedNativeOperation(turn, signal, foreground, refresh)
+        }
+      }
+
       if (cloudAnswer !== undefined) {
         const requestHash = createHash('sha256').update(message).digest('hex')
 
@@ -764,6 +821,7 @@ return personal}
 
       throw error
     } finally {
+      foreground?.dispose()
       settled()
 
       if (streams.get(key) === stream) {streams.delete(key)}

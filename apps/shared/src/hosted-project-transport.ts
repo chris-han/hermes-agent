@@ -167,11 +167,26 @@ export async function decodeHostedProjectFileResponse(resource:string, method:st
  * Operation-specific data validation and side-effect admission remain in the
  * exact verified plugin and its existing owner services. */
 export function applicationOperation(id: string, path: string, method: string, body?: unknown): string | null {
-  if (!/^[a-z0-9][a-z0-9_-]*$/.test(id) || !path.startsWith('/api/plugins/') ||
+  if (!/^[a-z0-9][a-z0-9_-]*$/.test(id) || !path.startsWith('/api/') ||
       path.includes('#') || path.includes('\\') || !['GET', 'HEAD', 'POST'].includes(method)) {return null}
   let url: URL
   try {url = new URL(path, 'https://desktop.invalid')} catch {return null}
   if (path !== url.pathname + url.search) {return null}
+  if (url.pathname.startsWith('/api/public-data-pipelines/')) {
+    const parts = url.pathname.split('/')
+    const identity = /^[A-Za-z0-9_.:-]{1,128}$/
+    const fields = ['release_id', 'occurrence_id']
+    const keys = Array.from(url.searchParams.keys())
+    if (method !== 'GET' || body !== undefined || parts.length !== 6 ||
+        parts[4] !== 'products' || parts[5] !== id || !identity.test(parts[3]) ||
+        parts[3] === '.' || parts[3] === '..' ||
+        keys.some(k => !fields.includes(k) || url.searchParams.getAll(k).length !== 1 ||
+          !identity.test(url.searchParams.get(k) || ''))) {return null}
+    // Scope is limited to the exact installed application product. Runtime
+    // independently checks the signed consumer grant and supported pin schema.
+    return 'public-data.read'
+  }
+  if (!url.pathname.startsWith('/api/plugins/')) {return null}
   const parts = url.pathname.split('/')
   if (parts[3] !== id || parts[4] !== 'v1' || !/^[a-z][a-z0-9_.-]*$/.test(parts[5] || '') || parts.length < 7 ||
       !parts.slice(6).every(p => /^[A-Za-z0-9_~.:-]+$/.test(p) && p !== '.' && p !== '..')) {return null}

@@ -1,0 +1,16 @@
+[
+    uuid(842b982d-8c18-4b47-927e-fb9106fbd28e),
+    version(1.0),
+    pointer_default(unique)
+]
+interface NativeProtectedRpc
+{
+    unsigned long Exchange(
+        [in] handle_t binding,
+        [in, range(1, 65536)] unsigned long requestLength,
+        [in, size_is(requestLength)] byte *request,
+        [in, range(1, 65536)] unsigned long responseCapacity,
+        [out] unsigned long *responseLength,
+        [out, size_is(responseCapacity), length_is(*responseLength)] byte *response
+    );
+}

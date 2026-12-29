@@ -26,7 +26,7 @@ DAEMON_STRIPPED_ENV = (
 
 
 def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: bool = False,
-                            desktop_instance: str | None = None) -> subprocess.Popen:
+                            desktop_instance: str | None = None, native_original_launch=None) -> subprocess.Popen:
     """Request a daemon, not readiness. Refuse Windows no-breakaway fallback.
 
     No --replace, persistence, login changes, elevation, shell, or inherited stdio.
@@ -65,6 +65,11 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
         env.pop(key, None)
     from hermes_cli.gateway_runtime_cli import DESKTOP_INSTANCE_ENV
     env.pop(DESKTOP_INSTANCE_ENV, None)
+    from gateway.native_original_launch import ORIGINAL_PROCESS_ENV, OriginalLaunchHandle
+    env.pop(ORIGINAL_PROCESS_ENV, None)
+    if native_original_launch is not None and (
+            sys.platform != "win32" or type(native_original_launch) is not OriginalLaunchHandle or desktop_instance is None):
+        raise RuntimeStartError("native_original_launch_unavailable")
     if desktop_instance is not None:
         env[DESKTOP_INSTANCE_ENV] = desktop_instance
     remaining(deadline)
@@ -73,9 +78,16 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
     try:
         with (logs / "gateway-stdio.log").open("ab", buffering=0) as output:
             remaining(deadline)
+            kwargs = windows_detach_popen_kwargs()
+            if native_original_launch is not None:
+                with native_original_launch.inherit_for_gateway() as (handle, startup):
+                    env[ORIGINAL_PROCESS_ENV] = str(handle)
+                    return subprocess.Popen(command, cwd=root, env=env, close_fds=True,
+                                            stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+                                            startupinfo=startup, **kwargs)
             return subprocess.Popen(command, cwd=root, env=env, close_fds=True,
                                     stdin=subprocess.DEVNULL, stdout=output, stderr=output,
-                                    **windows_detach_popen_kwargs())
+                                    **kwargs)
     except OSError as exc:
         reason = "windows_breakaway_unavailable" if sys.platform == "win32" else "spawn_failed"
         raise RuntimeStartError(reason) from exc

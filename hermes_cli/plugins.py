@@ -223,6 +223,8 @@ class LoadedPlugin:
     error: Optional[str] = None
     # Bundled platform recorded as a not-yet-imported loader (see _register_deferred_platform).
     deferred: bool = False
+    # Exact native-only source actually executed by this incumbent loaded module.
+    native_release_load: Any = None
 
 
 class PluginContext:
@@ -1531,6 +1533,29 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
     def get_telegram_handler_factories(self) -> list[tuple]:
         """Back-compat alias for ``get_platform_handler_factories("telegram")``."""
         return self.get_platform_handler_factories("telegram")
+
+    def native_operation_export(self, installed_root, content_hash, entry_sha256):
+        """Resolve the existing exact loaded native-only module; not a grant."""
+        from hermes_cli.native_release_load import capture_native_release_load
+
+        root = Path(installed_root).resolve()
+        with self._discovery_lock:
+            matches = [item for item in self._plugins.values()
+                       if item.enabled and not item.error and item.module is not None
+                       and item.native_release_load is not None
+                       and item.native_release_load.root == root]
+            if len(matches) != 1:
+                raise PermissionError("Native-only Hermes module unavailable")
+            loaded = matches[0]
+            witness = loaded.native_release_load
+            if (witness.content_hash != content_hash or witness.entry_sha256 != entry_sha256
+                    or capture_native_release_load(root) != witness
+                    or Path(loaded.module.__file__).resolve() != root / "__init__.py"):
+                raise PermissionError("Native-only Hermes module differs from installed release")
+            factory = getattr(loaded.module, "protected_registrations", None)
+            if not callable(factory):
+                raise PermissionError("Native-only operation export unavailable")
+            return loaded.module, witness, factory
 
     def list_plugins(self) -> list[dict[str, Any]]:
         """Return a list of info dicts for all discovered plugins."""

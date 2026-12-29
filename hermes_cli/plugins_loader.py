@@ -500,7 +500,13 @@ class PluginLoaderMixin:
             if module is None and manifest.source in {"user", "project", "bundled"}:
                 if self._is_manifest_only_language_pack(manifest):
                     return True  # pure pack: locales/ is the whole plugin, no register() to run
-                module = self._load_directory_module(manifest, module_name=module_name)
+                from hermes_cli.native_release_load import capture_native_release_load
+                native_witness = capture_native_release_load(manifest.path)
+                if native_witness is None:
+                    module = self._load_directory_module(manifest, module_name=module_name)
+                else:
+                    module = self._load_directory_module(manifest, module_name=module_name, native_witness=native_witness)
+                    loaded.native_release_load = native_witness
             elif module is None:
                 module = self._load_entrypoint_module(manifest)
             register_fn = None
@@ -516,7 +522,14 @@ class PluginLoaderMixin:
                 loaded.error = "no register() function"
                 logger.warning("Plugin '%s' has no register() function", manifest.name)
                 return False
-            register_fn(ctx)
+            if loaded.native_release_load is not None:
+                from hermes_cli.native_release_load import capture_native_release_load, native_source_scope
+                with native_source_scope(module.__name__, loaded.native_release_load):
+                    register_fn(ctx)
+                if capture_native_release_load(loaded.native_release_load.root) != loaded.native_release_load:
+                    raise ImportError("Native-only source changed during Hermes load")
+            else:
+                register_fn(ctx)
             return True
 
         try:
@@ -700,7 +713,7 @@ class PluginLoaderMixin:
         return self._directory_module_name(manifest)
 
     def _load_directory_module(
-        self, manifest: PluginManifest, *, module_name: Optional[str] = None,
+        self, manifest: PluginManifest, *, module_name: Optional[str] = None, native_witness=None,
     ) -> types.ModuleType:
         """Import a directory plugin as ``hermes_plugins.<slug>`` (slug from ``manifest.key`` so
         ``image_gen/openai`` cannot collide with ``tts/openai``)."""
@@ -719,8 +732,14 @@ class PluginLoaderMixin:
         # cached as "module_name.sub" and resolve from sys.modules first, so a stale submodule would keep
         # serving the previous load's code/state.
         _evict_modules(module_name)
-        spec = importlib.util.spec_from_file_location(
-            module_name, init_file, submodule_search_locations=[str(plugin_dir)])
+        if native_witness is not None:
+            from hermes_cli.native_release_load import native_entry_loader
+            spec = importlib.util.spec_from_file_location(
+                module_name, init_file, loader=native_entry_loader(module_name, native_witness),
+                submodule_search_locations=[str(plugin_dir)])
+        else:
+            spec = importlib.util.spec_from_file_location(
+                module_name, init_file, submodule_search_locations=[str(plugin_dir)])
         if spec is None or spec.loader is None:
             raise ImportError(f"Cannot create module spec for {init_file}")
         module = importlib.util.module_from_spec(spec)
@@ -728,7 +747,12 @@ class PluginLoaderMixin:
         module.__path__ = [str(plugin_dir)]  # type: ignore[attr-defined]
         sys.modules[module_name] = module
         try:
-            spec.loader.exec_module(module)
+            if native_witness is not None:
+                from hermes_cli.native_release_load import native_source_scope
+                with native_source_scope(module_name, native_witness):
+                    spec.loader.exec_module(module)
+            else:
+                spec.loader.exec_module(module)
         except BaseException:
             # Don't leave a half-initialized module (or its partially imported relative submodules) cached — a
             # retry or a same-slug plugin in another profile would inherit broken state.

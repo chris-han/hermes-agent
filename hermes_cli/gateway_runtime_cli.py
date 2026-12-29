@@ -9,12 +9,22 @@ from contextlib import redirect_stdout
 
 DESKTOP_INSTANCE_ENV = "HERMES_DESKTOP_GATEWAY_INSTANCE"
 _launch_instance: str | None = None
+_native_original_launch = None
 
 
 def capture_desktop_instance() -> None:
     """Consume launcher provenance before profile dotenv values are applied."""
-    global _launch_instance
+    global _launch_instance, _native_original_launch
     _launch_instance = os.environ.pop(DESKTOP_INSTANCE_ENV, None)
+    from gateway.native_original_launch import ORIGINAL_PROCESS_ENV, accept_inherited_original
+    inherited = os.environ.pop(ORIGINAL_PROCESS_ENV, None)
+    # A valid detached Gateway run is the only consumer; no profile dotenv can supply it.
+    if sys.platform == "win32" and _launch_instance and inherited and "gateway" in sys.argv and "run" in sys.argv:
+        _native_original_launch = accept_inherited_original(inherited)
+
+
+def retained_native_original_launch():
+    return _native_original_launch
 
 
 def requested_desktop_instance() -> str | None:
@@ -44,8 +54,18 @@ def cmd_gateway_ensure(args) -> None:
         # Legacy imported utilities can print; protocol stdout belongs only to us.
         requested = requested_desktop_instance()
         options = {"desktop_instance": requested} if requested is not None else {}
-        with redirect_stdout(sys.stderr):
-            result = ensure_gateway_runtime(get_hermes_home(), timeout=float(args.timeout), **options)
+        original = None
+        if requested is not None and sys.platform == "win32":
+            from gateway.native_original_launch import capture_original_desktop_parent
+            original = capture_original_desktop_parent()
+            if original is not None:
+                options["native_original_launch"] = original
+        try:
+            with redirect_stdout(sys.stderr):
+                result = ensure_gateway_runtime(get_hermes_home(), timeout=float(args.timeout), **options)
+        finally:
+            if original is not None:
+                original.close()
         payload = asdict(result)
         if result.endpoint:
             payload["endpoint"]["capabilities"] = sorted(result.endpoint.capabilities)
