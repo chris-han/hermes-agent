@@ -62,17 +62,31 @@ function same(left: NativeOperationObservation, right: NativeOperationObservatio
 
 function unavailable(): never { throw new Error('Protected native original window unavailable.') }
 
+function originalSource(event: IpcMainInvokeEvent, currentRoute: () => object | null) {
+  // Navigation can invalidate Electron getters before the first live check.
+  try {
+    const sender = event.sender
+    const frame = event.senderFrame
+    const parent = BrowserWindow.fromWebContents(sender)
+    const route = currentRoute()
+    const document = frame?.url
+
+    if (!parent || !frame || !route || !document) {return null}
+
+    return { sender, frame, parent, route, document }
+  } catch {
+    return null
+  }
+}
+
 /** Reuses the genuine native modal, guarded by the original foreground window,
  *  exact main-frame/document identity and incumbent origin/viewer/turn owner. */
 export function bindOriginalNativeWindow(event: IpcMainInvokeEvent, externalSignal: AbortSignal,
   assertViewer: () => void, currentRoute: () => object | null, currentTurn: () => boolean): NativeForegroundApproval | null {
-  const sender = event.sender
-  const frame = event.senderFrame
-  const parent = BrowserWindow.fromWebContents(sender)
-  const route = currentRoute()
-  const document = frame?.url
-  if (!parent || !frame || !route || !document || externalSignal.aborted) { return null }
+  const source = originalSource(event, currentRoute)
 
+  if (!source || externalSignal.aborted) {return null}
+  const { sender, frame, parent, route, document } = source
   const owner = new AbortController()
   const signal = AbortSignal.any([externalSignal, owner.signal])
   const seen = new Set<string>()

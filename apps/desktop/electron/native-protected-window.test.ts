@@ -47,11 +47,7 @@ beforeEach(() => { vi.resetAllMocks() })
 
 test('one real native-modal outcome, exact independent observation, one last-send', async () => {
   const { owner, parent } = original()
-  vi.mocked(dialog.showMessageBox).mockImplementation(async (window, options) => {
-    expect(window).toBe(parent)
-    expect(options).toMatchObject({ buttons: ['Cancel', 'Allow once'], cancelId: 0, defaultId: 0, noLink: true })
-    return { response: 1, checkboxChecked: false }
-  })
+  vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 1, checkboxChecked: false })
   let effects = 0
   const dispatch = async (_: Readonly<NativeOperationObservation>, _signal: AbortSignal, last: () => Promise<void>) => {
     await last()
@@ -61,6 +57,11 @@ test('one real native-modal outcome, exact independent observation, one last-sen
   }
   expect(await owner.runOnce(selection, async () => selection, dispatch)).toEqual({ status: 'RETURNED', value: 'fixture-result' })
   expect(await owner.runOnce(selection, async () => selection, dispatch)).toEqual({ status: 'DENIED' })
+  expect(dialog.showMessageBox).toHaveBeenCalledTimes(1)
+  expect(vi.mocked(dialog.showMessageBox).mock.calls[0][0]).toBe(parent)
+  expect(dialog.showMessageBox).toHaveBeenCalledWith(parent, expect.objectContaining({
+    buttons: ['Cancel', 'Allow once'], cancelId: 0, defaultId: 0, noLink: true
+  }))
   expect(effects).toBe(1)
   owner.dispose()
 })
@@ -101,3 +102,20 @@ test('cancel-default, mismatch before modal and late last-send revocation', asyn
   expect(sent).not.toHaveBeenCalled()
   fixture.owner.dispose()
 })
+
+test.each(['window', 'frame', 'route'] as const)(
+  'unavailable %s during synchronous capture leaves no approval or listeners', lost => {
+    const fixture = original()
+    fixture.owner.dispose()
+    const unavailable = () => { throw new Error('source is no longer available') }
+
+    if (lost === 'window') {vi.mocked(BrowserWindow.fromWebContents).mockImplementationOnce(unavailable)}
+    if (lost === 'frame') {Object.defineProperty(fixture.event.senderFrame, 'url', { get: unavailable })}
+    const route = lost === 'route' ? unavailable : () => ({})
+
+    expect(bindOriginalNativeWindow(fixture.event as never, fixture.signal.signal, vi.fn(), route, () => true)).toBeNull()
+    expect(dialog.showMessageBox).not.toHaveBeenCalled()
+    expect(fixture.parent.listenerCount('hide')).toBe(0)
+    expect(fixture.sender.listenerCount('did-start-navigation')).toBe(0)
+  }
+)
