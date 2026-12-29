@@ -39,6 +39,64 @@ def test_band_limited_device_resampling_rejects_sibilant_echo_but_preserves_over
     assert echo.near_end(mixed) is not None
 
 
+@pytest.mark.parametrize("phase", [-1, 1])
+def test_offset_inside_one_device_sample_is_measured_on_isolated_playback(phase):
+    rng = np.random.default_rng(87)
+    signal = np.convolve(rng.normal(size=15360), np.hanning(39), "same")
+    pcm = np.rint(signal * 1000).astype("<i2")
+    echo = EchoGuard()
+    for chunk in np.split(pcm, 2):
+        echo.rendered(chunk.tobytes())
+    at = 300 + phase
+    # The microphone starts between the normal three-sample groups.
+    down = pcm[at:at + 7680].astype("f4").reshape(-1, 3).mean(axis=1) / 32768
+    early, later = np.split(down * .55, 2)
+    near = rng.normal(0, .025, 1280).astype("f4")
+    assert echo.near_end(early) is None
+    np.testing.assert_allclose(echo.near_end(later + near), near, atol=1 / 32768)
+
+
+def test_a_stale_fractional_delay_must_not_change_overlapping_speech():
+    rng = np.random.default_rng(52)
+    first = np.rint(np.convolve(rng.normal(size=3840), np.hanning(39), "same") * 1000)
+    second = rng.integers(-10000, 10001, 3840)
+    pcm = np.concatenate((first, second)).astype("<i2")
+    echo = EchoGuard()
+    echo.rendered(pcm.tobytes())
+    echo.rendered(np.zeros_like(pcm).tobytes())
+    isolated = pcm[1:3841].astype("f4").reshape(-1, 3).mean(axis=1) / 65536
+    assert echo.near_end(isolated) is None
+    # A one-sample shift back to the regular device clock. The unshifted
+    # reference is still strong, the calibrated phase no longer matches.
+    feedback = second.astype("f4").reshape(-1, 3).mean(axis=1) / 65536
+    mixed = feedback + rng.normal(0, .02, 1280).astype("f4")
+    assert echo.near_end(mixed) is mixed
+
+
+def test_weak_reference_never_calibrates_the_overlap_filter():
+    rng = np.random.default_rng(291)
+    src = rng.normal(0, .055, 2560).astype("f4")
+    echo = EchoGuard()
+    echo.rendered(np.rint(np.repeat(src, 3) * 32768).astype("<i2").tobytes())
+    first, last = np.split(src * .5, 2)
+    assert echo.near_end(first + rng.normal(0, .008, 1280).astype("f4")) is None
+    mixed = last + rng.normal(0, .014, 1280).astype("f4")
+    assert echo.near_end(mixed) is mixed
+
+
+def test_band_limited_continuous_echo_does_not_subtract_near_speech():
+    rng = np.random.default_rng(89)
+    pcm = rng.integers(-9000, 9001, 7680, dtype=np.int16)
+    echo = EchoGuard()
+    echo.rendered(pcm.astype("<i2").tobytes())
+    kernel = np.sinc(np.arange(-32, 33) / 3) * np.hamming(65)
+    far = np.convolve(pcm / 32768, kernel / kernel.sum(), "same")[::3].astype("f4")
+    first, last = np.split(far * .7, 2)
+    assert echo.near_end(first) is None
+    near = rng.normal(0, .025, 1280).astype("f4")
+    np.testing.assert_allclose(echo.near_end(last + near), near, atol=1 / 32768)
+
+
 def test_endpoint_keeps_short_pause_and_both_boundaries():
     capture = Utterance()
     events = []

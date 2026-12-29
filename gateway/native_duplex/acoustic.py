@@ -69,6 +69,7 @@ class EchoGuard:
     def __init__(self):
         self.reference = np.empty(0, np.float32)
         self.filtered = np.empty(0, np.float32)
+        self.speaker = b""
         self.age = self.tick = self.rendered_samples = 0
         self.path = None
 
@@ -78,6 +79,7 @@ class EchoGuard:
         pcm = np.frombuffer(output, "<i2").astype(np.float32) / 32768
         reference = pcm.reshape(-1, 3).mean(axis=1)
         filtered = np.convolve(pcm, self._lowpass, "same")[::3]
+        self.speaker = (self.speaker + output)[-96000:]
         self.rendered_samples += reference.size
         self.reference = np.concatenate((self.reference, reference))[-16000:]
         self.filtered = np.concatenate((self.filtered, filtered))[-16000:]
@@ -100,6 +102,7 @@ class EchoGuard:
         self.tick += 1
         if self.age == 13:
             self.reference = self.filtered = np.empty(0, np.float32)
+            self.speaker = b""
             self.path = None
         energy = float(samples @ samples)
         if len(self.reference) < samples.size or energy < samples.size * .01 ** 2:
@@ -115,18 +118,53 @@ class EchoGuard:
             residual = samples - block * gain
             if float(residual @ residual) < samples.size * .01 ** 2:
                 if score >= .96:
-                    self.path = (channel, self.tick, location, float(gain))
+                    phase, prior = self._calibrate(samples, channel, index, score, gain)
+                    self.path = (channel, self.tick, location, phase, prior)
                 return None
             if self._aligned(channel, location, gain, samples.size):
                 # Never fit subtraction to the user's voice. Use only the gain
                 # measured on an earlier isolated copy at this exact delay.
-                clean = samples - block * self.path[-1]
+                clean = self._subtract(block, samples, energy, index)
         return clean
+
+    def _subtract(self, block, samples, energy, index):
+        phase, prior = self.path[-2:]
+        if phase:
+            block = self._shift(index, samples.size, phase)
+            # Clock drift or a discontinuity can leave only the unshifted
+            # group aligned. Verify the exact samples we would subtract.
+            fit = self._fit(block, samples, energy) if block is not None else None
+            if fit is None or abs(fit[2] - prior) > .1 * abs(prior):
+                return samples
+        return samples - block * prior
+
+    def _shift(self, index, count, phase):
+        start = 3 * index + phase
+        if start < 0 or start + 3 * count > len(self.speaker) // 2:
+            return None
+        raw = np.frombuffer(self.speaker, "<i2", count * 3, offset=2 * start)
+        return raw.astype(np.float32).reshape(-1, 3).mean(axis=1) / 32768
+
+    def _calibrate(self, samples, channel, index, score, gain):
+        # At 48 -> 16 kHz the device can start on either side of the
+        # three-sample box. Refine only on already isolated playback.
+        phase = 0
+        if channel == 0 and score < .99999:
+            energy = float(samples @ samples)
+            for shift in (-1, 1):
+                block = self._shift(index, samples.size, shift)
+                if block is None:
+                    continue
+                dot, weight = float(block @ samples), float(block @ block)
+                trial = dot * dot / max(1.e-8, energy * weight)
+                if trial > score and weight >= 1.e-8:
+                    phase, score, gain = shift, trial, dot / weight
+        return phase, float(gain)
 
     def _aligned(self, channel, location, gain, size):
         if self.path is None:
             return False
-        source, tick, offset, prior = self.path
+        source, tick, offset, _, prior = self.path
         elapsed = self.tick - tick
         return (source == channel and 0 < elapsed <= 8 and location == offset + elapsed * size
                 and abs(gain - prior) <= .1 * abs(prior))
