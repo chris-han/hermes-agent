@@ -217,7 +217,7 @@ class Thinker:
         if self.lexical is None:
             self.lexical = LexicalHead(self.device)
 
-    def interaction_header(self, *, delegate_enabled=False):
+    def interaction_header(self, *, delegate_enabled=False, tool_only=False):
         """The trained assistant prefix is non-acoustic; choose its real first word."""
         if self.lexical is None:
             raise RuntimeError("native interaction not enabled")
@@ -231,22 +231,41 @@ class Thinker:
         for token in HEADER:
             x = self._advance(token, False, False, None)
         choice = self.lexical.predict(x, delegate_enabled=delegate_enabled, require_word=True)
-        self.tool_start = start if choice.token == TOOL_OPEN else None
+        self.tool_start = None
+        if start is not None and (tool_only or choice.token == TOOL_OPEN):
+            self.tool_start = (start, True)
+            if choice.token != TOOL_OPEN:
+                # A speculative follow-up must not write an invisible assistant turn.
+                self.discard_tool()
         return choice
 
     def interaction_tool_step(self, token):
         """Generated tool body occupies nonacoustic slots as upstream v5.1."""
         if self.lexical is None:
             raise RuntimeError("native interaction not enabled")
+        if token == TOOL_OPEN and self.tool_start is None:
+            # A direct call has no separate assistant header. Preserve its
+            # preceding physical input if the caller interrupts the tool body.
+            self.tool_history.copy(self.fusion.i["history"])
+            self.tool_start = (self.position + self.offset, False)
         return self.lexical.predict(self._advance(token, False, False, None), delegate_enabled=True)
 
     def finish_tool(self):
         """Return the next physical input after a complete, decoded proposal."""
-        start, self.tool_start = self.tool_start, None
-        if start is None:
+        if self.tool_start is None or not self.tool_start[1]:
             # Inline calls belong to an already spoken response.
+            self.tool_start = None
             self._advance(TOOL_CLOSE, False, False, None)
             return END
+        self.discard_tool()
+        return PAD
+
+    def discard_tool(self):
+        """Forget an uncommitted non-acoustic suffix before any new physical input."""
+        saved, self.tool_start = self.tool_start, None
+        if saved is None:
+            return
+        start, _ = saved
         # _room may have slid the KV window during the bounded tool decode.
         # Truncating its visible length masks discarded slots until overwritten.
         position = start - self.offset
@@ -254,7 +273,6 @@ class Thinker:
             raise RuntimeError("native tool prefix outside retained context")
         self.position = position
         self.fusion.i["history"].copy(self.tool_history)
-        return PAD
 
     def interaction_step(self, token, yielded, closed, dense, *, pad_bias=0.0, delegate_enabled=False):
         """One physical native frame, genuine lexical and independent yield outputs."""

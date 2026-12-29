@@ -18,6 +18,9 @@ class Native:
     def reset(self):
         self.calls = []
 
+    def reprime(self):
+        self.calls.append(("reprime", self.frame_id))
+
     def push(self, packet):
         return (object(),)
 
@@ -168,6 +171,7 @@ def test_one_ack_never_opens_a_second_answer_or_late_tool(next_token):
         frame = c.ingest(i, SILENCE)
         assert not frame.interaction and not frame.started
         assert not c.take_delegate(20, i)
+        assert c.dialogue.previous == PAD
     c.end()
 
 
@@ -240,6 +244,7 @@ def test_pending_tool_has_no_effect_after_barge_stop_or_bounded_decode(control):
         assert not any(e.kind == "delegate_proposal" for e in frame.interaction)
         assert not c.take_delegate(20, i)
     assert not c.deferred and c.dialogue.call is None
+    assert model.calls.count(("discard_tool",)) == 1
     c.end()
 
 
@@ -391,3 +396,66 @@ def test_only_authenticated_mandarin_model_declaration_uses_spoken_digits(backen
         assert speech.for_talker(other) == other
     english = LocalSpeech("en", backend)
     assert english.for_talker(english.identity) == english.identity
+
+@pytest.mark.parametrize("gap", [14, 37, 38, 39, 165, 208])
+def test_reprime_once_on_return_from_silence_and_keep_native_frame_order(gap):
+    c, model = conversation({})
+    for packet in [SPEECH] * 8 + [SILENCE] * (gap - 1) + [SPEECH] * 6:
+        c.ingest(c.turn.sequence, packet)
+    onset = 7 + gap
+    events = [x for x in model.calls if x[0] in {"physical", "reprime"}]
+    expected = [("physical", i) for i in range(onset + 6)]
+    if gap >= 38:
+        expected.insert(onset, ("reprime", onset))
+    assert events == expected
+    assert c.turn.active and c.turn.voiced == 6 and c.turn.start == onset
+    c.end()
+
+
+@pytest.mark.parametrize(("initial", "next_reply", "expected"), [
+    ("好的，我来整理。", "好的，只说优点。", "只说优点。"),
+    ("OK, I understand.", "Ok, just two points.", "just two points."),
+    ("好的，我来整理。", "好的。", "好的。"),
+    ("好的，我来整理。", "好，只说优点。", "好，只说优点。"),
+    ("上海，天气晴。", "上海，明天气温更高。", "上海，明天气温更高。"),
+    ("好的，我来整理。", "好的，已经完成。", "请在聊天中查看任务的实际状态。"),
+])
+def test_only_a_played_interrupted_tool_introduction_can_lose_its_repeated_lead(initial, next_reply, expected):
+    from gateway.native_duplex.interaction import InteractionEvent as Event
+
+    c, _ = conversation({})
+    speech = c.speech
+
+    def speak(generation, text, end):
+        events = [Event("header", generation)]
+        events.extend(Event("reply_text", generation, delta=value) for value in text)
+        events.append(Event(end, generation))
+        return "".join(e.delta for e in speech.present(events))
+
+    assert speak(1, initial, "tool_started") == initial
+    c.playing, c.index = 1, 2
+    c.abort(barge=True)
+    assert speak(2, next_reply, "tool_started") == expected
+    assert speak(3, initial, "text_finished") == initial
+    c.end()
+
+
+@pytest.mark.parametrize("mode", ["stop", "unplayed", "direct", "complete", "invalid", "skip"])
+def test_repeat_is_unchanged_outside_an_abandoned_audible_proposal(mode):
+    from gateway.native_duplex.interaction import InteractionEvent as Event
+
+    c, _ = conversation({})
+    phrase = "好的，再试一次。"
+    first = [Event("header", 1), Event("reply_text", 1, delta=phrase),
+             Event("text_finished" if mode == "direct" else "tool_started", 1)]
+    if mode == "complete":
+        first.append(Event("delegate_proposal", 1))
+    assert "".join(e.delta for e in c.speech.present(first)) == phrase
+    c.playing, c.index = 1, int(mode != "unplayed")
+    c.abort(barge=mode != "stop")
+    if mode == "invalid":
+        list(c.speech.present([Event("invalid_prediction", 2)]))
+    generation = 3 if mode == "skip" else 2
+    events = [Event("header", generation), Event("reply_text", generation, delta=phrase)]
+    assert "".join(e.delta for e in c.speech.present(events)) == phrase
+    c.end()

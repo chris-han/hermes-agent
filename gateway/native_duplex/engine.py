@@ -13,6 +13,11 @@ from .presentation import LocalSpeech
 from .speech import FRAME_BYTES, WAIT, SpeechQueue, ready_sentence, speech_chunks, trusted_text
 
 
+# At 80 ms per frame, a new voice onset after three quiet seconds
+# starts from the qualified acoustic prime. Conversation state stays live.
+_REPRIME_GAP = 38
+
+
 @dataclass(frozen=True, slots=True)
 class Frame:
     complete: Completed | None = None
@@ -88,8 +93,10 @@ class Conversation:
         self.origin = self.delegate_proposal = self.delegate_origin = self.delegate_result = None
         self.talker.cancel()
         self.output.cancel()
+        if self.dialogue.call is not None:
+            self.thinker.discard_tool()
         self.dialogue.interrupt()
-        self.speech.reset()
+        self.speech.reset(interrupted=barge and self.playing is not None and self.index > 0)
         self.floor.clear()
         self.direct_text = ""
         self.direct_stream = False
@@ -183,11 +190,10 @@ class Conversation:
         # by a separate tool-only message while its audio is still playing.
         follow_up = self.origin is not None and dialogue.previous == END
         if follow_up and token == START:
-            first = self.thinker.interaction_header(delegate_enabled=True)
-            if first.token != TOOL_OPEN:
-                self.origin = None
-                return (), None
-            token = TOOL_OPEN
+            first = self.thinker.interaction_header(delegate_enabled=True, tool_only=True)
+            # END already entered the physical clock. Consume a rejected
+            # follow-up as silence rather than sending the same END twice.
+            token = TOOL_OPEN if first.token == TOOL_OPEN else PAD
         events = list(dialogue.consume(token)) if token is not None else []
         if events and events[-1].kind == "header":
             self.direct_text = ""
@@ -227,6 +233,7 @@ class Conversation:
         """Amortize native non-acoustic slots without stalling capture or playback."""
         dialogue = self.dialogue
         if len(self.deferred) >= 32:
+            self.thinker.discard_tool()
             dialogue.interrupt()
             return (InteractionEvent("delegate_rejected", dialogue.generation),)
         for _ in range(3):
@@ -235,6 +242,8 @@ class Conversation:
             if dialogue.call is None:
                 if events[-1].kind == "delegate_proposal":
                     dialogue.previous = self.thinker.finish_tool()
+                else:
+                    self.thinker.discard_tool()
                 dialogue.reply = None
                 return events
         return ()
@@ -265,6 +274,17 @@ class Conversation:
             self.words = None
         return PAD, score, started
 
+    def _onset(self, sequence):
+        if sequence - self.turn.last >= _REPRIME_GAP:
+            self.listener.reprime()
+        if self.dialogue.call is not None:
+            self.resuming = True
+            # _defer can start feeding queued audio on this very tick.
+            self.thinker.discard_tool()
+            self.dialogue.interrupt()
+        self.origin = self.delegate_proposal = None
+        self.suppressed = False
+
     def ingest(self, sequence, packet):
         if not self.active:
             raise RuntimeError("inactive epoch")
@@ -276,11 +296,7 @@ class Conversation:
         evidence = self.detector.measure(np.zeros_like(samples) if echo else samples)
         onset = not self.turn.active and evidence.audible and not echo
         if onset:
-            if self.dialogue.call is not None:
-                self.resuming = True
-                self.dialogue.interrupt()
-            self.origin = self.delegate_proposal = None
-            self.suppressed = False
+            self._onset(sequence)
         clean = bytes(FRAME_BYTES) if echo else packet
         complete = self.turn.observe(sequence, clean, evidence)
         if self.turn.active and self.turn.voiced >= 8:
