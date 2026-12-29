@@ -25,9 +25,9 @@ from runtime_paths import platform_runtime_root
 from agents.webapi.deps import ensure_repo_hermes_agent_on_path as _ensure_repo_hermes_agent_on_path
 from agents.webapi.inventory_service import list_plugins_inventory, list_skills_inventory
 from agents.webapi.system_skill_service import (
-    _application_row,
+    _managed_release_row,
     _read_install_lock,
-    _application_source,
+    _managed_release_source,
     _infer_marketplace_package_type,
     bundled_plugin_catalog,
     install_repo_local_plugin_transaction,
@@ -44,7 +44,7 @@ def system_plugin_catalog(request: Request):
     ctx = require_authenticated_context(request)
     catalog = bundled_plugin_catalog()
     for row in catalog["skills"]:
-        if "application" not in row:
+        if "application" not in row and "native" not in row:
             continue
         row.pop("activeRelease", None)
         row.pop("activeEnabled", None)
@@ -52,11 +52,11 @@ def system_plugin_catalog(request: Request):
         if not locked or locked.get("workspace_id") != ctx.workspace_id or locked.get("organization_id") != ctx.organization_id:
             continue
         try:
-            from agents.webapi.system_skill_service import installed_application
-            _application_source(row, locked.get("release"), ctx)
+            from agents.webapi.system_skill_service import installed_managed_release
+            _managed_release_source(row, locked.get("release"), ctx)
             row["activeRelease"] = locked["release"]
             row["activeEnabled"] = False
-            row["activeEnabled"] = bool(installed_application(ctx, row["name"]))
+            row["activeEnabled"] = bool(installed_managed_release(ctx, row["name"]))
         except (OSError, HTTPException, ValueError, TypeError, KeyError):
             continue
     return catalog
@@ -146,7 +146,7 @@ async def system_skills_install(request: Request):
 
     if resolved_package_type == "plugin":
         source_dir, plugin_name = _resolve_repo_local_plugin_source(identifier, package_path)
-        if _application_row(plugin_name):
+        if _managed_release_row(plugin_name):
             csrf(request)
         release = install_repo_local_plugin_transaction(
             target_home=target_home,
@@ -350,7 +350,7 @@ async def system_skills_uninstall(request: Request):
             for item in before_inventory.get("plugins", [])
             if isinstance(item, dict)
         }
-        if (_application_row(normalized_plugin_name) or _read_install_lock(target_home)["plugins"].get(normalized_plugin_name,{}).get("workspace_id")):
+        if (_managed_release_row(normalized_plugin_name) or _read_install_lock(target_home)["plugins"].get(normalized_plugin_name,{}).get("workspace_id")):
             csrf(request)
             if not ctx.authenticated or ctx.member_role not in {"owner","admin"} or ctx.membership_status!="active":
                 raise HTTPException(403,"Application removal denied")

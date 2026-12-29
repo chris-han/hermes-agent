@@ -137,7 +137,9 @@ def bundled_plugin_catalog() -> dict[str, Any]:
     """
     try:
         root = _repo_local_marketplace_root()
-        catalog = json.loads((root / "marketplace" / "index.json").read_text(encoding="utf-8"))
+        _ensure_repo_hermes_agent_on_path()
+        from hermes_cli.semantier_plugin_catalog import unique_catalog_object
+        catalog = json.loads((root / "marketplace" / "index.json").read_text(encoding="utf-8"), object_pairs_hook=unique_catalog_object)
         if catalog.get("source") != "static-index" or not isinstance(catalog.get("skills"), list):
             raise ValueError("Invalid bundled Marketplace index")
         rows = []
@@ -162,6 +164,10 @@ def bundled_plugin_catalog() -> dict[str, Any]:
                 selection = {key: row.get(key) for key in ("id", "source", "path", "version", "package_ref", "content_hash")}
                 if _pinned_plugin_release(source_dir, row["id"], selection) != selection:
                     raise ValueError("Bundled plugin release differs")
+                if "native" in row:
+                    _ensure_repo_hermes_agent_on_path()
+                    from hermes_cli.semantier_plugin_catalog import verify_native_release
+                    verify_native_release(row, selection, source_dir)
             seen.add(name)
             rows.append(row)
         return {"ok": True, "skills": rows}
@@ -413,11 +419,11 @@ def install_repo_local_plugin_transaction(
 
     with _workspace_bootstrap_lock(target_home):
         target = target_home / "plugins" / plugin_name
-        app = _application_row(plugin_name)
+        app = _managed_release_row(plugin_name)
         scope = None
         if app:
             _check_application_paths(target_home, plugin_name)
-            source_dir, _ = _application_source(app, selection, actor)
+            source_dir, _ = _managed_release_source(app, selection, actor)
             if (
                 identifier != app["id"]
                 or package_path != app["path"]
@@ -533,7 +539,7 @@ def uninstall_repo_local_plugin_transaction(
 
     with _workspace_bootstrap_lock(target_home):
         existing = _read_install_lock(target_home)["plugins"].get(plugin_name, {})
-        if existing.get("workspace_id") or _application_row(plugin_name):
+        if existing.get("workspace_id") or _managed_release_row(plugin_name):
             _check_application_paths(target_home, plugin_name)
             if (
                 not actor
@@ -666,19 +672,22 @@ def _check_application_paths(home, name):
             raise HTTPException(409, "Unsafe application path")
 
 
-def _application_row(name):
+def _managed_release_row(name):
     root = _repo_local_marketplace_root()
     index = root / "marketplace/index.json"
     if not index.exists():
         return None
-    doc = json.loads(index.read_bytes())
+    _ensure_repo_hermes_agent_on_path()
+    from hermes_cli.semantier_plugin_catalog import unique_catalog_object
+
+    doc = json.loads(index.read_bytes(), object_pairs_hook=unique_catalog_object)
     rows = [
         r
         for r in doc["skills"]
         if r.get("path") == f"plugins/{name}"
         or (r.get("type") == "plugin" and r.get("name") == name)
     ]
-    if not any("application" in r for r in rows):
+    if not any("application" in r or "native" in r for r in rows):
         return None
     if (
         len(rows) != 1
@@ -691,24 +700,34 @@ def _application_row(name):
     row = rows[0]
     if (
         row.get("repo") != "https://github.com/chris-han/semantier-skills"
-        or row.get("id") != "chris-han/semantier-skills/" + row["path"]
+        or row.get("path") != f"plugins/{name}"
+        or row.get("id") != f"chris-han/semantier-skills/plugins/{name}"
         or row.get("name") != name
         or row.get("type") != "plugin"
         or row.get("source") != "custom-marketplace"
-        or not isinstance(row["application"], dict)
+        or len(set(row) & {"application", "native"}) != 1
+        or "local_setup" in row
+        or not isinstance(row.get("application", row.get("native")), dict)
     ):
         raise HTTPException(409, "Invalid application owner")
     return row
 
 
-def _application_source(row, selection, ctx):
-    """Only local snapshots from the incumbent publisher. No request chooses a URL or directory."""
-    from agents.runtime_inventory import _renderer_module_descriptor
+def _application_row(name):
+    row = _managed_release_row(name)
+    return row if row and "application" in row else None
 
-    _ensure_repo_hermes_agent_on_path()
-    from hermes_cli.semantier_plugin_catalog import verify_release_tree
 
-    policy = row["application"]
+def _approved_release_path(row, selection):
+    source = _repo_local_marketplace_root()
+    for part in ("releases", selection["package_ref"], "plugins", row["name"]):
+        source = source / part
+        if source.is_symlink() or not source.is_dir():
+            raise HTTPException(409, "Missing approved package")
+    return source
+
+
+def _require_managed_actor(ctx, policy):
     if (
         not ctx
         or not ctx.authenticated
@@ -721,6 +740,41 @@ def _application_source(row, selection, ctx):
         or ctx.member_role not in policy["roles"]
     ):
         raise HTTPException(403, "Application scope unavailable")
+
+
+def _managed_release_source(row, selection, ctx):
+    if "application" in row:
+        return _application_source(row, selection, ctx)
+    # Native-only packages use the same approved publisher snapshot, exact
+    # content verifier, signed scope and installation generation. No module
+    # renderer, operation execution grant or native callback is created here.
+    _ensure_repo_hermes_agent_on_path()
+    from hermes_cli.semantier_plugin_catalog import (
+        approved_native_releases,
+        verify_native_release,
+    )
+
+    _require_managed_actor(ctx, row["native"])
+    try:
+        releases, declarations = approved_native_releases(row, with_operations=True)
+        if selection not in releases or selection["package_ref"] not in declarations:
+            raise ValueError("Selected native release unavailable")
+        source = _approved_release_path(row, selection)
+        declaration = verify_native_release(row, selection, source)
+        return source, declaration
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(409, "Invalid native release") from exc
+
+
+def _application_source(row, selection, ctx):
+    """Only local snapshots from the incumbent publisher. No request chooses a URL or directory."""
+    from agents.runtime_inventory import _renderer_module_descriptor
+
+    _ensure_repo_hermes_agent_on_path()
+    from hermes_cli.semantier_plugin_catalog import verify_release_tree
+
+    policy = row["application"]
+    _require_managed_actor(ctx, policy)
     from hermes_cli.semantier_plugin_catalog import approved_application_releases
     try:
         releases, device_declarations = approved_application_releases(row, with_operations=True)
@@ -728,12 +782,7 @@ def _application_source(row, selection, ctx):
             raise ValueError
     except (KeyError, TypeError, ValueError):
         raise HTTPException(409, "Selected application release unavailable") from None
-    root = _repo_local_marketplace_root()
-    source = root
-    for part in ("releases", selection["package_ref"], "plugins", row["name"]):
-        source = source / part
-        if source.is_symlink() or not source.is_dir():
-            raise HTTPException(409, "Missing approved package")
+    source = _approved_release_path(row, selection)
     try:
         manifest = _read_yaml_file(source / "plugin.yaml")
         verify_release_tree(
@@ -764,20 +813,20 @@ def _application_source(row, selection, ctx):
     )
 
 
-def installed_application(ctx, name):
+def installed_managed_release(ctx, name):
     from agents.runtime_inventory import _plugin_enabled_names
 
     _ensure_repo_hermes_agent_on_path()
     from hermes_cli.semantier_plugin_catalog import verify_release_tree
 
     home = ctx.hermes_home
-    row = _application_row(name)
+    row = _managed_release_row(name)
     if not row:
         return None
     _check_application_paths(home, name)
     lock = _read_install_lock(home)["plugins"].get(name, {})
     selection = lock.get("release")
-    source, module = _application_source(row, selection, ctx)
+    source, module = _managed_release_source(row, selection, ctx)
     installed = home / "plugins" / name
     config = _read_yaml_file(home / "config.yaml")
     if (
@@ -794,14 +843,91 @@ def installed_application(ctx, name):
         or name in config["plugins"].get("disabled", [])
     ):
         raise ValueError("Application disabled or scope changed")
-    from hermes_cli.semantier_plugin_catalog import approved_application_releases
-    _, device_declarations = approved_application_releases(row, with_operations=True)
-    verify_release_tree(
-        selection, _read_yaml_file(installed / "plugin.yaml"), installed,
-        device_operations=device_declarations.get(selection["package_ref"], ()),
-        strict_manifest=True,
-    )
-    return source, dict(module, generation=lock["updated_at"])
+    if "native" in row:
+        from hermes_cli.semantier_plugin_catalog import verify_native_release
+
+        if verify_native_release(row, selection, installed) != module:
+            raise ValueError("Installed native package differs")
+    else:
+        from hermes_cli.semantier_plugin_catalog import approved_application_releases
+        _, device_declarations = approved_application_releases(row, with_operations=True)
+        verify_release_tree(
+            selection, _read_yaml_file(installed / "plugin.yaml"), installed,
+            device_operations=device_declarations.get(selection["package_ref"], ()),
+            strict_manifest=True,
+        )
+    generation = lock.get("updated_at")
+    if not isinstance(generation, str) or not generation:
+        raise ValueError("Application installation generation unavailable")
+    return source, dict(module, generation=generation)
+
+
+def installed_application(ctx, name):
+    if _application_row(name) is None:
+        return None
+    current = installed_managed_release(ctx, name)
+    # The native-only declaration cannot become a renderer capability even if
+    # a publisher refresh occurs between the two current catalog reads.
+    if not current or current[1].get("firstPartyPinned") is not True or current[1].get("sdkContract") != "hermes.plugin-sdk.v1":
+        raise ValueError("Renderer application unavailable")
+    return current
+
+
+def installed_native_operation(ctx, name, operation, generation=None):
+    """Read the current exact native capability declaration for a live signed actor.
+
+    This is not native effect admission, gesture evidence, delegation, or a
+    capability grant. The original-window/Work owner revalidates identity,
+    resource selection, approval and reservation independently before dispatch.
+    Returns the verified installed root and an internal declaration only.
+    """
+    try:
+        if not isinstance(operation, str) or not re.fullmatch(r"[a-z][a-z0-9_.-]*", operation):
+            raise ValueError
+        row = _managed_release_row(name)
+        if not row:
+            raise ValueError
+        source, current = installed_managed_release(ctx, name)
+        release = current["release"]
+        installed = ctx.hermes_home / "plugins" / name
+        if generation is not None and generation != current["generation"]:
+            raise ValueError
+        if "native" in row:
+            operations = current["operations"]
+            roles = current["roles"]
+            entry = current["entry_sha256"]
+        else:
+            from hermes_cli.semantier_plugin_catalog import (
+                approved_application_releases,
+                verify_release_tree,
+            )
+            _, declarations = approved_application_releases(row, with_operations=True)
+            operations = declarations.get(release["package_ref"], ())
+            roles = tuple(row["application"]["roles"])
+            if operation not in operations:
+                raise ValueError
+            entry = verify_release_tree(
+                release, _read_yaml_file(installed / "plugin.yaml"), installed,
+                device_operations=operations, strict_manifest=True,
+            )
+            if entry != verify_release_tree(
+                release, _read_yaml_file(source / "plugin.yaml"), source,
+                device_operations=operations, strict_manifest=True,
+            ):
+                raise ValueError
+        if (
+            operation not in operations
+            or ctx.member_role not in roles
+            or not isinstance(entry, str)
+            or not re.fullmatch(r"[a-f0-9]{64}", entry)
+        ):
+            raise ValueError
+        return installed, {
+            "release": dict(release), "generation": current["generation"],
+            "operation": operation, "entry_sha256": entry,
+        }
+    except (HTTPException, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise HTTPException(403, "Native application operation unavailable") from exc
 
 
 def require_application_operation(request, actor, operation):

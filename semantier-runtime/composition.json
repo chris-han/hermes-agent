@@ -1,10 +1,14 @@
 {
   "schema": 1,
-  "parent_commit": "cac874f9526b0a70baba9c4c84de086d67e5b05f",
+  "parent_commit": "bdcb1d41fd91ef20c00206ef01a86177178c1b8f",
   "files": [
     {
       "path": "MODEL-NOTICE.txt",
       "sha256": "2fe70c49dac8d802e2405c0aaf04658993c6f6c7801f9b84dfa627d2852598b9"
+    },
+    {
+      "path": "bootstrap/__init__.py",
+      "sha256": "99bab0f0be79be43eafb4ec378c2c531f85003c250b2139e7ae6170c4b351830"
     },
     {
       "path": "bootstrap/common_knowledge/__init__.py",
@@ -57,6 +61,14 @@
     {
       "path": "bootstrap/common_knowledge/t3-doctrine/procurement/tendering_bidding_law_cn_2017.json",
       "sha256": "df5720d01305dab3fb66523b3bfad5c8cc2542e55d16fc2fdd89c0b654400c42"
+    },
+    {
+      "path": "bootstrap/industry_simulator/__init__.py",
+      "sha256": "e20685c8132f9137fd6476b4adf741748173a844a422d8a0c2cb50c4b8ee9ef4"
+    },
+    {
+      "path": "bootstrap/industry_simulator/registry.py",
+      "sha256": "0807be52f55108a78cf51c1455e9ce4f3f21fe73ceda0169e01620e3daac36f2"
     },
     {
       "path": "docs/operational/evidence/windows-cpu-sensevoice-package-v1/FunASR-MODEL-LICENSE.txt",
@@ -488,7 +500,7 @@
     },
     {
       "path": "src/agents/job_store.py",
-      "sha256": "6081b767291c6008dc823f1ef3c7abce209ee1f85feace793a85f027934fdc87"
+      "sha256": "a92e22e9c30d7000bd8f63925cd9712d25ca19f85574d1f8a3600ef306b8af74"
     },
     {
       "path": "src/agents/knowledge_access_model.py",
@@ -701,6 +713,46 @@
     {
       "path": "src/agents/model_platform_admin.py",
       "sha256": "b199ebba5daf074edb0a0564f6b1d09a67fe2f0f3004d92b24453f4e28fcc410"
+    },
+    {
+      "path": "src/agents/native_gesture_proof.py",
+      "sha256": "c17e7f7f7f5939b9dcc1054f786d79edce23ee2cf10d0837c1b8e882777e6846"
+    },
+    {
+      "path": "src/agents/native_hosted_handoff.py",
+      "sha256": "8942caf750541da8a9e148f579814497004b74282505cd8b2bbf8176834f0dcd"
+    },
+    {
+      "path": "src/agents/native_hosted_turn.py",
+      "sha256": "e7d59c4daedfb02f0693ffd28e4e340450d67a0c57ac9321b8a31a2748083413"
+    },
+    {
+      "path": "src/agents/native_installed_registration.py",
+      "sha256": "7e6ef408834309e09514b8ae0b523d136eb8d3847c663c0d8dd266d91d3b11ef"
+    },
+    {
+      "path": "src/agents/native_last_send_proof.py",
+      "sha256": "77afe5b48dc634f7fb318eadb136cf468e9325a1f290ac4a3081cf178973fe19"
+    },
+    {
+      "path": "src/agents/native_main_identity.py",
+      "sha256": "87be4db0669ecde6134c815cb6396f16e3f7778ae2d062194d3913eb22075f95"
+    },
+    {
+      "path": "src/agents/native_main_registration_owner.py",
+      "sha256": "bcc5d503ac7305736463aac9ade14ae435da6955fa056fa61231c7d4e93924aa"
+    },
+    {
+      "path": "src/agents/native_protected_operation.py",
+      "sha256": "7a5a7b85ef11f0c6a47501a9d93ef61e49dc4a1db7a98f28be2cd0aee35952e8"
+    },
+    {
+      "path": "src/agents/native_protected_session.py",
+      "sha256": "cb584259fa8fc10316add39a2b46184e1dc558d983eac1fb3801854a2b4f6fe9"
+    },
+    {
+      "path": "src/agents/native_protected_work.py",
+      "sha256": "09dd5cec08416ba1a7596dadf5d0d5ade02a42178cc8f125b8330e79c2008b32"
     },
     {
       "path": "src/agents/normative_schema_production_factory.py",
@@ -1116,7 +1168,7 @@
     },
     {
       "path": "src/agents/webapi/inventory_routes.py",
-      "sha256": "2f3a5a054dd7e89a5165bc91db9c704037b6bffe1c2059de309c4c90532a8c84"
+      "sha256": "0dd988fd7f80c68f36338ab108eb59305e429afd1892b6e1ec8a0ae81fa61111"
     },
     {
       "path": "src/agents/webapi/inventory_service.py",
@@ -1288,11 +1340,11 @@
     },
     {
       "path": "src/agents/webapi/system_skill_routes.py",
-      "sha256": "19ef2663a53136bffb96dcd280b8fac60990d27daa26dcf7cbc1bcb27ead06ca"
+      "sha256": "d2312b81ec38c56b283633375bbba56b456b3a357ce6880469101623815f6da2"
     },
     {
       "path": "src/agents/webapi/system_skill_service.py",
-      "sha256": "422d1078826e3b889b3ba090d121628bc9e84971dec67df3bc19d0985e681cb0"
+      "sha256": "4abe03cb287f3058e5fe1ac13c45714ccaef2a1297f89b9c0044a5e3703f3b7d"
     },
     {
       "path": "src/agents/webapi/tender_document_review_routes.py",
@@ -5688,7 +5740,7 @@
     },
     {
       "path": "src/services/core_work_service.py",
-      "sha256": "41788e8ef4ab478255bb1387ddf42ed7dbae717b85a6644ac89b6af4894b8f0d"
+      "sha256": "ea243bac6b4a6ff2fe9ebf13a27fc43ca7a8fe7a4c1dc48341856ce4af4ce139"
     },
     {
       "path": "src/services/corpus_graph_schema_capability_service.py",

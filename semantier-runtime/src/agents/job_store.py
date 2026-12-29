@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 import re
@@ -643,6 +644,202 @@ def reserve_managed_execution(*, context, work_id, run_id, claim, skill=None, mo
             WHERE user_id=%s AND workspace_id=%s AND job_id=%s''',
             (json.dumps(data, sort_keys=True), utc_now_iso(), context.user_id, context.workspace_id, work_id))
         return True
+
+
+@contextmanager
+def _managed_native_receipt_row(*, context, work_id, expected_input, run_id, claim, live_required, claim_error="native work claim unavailable or expired",
+                                identity_error="native work execution identity mismatch"):
+    from agents.durable_responsibility import StaleResponsibilityClaim
+
+    scope = (context.user_id, context.workspace_id, context.organization_id, work_id)
+    with _connect() as conn:
+        if live_required:
+            fence = conn.execute("""SELECT responsibility_id FROM semantier_responsibilities
+                WHERE responsibility_id=%s AND lifecycle_state='RUNNING' AND lease_owner=%s
+                  AND lease_epoch=%s AND checkpoint_version=%s
+                  AND CAST(lease_expires_at AS timestamptz)>clock_timestamp() FOR UPDATE""",
+                (claim.responsibility_id, claim.owner_id, claim.lease_epoch, claim.checkpoint_version)).fetchone()
+            if fence is None:
+                raise StaleResponsibilityClaim(claim_error)
+        row = conn.execute("""SELECT payload_json FROM semantier_jobs WHERE user_id=%s AND workspace_id=%s
+            AND organization_id=%s AND job_id=%s FOR UPDATE""", scope).fetchone()
+        if row is None:
+            raise KeyError(work_id)
+        data = json.loads(row["payload_json"])
+        reservation = data.get("execution_reservation") or {}
+        if (data.get("kind") != "managed_work.v1" or data.get("input") != expected_input
+                or reservation.get("run_id") != run_id
+                or reservation.get("responsibility_id") != claim.responsibility_id
+                or reservation.get("lease_epoch") != claim.lease_epoch
+                or reservation.get("checkpoint_version") != claim.checkpoint_version
+                or reservation.get("state") not in {"reserved", "completed"}):
+            raise StaleResponsibilityClaim(identity_error)
+        yield conn, data, reservation, scope
+
+
+def _retain_native_receipt_state(conn, data, reservation, scope, *, key, prior, state, error_label="native work"):
+    from agents.durable_responsibility import StaleResponsibilityClaim
+
+    if prior != state:
+        if reservation.get("state") != "reserved":
+            raise StaleResponsibilityClaim(error_label + " already terminal")
+        reservation[key] = state
+        conn.execute("""UPDATE semantier_jobs SET payload_json=%s,updated_at=%s
+            WHERE user_id=%s AND workspace_id=%s AND organization_id=%s AND job_id=%s""",
+            (json.dumps(data, sort_keys=True), utc_now_iso(), *scope))
+
+
+def _checked_native_transition(contract, old, *, starts, receipt_only, action, target, witness, reference):
+    """Check the signed handler's proposed state before allocating any dispatch permit."""
+    from copy import deepcopy
+    from agents.durable_responsibility import StaleResponsibilityClaim
+
+    prior = old["state"] if old is not None else None
+    state, result = contract.transition(deepcopy(prior), action, target, witness, reference)
+    if (type(state) is not dict or type(result) is not dict
+            or set(result) != {"status", "dispatch", "reconcile_only"}
+            or type(result["dispatch"]) is not bool or type(result["reconcile_only"]) is not bool
+            or type(result["status"]) is not str or state.get("status") != result["status"]
+            or (result["dispatch"] and (not starts or state == prior or result["reconcile_only"]))):
+        raise ValueError("NATIVE_EFFECT_INVALID_TRANSITION")
+    terminal = contract.terminal(action, result)
+    if type(terminal) is not bool or terminal and result["dispatch"]:
+        raise ValueError("NATIVE_EFFECT_INVALID_TERMINAL")
+    if receipt_only and terminal and (old is None or old.get("terminal") is not True):
+        raise PermissionError("NATIVE_WORK_PHYSICAL_RECEIPT_REQUIRED")
+    if old is not None and old.get("terminal") is True:
+        if state != prior or result["dispatch"]:
+            raise StaleResponsibilityClaim("terminal native receipt cannot dispatch")
+        terminal = True
+    return state, result, terminal
+
+
+def retain_managed_protected_native_receipt(*, context, active, work_id, title, expected_input, run_id,
+                                            claim, action, target, witness=None, reference=None):
+    """The admitted verified-release handler's pure transition, in the existing Work row."""
+    from hashlib import sha256
+    from agents.durable_responsibility import StaleResponsibilityClaim
+    from agents.native_protected_operation import (
+        current_native_receipt_contract, hosted_work_binding, native_work_receipt_only, require_protected_native_work, retain_native_work_reservation,
+    )
+
+    def current():
+        return require_protected_native_work(context, work_id, title, expected_input, active=active)
+
+    current()
+    if run_id != "native-" + work_id:
+        raise PermissionError("NATIVE_EFFECT_OWNER_REQUIRED")
+    contract = current_native_receipt_contract(active)
+    if expected_input.get("receipt_namespace") != contract.namespace:
+        raise PermissionError("NATIVE_EFFECT_OWNER_REQUIRED")
+    starts = contract.starts(action)
+    if type(starts) is not bool:
+        raise ValueError("NATIVE_EFFECT_INVALID")
+    receipt_only = native_work_receipt_only(active)
+    binding = hosted_work_binding(active) if receipt_only else None
+    if receipt_only and not starts:
+        raise PermissionError("NATIVE_WORK_PHYSICAL_RECEIPT_REQUIRED")
+    with _managed_native_receipt_row(
+        context=context, work_id=work_id, expected_input=expected_input, run_id=run_id, claim=claim,
+        live_required=True,
+    ) as (conn, data, reservation, scope):
+        if data.get("title") != title:
+            raise StaleResponsibilityClaim("native work title changed")
+        old = reservation.get("protected_native_receipt")
+        if old is not None and (type(old) is not dict or old.get("namespace") != contract.namespace
+                                or type(old.get("state")) is not dict):
+            raise StaleResponsibilityClaim("native receipt contract changed")
+        handoff = old.get("hosted_handoff") if old is not None else None
+        if handoff is not None:
+            if (not receipt_only or type(handoff) is not dict
+                    or (handoff.get("selection"), handoff.get("turn")) != binding
+                    or handoff.get("state") not in ("reserved", "consumed")):
+                raise PermissionError("NATIVE_WORK_HOSTED_HANDOFF_REQUIRED")
+        state, result, terminal = _checked_native_transition(
+            contract, old, starts=starts, receipt_only=receipt_only, action=action,
+            target=target, witness=witness, reference=reference,
+        )
+        envelope = {"namespace": contract.namespace, "state": state, "terminal": terminal}
+        raw = json.dumps(envelope, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                         allow_nan=False).encode()
+        if len(raw) > 32768:
+            raise ValueError("NATIVE_EFFECT_RECEIPT_TOO_LARGE")
+        permit = None
+        if result["dispatch"]:
+            if handoff is not None:
+                raise PermissionError("NATIVE_WORK_HOSTED_HANDOFF_REPLAY")
+            permit = sha256(raw).hexdigest()
+            retain_native_work_reservation(active, permit)
+            if receipt_only:
+                handoff = {"state": "reserved", "permit_digest": permit,
+                           "selection": binding[0], "turn": binding[1]}
+        if handoff is not None:
+            envelope["hosted_handoff"] = handoff
+        _retain_native_receipt_state(conn, data, reservation, scope,
+                                     key="protected_native_receipt", prior=old, state=envelope)
+    current()
+    value = {**result, "work_ref": work_id, "receipt": state, "receipt_terminal": terminal}
+    if permit is not None:
+        value["permit_digest"] = permit
+    if receipt_only:
+        # Hosted source/Work authority reserves durable state only. A later
+        # real original-window native session must independently consume the
+        # exact same permit and attest the provider result; no remote grant.
+        value["native_dispatch_allowed"] = False
+        value["dispatch"] = False
+        value["awaiting_native_proof"] = permit is not None
+        if permit is not None:
+            value["hosted_handoff"] = handoff
+        value["reconcile_only"] = True
+    return value
+
+
+def consume_hosted_native_work_handoff(*, context, active, work_id, title, expected_input,
+                                      run_id, claim, permit_digest):
+    """Consume one existing remote Work handoff. This does not permit an effect.
+
+    The original native process still must revalidate its window and one-use
+    gesture. A lost acknowledgment here cannot be used to send or retry.
+    """
+    from agents.native_protected_operation import (
+        current_native_receipt_contract, hosted_work_binding, native_work_receipt_only,
+        require_protected_native_work,
+    )
+
+    def current():
+        selected = require_protected_native_work(context, work_id, title, expected_input, active=active)
+        if not native_work_receipt_only(active):
+            raise PermissionError("NATIVE_WORK_HOSTED_HANDOFF_REQUIRED")
+        return selected
+
+    current()
+    if run_id != "native-" + work_id:
+        raise PermissionError("NATIVE_WORK_HOSTED_HANDOFF_REQUIRED")
+    contract = current_native_receipt_contract(active)
+    binding = hosted_work_binding(active)
+    if not isinstance(permit_digest, str) or not re.fullmatch(r"[a-f0-9]{64}", permit_digest):
+        raise PermissionError("NATIVE_WORK_HOSTED_HANDOFF_REQUIRED")
+    expected = {"state": "reserved", "permit_digest": permit_digest, "selection": binding[0], "turn": binding[1]}
+    with _managed_native_receipt_row(
+        context=context, work_id=work_id, expected_input=expected_input,
+        run_id=run_id, claim=claim, live_required=True,
+    ) as (conn, data, reservation, scope):
+        from hashlib import sha256
+        envelope = reservation.get("protected_native_receipt")
+        if (data.get("title") != title or type(envelope) is not dict
+                or envelope.get("namespace") != contract.namespace
+                or envelope.get("terminal") is not False or envelope.get("hosted_handoff") != expected):
+            raise PermissionError("NATIVE_WORK_HOSTED_HANDOFF_REQUIRED")
+        base = {key: envelope[key] for key in ("namespace", "state", "terminal")}
+        raw = json.dumps(base, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+        if sha256(raw).hexdigest() != permit_digest:
+            raise PermissionError("NATIVE_WORK_HOSTED_HANDOFF_REQUIRED")
+        value = {**expected, "state": "consumed"}
+        updated = {**envelope, "hosted_handoff": value}
+        _retain_native_receipt_state(conn, data, reservation, scope, key="protected_native_receipt",
+                                     prior=envelope, state=updated)
+    current()
+    return {"status": "HANDOFF_CONSUMED", "dispatch": False, "hosted_handoff": value}
 
 
 def retain_managed_model_start(*, context, work_id, claim, run_id):

@@ -227,6 +227,12 @@ class CoreWorkService:
         ident=data['request_id']; title=data['title']
         if not isinstance(ident,str) or not _ID.fullmatch(ident) or not isinstance(title,str) or not title.strip() or len(title)>200 or not isinstance(data['input'],dict):
             raise ValueError('invalid work input')
+        if data['input'].get('kind') == 'protected_native_operation.v1':
+            from agents.native_protected_operation import current_native_receipt_contract, require_protected_native_work
+
+            require_protected_native_work(context, ident, title, data['input'])
+            if data['input'].get('receipt_namespace') != current_native_receipt_contract().namespace:
+                raise PermissionError('NATIVE_EFFECT_OWNER_REQUIRED')
         text=canonical({'title':title,'input':data['input']})
         if len(text.encode())>32768: raise ValueError('work input too large')
         digest=hashlib.sha256(text.encode()).hexdigest()
@@ -393,6 +399,16 @@ class CoreWorkService:
             raise ValueError('invalid execution identity')
         with lock(context, work_id):
             row = self._load(context, work_id)
+            native_contract = None
+            if row['input'].get('kind') == 'protected_native_operation.v1':
+                from agents.native_protected_operation import current_native_receipt_contract, require_protected_native_work
+
+                native = require_protected_native_work(context, work_id, row['title'], row['input'])
+                native_contract = current_native_receipt_contract()
+                if (skill != native.plugin_id or run_id != 'native-' + work_id or schedule_version is not None
+                        or model_binding is not None or row.get('schedule')
+                        or row['input'].get('receipt_namespace') != native_contract.namespace):
+                    raise PermissionError('NATIVE_EFFECT_OWNER_REQUIRED')
             schedule = row.get('schedule')
             if is_operations_dev_schedule(schedule):
                 raise DurableResponsibilityError('Operations Development timer has no dispatch authority')
@@ -406,7 +422,9 @@ class CoreWorkService:
             row, responsibility = self._bind(context, row)
             owner = hashlib.sha256(secrets.token_bytes(32)).hexdigest()
             lease_seconds = 180
-            if row["input"].get("connector") == "weixin_pc":
+            if native_contract is not None:
+                lease_seconds = native_contract.lease_seconds
+            elif row["input"].get("connector") == "weixin_pc":
                 from agents.weixin_pc_connection import WEIXIN_CLAIM_SECONDS
 
                 lease_seconds = WEIXIN_CLAIM_SECONDS
@@ -749,6 +767,18 @@ class CoreWorkService:
         digest = hashlib.sha256(text.encode()).hexdigest()
         with lock(context, work_id):
             row, responsibility = self._bind(context, self._load(context, work_id))
+            if row['input'].get('kind') == 'protected_native_operation.v1':
+                from agents.native_protected_operation import current_native_receipt_contract, native_work_receipt_only, require_protected_native_work
+
+                require_protected_native_work(context, work_id, row['title'], row['input'])
+                if native_work_receipt_only():
+                    raise PermissionError('NATIVE_WORK_PHYSICAL_RECEIPT_REQUIRED')
+                retained = (row.get('execution_reservation') or {}).get('protected_native_receipt') or {}
+                state = retained.get('state')
+                if (run_id != 'native-' + work_id or retained.get('namespace') != current_native_receipt_contract().namespace
+                        or retained.get('terminal') is not True or type(state) is not dict
+                        or result != {'status': state.get('status'), 'receipt': state}):
+                    raise PermissionError('NATIVE_EFFECT_TERMINAL_RECEIPT_REQUIRED')
             self._validate_series(context,row)
             if responsibility.responsibility_id != claim.responsibility_id:
                 raise StaleResponsibilityClaim('execution scope mismatch')
@@ -764,7 +794,7 @@ class CoreWorkService:
     def claim(self,context,work_id):
         with lock(context,work_id):
             row,r=self._bind(context,self._load(context,work_id))
-            if row.get('schedule') or row['input'].get('conversation_id'): raise DurableResponsibilityError('use the owning schedule or conversation actions')
+            if row.get('schedule') or row['input'].get('conversation_id') or row['input'].get('kind') == 'protected_native_operation.v1': raise DurableResponsibilityError('use the owning schedule, conversation or native effect actions')
             token=secrets.token_urlsafe(32)
             owner=hashlib.sha256(token.encode()).hexdigest()
             claim=self.responsibilities.claim(responsibility_id=r.responsibility_id,owner_id=owner,lease_seconds=180)
@@ -779,7 +809,7 @@ class CoreWorkService:
         owner=hashlib.sha256(data['attempt'].encode()).hexdigest()
         with lock(context,work_id):
             row,r=self._bind(context,self._load(context,work_id))
-            if row.get('schedule') or row['input'].get('conversation_id'): raise DurableResponsibilityError('work requires its native execution result owner')
+            if row.get('schedule') or row['input'].get('conversation_id') or row['input'].get('kind') == 'protected_native_operation.v1': raise DurableResponsibilityError('work requires its native execution result owner')
             if r.lifecycle_state==TERMINAL:
                 if row.get('result_hash')==result_hash and row.get('result_attempt_hash')==owner:
                     return self.project(row,r)

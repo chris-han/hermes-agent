@@ -132,19 +132,37 @@ async def system_plugins(request: Request):
 
 
 def _scoped_plugins(ctx):
-    from agents.webapi.system_skill_service import installed_application
+    from agents.webapi.system_skill_service import (
+        _managed_release_row,
+        installed_managed_release,
+    )
 
     payload = list_plugins_inventory(workspace_hermes_home=ctx.hermes_home if ctx.authenticated else None)
     if ctx.authenticated:
         for item in payload.get("plugins", []):
-            if item.get("sourceTier") != "workspace" or item.get("rendererModule"):
+            if item.get("sourceTier") != "workspace":
                 continue
             try:
-                app = installed_application(ctx, item["id"])
-                if app:
-                    item.update(enabled=True, rendererModule=app[1])
+                row = _managed_release_row(item["id"])
+                if not row:
+                    continue
+                # Native-only rows may never surface renderer bytes; managed
+                # renderer rows are replaced by the exact verified declaration.
+                item.pop("rendererModule", None)
+                current = installed_managed_release(ctx, item["id"])
+                if current:
+                    if "application" in row:
+                        declaration = current[1]
+                        if declaration.get("firstPartyPinned") is not True or declaration.get("sdkContract") != "hermes.plugin-sdk.v1":
+                            raise ValueError("Renderer application unavailable")
+                        item["rendererModule"] = declaration
+                    item["enabled"] = True
+                else:
+                    item["enabled"] = False
             except (HTTPException, ValueError, KeyError, OSError, TypeError):
-                item.update(enabled=False)
+                # Refuse managed bytes if declaration or current scope is invalid.
+                item.pop("rendererModule", None)
+                item["enabled"] = False
     return payload
 
 
