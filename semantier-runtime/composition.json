@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "parent_commit": "4074fbdea15761e21bae943021c066ddde477eff",
+  "parent_commit": "59a2a62cd717cc36574d08ed6031343e64ae44d1",
   "files": [
     {
       "path": "MODEL-NOTICE.txt",
@@ -1344,7 +1344,7 @@
     },
     {
       "path": "src/agents/webapi/system_skill_service.py",
-      "sha256": "4f724031ce2974af1979a2ad319369e5be6f21e2a323e081188b81082476524e"
+      "sha256": "52fe12efeedc016008e2889ae3a6444f53f5b26e8e574150c3a460fd2d491367"
     },
     {
       "path": "src/agents/webapi/tender_document_review_routes.py",

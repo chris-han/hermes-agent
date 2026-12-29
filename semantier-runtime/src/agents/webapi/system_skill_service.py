@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import threading
 import time
 from typing import Any
@@ -419,6 +420,19 @@ def _plugin_rollback(home: Path, target: Path, source: Path):
         shutil.rmtree(backup)
 
 
+@contextmanager
+def _plugin_transaction(home, name, workspace_id):
+    """Pin the scope before the workspace lock can create its first file."""
+    from agents.launcher import _workspace_bootstrap_lock
+
+    with ExitStack() as handles:
+        _check_application_paths(home, name, workspace_id, handles=handles)
+        with _workspace_bootstrap_lock(home):
+            # Another installer may have committed while this one waited.
+            _check_application_paths(home, name, workspace_id)
+            yield
+
+
 def install_repo_local_plugin_transaction(
     *,
     target_home: Path,
@@ -432,14 +446,11 @@ def install_repo_local_plugin_transaction(
     actor=None,
     action="install",
 ) -> dict | None:
-    from agents.launcher import _workspace_bootstrap_lock
-
-    with _workspace_bootstrap_lock(target_home):
+    with _plugin_transaction(target_home, plugin_name, workspace_id):
         target = target_home / "plugins" / plugin_name
         app = _managed_release_row(plugin_name)
         scope = None
         if app:
-            _check_application_paths(target_home, plugin_name)
             source_dir, _ = _managed_release_source(app, selection, actor)
             if (
                 identifier != app["id"]
@@ -552,12 +563,9 @@ def uninstall_repo_local_plugin_transaction(
     workspace_id: str | None,
     actor=None,
 ) -> None:
-    from agents.launcher import _workspace_bootstrap_lock
-
-    with _workspace_bootstrap_lock(target_home):
+    with _plugin_transaction(target_home, plugin_name, workspace_id):
         existing = _read_install_lock(target_home)["plugins"].get(plugin_name, {})
         if existing.get("workspace_id") or _managed_release_row(plugin_name):
-            _check_application_paths(target_home, plugin_name)
             if (
                 not actor
                 or not actor.authenticated
@@ -677,16 +685,42 @@ def _remove_materialized_plugin_skill(*, target_home: Path, plugin_dir: Path) ->
         shutil.rmtree(target_dir)
 
 
-def _check_application_paths(home, name):
-    for path in (
-        home / "plugins",
-        home / "plugins" / name,
-        home / "config.yaml",
-        home / ".semantier",
-        home / _INSTALL_LOCK_RELATIVE_PATH,
-    ):
-        if path.is_symlink() or not path.resolve().is_relative_to(home.resolve()):
-            raise HTTPException(409, "Unsafe application path")
+def _plugin_entry_exists(path, *, directory):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    redirected = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    expected = stat.S_ISDIR(info.st_mode) if directory else (
+        stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+    )
+    if redirected or not expected:
+        raise ValueError("Unsafe plugin path")
+    return True
+
+
+def _check_application_paths(home, name, workspace_id, *, handles=None):
+    from agents.gateway_identity import resolve_workspace_paths
+
+    try:
+        if not home.is_absolute() or home.resolve(strict=True) != home:
+            raise ValueError("Noncanonical plugin home")
+        if workspace_id and (home.name != workspace_id or home != resolve_workspace_paths(workspace_id)[1]):
+            raise ValueError("Plugin workspace mismatch")
+        if name in {".", ".."} or not _MARKETPLACE_PLUGIN_ID_RE.fullmatch(name):
+            raise ValueError("Invalid plugin directory")
+        for parts in ((), ("plugins",), (".semantier",), ("skills",), ("skills", "productivity")):
+            if not _plugin_entry_exists(home.joinpath(*parts), directory=True):
+                continue
+            if os.name == "nt" and handles is not None:
+                from storage.governed_file_io import pinned_windows_directory
+
+                handles.enter_context(pinned_windows_directory(home, parts, allow_flush=True))
+        _plugin_entry_exists(home / "plugins" / name, directory=True)
+        for rel in ("config.yaml", _INSTALL_LOCK_RELATIVE_PATH, ".semantier-bootstrap.lock"):
+            _plugin_entry_exists(home / rel, directory=False)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(409, "Unsafe application path") from exc
 
 
 def _managed_release_row(name):
@@ -840,7 +874,7 @@ def installed_managed_release(ctx, name):
     row = _managed_release_row(name)
     if not row:
         return None
-    _check_application_paths(home, name)
+    _check_application_paths(home, name, ctx.workspace_id)
     lock = _read_install_lock(home)["plugins"].get(name, {})
     selection = lock.get("release")
     source, module = _managed_release_source(row, selection, ctx)
