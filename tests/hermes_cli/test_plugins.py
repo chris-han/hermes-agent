@@ -171,7 +171,7 @@ class TestPluginDiscovery:
                 "$schema": PLUGIN_SCHEMA_V1,
                 "name": "portable.test",
                 "extensions": {"com.nousresearch.hermes": {"servers": {"worker": {
-                    "app": {"darwin": {"presence": "executable", "location": str(app)}},
+                    "app": {"win32" if sys.platform == "win32" else "darwin": {"presence": "executable", "location": str(app)}},
                     "requires": {"app": True},
                     "liveness": {"kind": "static"},
                 }}}},
@@ -2645,6 +2645,8 @@ class TestPluginContextProfileName:
         prof.mkdir(parents=True)
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
         monkeypatch.setenv("HERMES_HOME", str(prof))
+        assert self._ctx().profile_name == "default"
+        (prof / "config.yaml").write_text("{}\n", encoding="utf-8")
         assert self._ctx().profile_name == "coder"
 
 
