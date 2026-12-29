@@ -1189,6 +1189,9 @@ def try_recover_primary_transport(
 ) -> bool:
     """Rebuild the primary client once and retry after ``max_retries`` exhaust on a transient
     transport error. Skipped for aggregators (OpenRouter, Nous) that manage retries server-side."""
+    from agent.openai_account_binding import _openai_account_binding_refused
+    if _openai_account_binding_refused(agent, api_error):
+        return False
     error_type = type(api_error).__name__
     if agent._fallback_activated or error_type not in _TRANSIENT_TRANSPORT_ERRORS or agent._is_openrouter_url():
         return False
@@ -2065,30 +2068,8 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
         configure_bedrock_openai_client_kwargs(
             client_kwargs, timeout=timeout if isinstance(timeout, (int, float)) else None,
         )
-    if "http_client" not in client_kwargs:
-        keepalive_http = agent._build_keepalive_http_client(client_kwargs.get("base_url", ""), verify=httpx_verify)
-        if keepalive_http is not None:
-            client_kwargs["http_client"] = keepalive_http
-    # Retries belong to the outer conversation loop (honors Retry-After); SDK retries would
-    # double-retry inside it. auxiliary_client keeps SDK retries as it isn't wrapped.
-    # Delegate all rate-limit / 5xx retry to hermes's outer conversation loop, which honors Retry-After and
-    # applies adaptive/jittered backoff. The OpenAI SDK default (max_retries=2) uses its own 1-2s backoff
-    # that ignores Retry-After and double-retries inside our loop — the same deadlock the Anthropic clients
-    # hit (#26293). This is the single chokepoint every primary OpenAI/aggregator client passes through
-    # (init, switch_model, recovery, restore, request-scoped); auxiliary_client builds its own clients and
-    # keeps SDK retries because it is NOT wrapped by the conversation loop.
-    client_kwargs.setdefault("max_retries", 0)
-    _ensure_copilot_headers(client_kwargs)
-    # All primary construction and recovery paths must identify Hermes to the official Codex
-    # endpoint, including snapshots with custom header overrides.
-    from agent.codex_headers import apply_required_codex_headers
-    apply_required_codex_headers(
-        client_kwargs, access_token=client_kwargs.get("api_key", ""),
-        base_url=str(client_kwargs.get("base_url", "")),
-    )
-    # ``process_bootstrap.OpenAI`` is a lazy SDK proxy; resolved at call time so tests can patch it.
-    from agent import process_bootstrap
-    client = process_bootstrap.OpenAI(**client_kwargs)
+    from agent.openai_account_binding import build_primary_sdk_client
+    client = build_primary_sdk_client(agent, client_kwargs, httpx_verify)
     # Routing proxies name the deployment they served in a response header (#54864).
     from agent.served_model import install_served_model_capture
     install_served_model_capture(agent, client)

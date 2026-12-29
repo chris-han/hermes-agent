@@ -60,6 +60,24 @@ def _reset_slot(cache: dict, *, in_use: bool = False) -> None:
     cache["in_use"] = in_use
 
 
+def _validate_primary_account_reuse(agent, old_client, client_kwargs) -> None:
+    """Do not re-create a previously bound official client from its stale key.
+
+    A deliberately selected different credential is not a reuse: the regular
+    primary constructor resolves/binds that credential again. The existing
+    validator is retained even when the old SDK client is closed.
+    """
+    validate = getattr(old_client, "_hermes_openai_account_validate_scope", None)
+    if not callable(validate) or getattr(agent, "provider", "") != "openai-api":
+        return
+    key = client_kwargs.get("api_key")
+    if not isinstance(key, str) or key != getattr(old_client, "api_key", None):
+        return
+    from agent.openai_account_binding import _official_openai_origin
+    if _official_openai_origin(str(client_kwargs.get("base_url", "") or "")):
+        validate()
+
+
 def _valid_credential_pair(api_key: Any, base_url: Any) -> bool:
     return bool(isinstance(api_key, str) and api_key.strip() and isinstance(base_url, str) and base_url.strip())
 
@@ -288,6 +306,9 @@ class ClientLifecycleMixin:
     def _replace_primary_openai_client(self, *, reason: str) -> bool:
         with self._openai_client_lock():
             old_client = getattr(self, "client", None)
+            # Authority refusals must reach the terminal turn owner, not this
+            # generic transport-construction failure handler.
+            _validate_primary_account_reuse(self, old_client, getattr(self, "_client_kwargs", {}))
             try:
                 # MoA's ``client`` is an in-process facade, not an SDK client; generic rebuilds must preserve that.
                 if (getattr(self, "provider", "") or "").strip().lower() == "moa":
@@ -313,6 +334,7 @@ class ClientLifecycleMixin:
     def _ensure_primary_openai_client(self, *, reason: str) -> Any:
         with self._openai_client_lock():
             client = getattr(self, "client", None)
+            _validate_primary_account_reuse(self, client, getattr(self, "_client_kwargs", {}))
             if client is not None and not self._is_openai_client_closed(client):
                 return client
             try:
@@ -446,6 +468,9 @@ class ClientLifecycleMixin:
             return primary_client
         with self._openai_client_lock():
             request_kwargs = dict(self._client_kwargs)
+            # Check the exact snapshot from which a new request client or pool
+            # slot would be built, not just the earlier primary lock acquisition.
+            _validate_primary_account_reuse(self, getattr(self, "client", None), request_kwargs)
         # No SDK retry loop: the outer loop owns retries/rotation/fallback, and SDK retries stretch a hung
         # request ~3x past our stale detector.
         request_kwargs["max_retries"] = 0
