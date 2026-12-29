@@ -2627,9 +2627,7 @@ class TestPluginContextProfileName:
     """ctx.profile_name resolves from HERMES_HOME in every context."""
 
     def _ctx(self):
-        mgr = PluginManager()
-        manifest = PluginManifest(name="test-plugin", source="user")
-        return PluginContext(manifest, mgr)
+        return PluginContext(PluginManifest(name="test-plugin", source="user"), PluginManager())
 
     def test_default_profile(self, tmp_path, monkeypatch):
         """HERMES_HOME at the root resolves to 'default'."""
@@ -2640,7 +2638,7 @@ class TestPluginContextProfileName:
         assert self._ctx().profile_name == "default"
 
     def test_named_profile(self, tmp_path, monkeypatch):
-        """HERMES_HOME under profiles/<name> resolves to that name."""
+        """A profile directory acquires its name when the config marker exists."""
         prof = tmp_path / ".hermes" / "profiles" / "coder"
         prof.mkdir(parents=True)
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
