@@ -326,6 +326,33 @@ export function subtreeGone(node: LayoutNode, ctx: TrackContext): boolean {
   return !ids.some(id => paneChrome(ctx.paneFor(id)).placement === 'main')
 }
 
+/** Measure actual dock demand and the floor that remains on a lone flexible side. */
+export function dockSideWidths(nodes: LayoutNode[], ctx: TrackContext, container: HTMLElement, fallback: number) {
+  const px = (css: string | null | undefined) => {
+    if (!css) {return null}
+
+    return /^\d+(?:\.\d+)?px$/.test(css) ? Number.parseFloat(css) : resolveCssPx(container, css, true)
+  }
+
+  let width = 0
+  let flexMin = 0
+
+  for (const child of nodes) {
+    if (subtreeGone(child, ctx) || (child.type === 'group' && child.minimized)) {continue}
+
+    const fixed = px(fixedTrackSize(child, 'row', ctx))
+
+    const minimum = Math.max(0, ...allPaneIds(child).filter(id => !ctx.paneGone(id))
+      .map(id => px(paneChrome(ctx.paneFor(id)).minWidth) ?? 0))
+
+    if (fixed === null) {flexMin += minimum}
+
+    width += Math.max(fixed ?? fallback, minimum)
+  }
+
+  return { width, flexMin }
+}
+
 /**
  * Which chrome toggle owns a root-row child — SEMANTIC, not positional:
  * ⌘B is the sessions/nav column (any `placement: 'left'` pane) wherever a
