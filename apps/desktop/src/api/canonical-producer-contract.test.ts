@@ -127,6 +127,8 @@ const SITES: Array<[string, string, Record<string, unknown>, string[] | RegExp]>
     { key: 'approvals.mode', value: 'manual', profile: 'default' },
     ['config.set']
   ],
+  ['Live regular rate', 'config.set', { key: 'voice.local_duplex_rate', value: 1 }, ['config.set']],
+  ['Live reset rate', 'config.set', { key: 'voice.local_duplex_rate', value: 1.2 }, ['config.set']],
   [
     'voice-live.ts primary microphone',
     'config.set',

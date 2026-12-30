@@ -1,5 +1,8 @@
+import type { Translations } from '@/i18n'
+import { settingsSections } from '@/i18n/settings-sections'
 import {
   Archive,
+  AudioLines,
   Bell,
   Box,
   Brain,
@@ -67,6 +70,7 @@ const SUBPAGE_ICONS: Record<string, IconComponent> = {
   voiceConversation: Mic,
   voiceTranscription: FileText,
   voiceSpeech: Volume2,
+  voiceLive: AudioLines,
   advancedRuntime: Cpu,
   advancedTools: Wrench,
   advancedTerminal: Terminal,
@@ -92,6 +96,13 @@ const SUBPAGE_ICONS: Record<string, IconComponent> = {
 
 export function settingsSubpageIcon(page: SettingsSubpage, fallback: IconComponent): IconComponent {
   return SUBPAGE_ICONS[page.labelKey] ?? fallback
+}
+
+export function settingsSubpageLabel(page: SettingsSubpage, settings: Translations['settings']): string {
+  const label = settings.subpages[page.labelKey]
+
+  // Live moved under Voice. Reuse its existing name in both navigation and search.
+  return page.labelKey === 'voiceLive' ? label ?? settings.sections.live ?? settingsSections.en.live : label
 }
 
 export function settingsSubpages(view: SettingsView): readonly SettingsSubpage[] {

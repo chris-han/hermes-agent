@@ -102,7 +102,7 @@ class NativeVoiceSessionRecord(Result):
     started_at: float | None = None
     ended_at: float
     duration_ms: int | None = None
-    status: Literal["completed", "partial", "unavailable", "failed", "cancelled", "disabled", "busy"]
+    status: Literal["queued", "transcribing", "completed", "partial", "unavailable", "failed", "cancelled", "disabled", "busy"]
     segments: list[NativeVoiceRecordSegment]
     partial: bool
     retain_original: Literal[False]

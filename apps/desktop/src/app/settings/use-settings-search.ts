@@ -17,7 +17,7 @@ import { SECTIONS } from './constants'
 import { OTHER_SUBPAGES } from './other-subpages'
 import { settingSearchTargets } from './settings-manifest'
 import { buildConfigSearchEntries, buildCredentialSearchEntries, type SettingsSearchEntry } from './settings-search'
-import { settingsSubpages } from './subpages'
+import { settingsSubpageLabel, settingsSubpages } from './subpages'
 import type { SettingsView } from './types'
 
 /** An installed plugin row, deep-linkable as `/capabilities?tab=plugins&plugin=<id>`. */
@@ -168,7 +168,7 @@ export function useSettingsSearchCatalog(enabled: boolean) {
         icon: parent.icon,
         id: `settings-page:${parent.view}:${page.id}`,
         keywords: [parent.label, page.id],
-        label: t.settings.subpages[page.labelKey],
+        label: settingsSubpageLabel(page, t.settings),
         target: { view: parent.view, subpage: page.id }
       }))
     )

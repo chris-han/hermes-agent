@@ -739,3 +739,237 @@ async def test_native_voice_records_are_actor_scoped_display_only_and_page_stabl
     reader.actor = reopened
     reader.subscriptions = {"chat": "reopen"}
     assert len((await read_records(reader, ref, {"session_id": "chat"}))["records"]) == 3
+
+
+@pytest.mark.parametrize("enabled,existing", [(True, None), (False, None), (True, "Keep this name")])
+def test_end_names_untitled_live_session_without_a_chat_turn(fixture, monkeypatch, enabled, existing):
+    db, _, route, _, _ = fixture
+    monkeypatch.setattr("agent.title_generator._auto_title_enabled", lambda: enabled)
+    if existing:
+        db.set_session_title("chat", existing)
+    receipt = dict(status="unavailable", segments=[], partial=True)
+    history = route.dialogue_history
+    before = len(db.get_messages("chat"))
+    history.save_transcript("f" * 32, 1700000030., receipt, started_at=1700000000.)
+    expected = "Live · 2023-11-14 22:13 UTC" if enabled and not existing else existing
+    assert db.get_session_title("chat") == expected
+    if enabled and not existing:
+        assert db.get_session_title_source("chat") == "derived"
+    history.save_transcript("a" * 32, 1700001130., receipt, started_at=1700001100.)
+    assert db.get_session_title("chat") == expected
+    assert len(db.get_messages("chat")) == before
+
+
+@pytest.mark.asyncio
+async def test_end_fifo_outlives_detached_chat_and_does_not_wait_for_live(fixture, monkeypatch):
+    from threading import Event
+    from gateway.native_duplex.post_transcription import PostCapture
+    from gateway.native_duplex.post_queue import PostQueue
+    from gateway.native_duplex.post_route import PostRoute
+    from gateway.native_duplex.records import read_records
+
+    db, owner, route, connection, live = fixture
+    started, release = Event(), Event()
+    calls = []
+
+    class Local:
+        name = "sensevoice"
+
+        def transcribe_pcm(self, pcm, **kwargs):
+            calls.append(pcm[0])
+            if pcm[0] == 1:
+                started.set()
+                assert release.wait(10)
+            return {"success": True, "transcript": f"sample {pcm[0]}"}
+
+    decoder = Local()
+    monkeypatch.setattr("gateway.native_duplex.post_route.configured",
+                        lambda: ({}, PostRoute(decoder, "sensevoice-small-int8", None)))
+    queue = PostQueue(max_jobs=2)
+    owner.runner._native_voice = SimpleNamespace(transcriptions=queue, lease=None)
+    reader = SimpleNamespace(authority=owner, actor=live.subscribers['window'], subscriptions={'chat': 'window'})
+    db.create_session("second", source="test")
+    second = owner.sessions["second"] = LiveSession(live.source, "route2")
+    second.subscribers['window2'] = reader.actor
+    reader.subscriptions["second"] = "window2"
+    other = Chat(connection, SessionRef('p', 'second'))
+
+    async def states(ref):
+        rows = (await read_records(reader, ref, {}))["records"]
+        return [r["display_metadata"]["native_voice_session"] for r in rows]
+
+    async def submit(r, n):
+        cap = PostCapture(str(n) * 32)
+        cap.mic(0, bytes([n, 0]) * 1280)
+        status = await queue.submit(r.ended_history(), cap, 1700000000. + n, started_at=1700000000., duration_ms=n * 1000)
+        return status, cap
+
+    try:
+        s1, a = await submit(route, 1)
+        assert s1 == "queued" and await asyncio.to_thread(started.wait, 5)
+        assert (await states(route.ref))[0]["status"] == "transcribing"
+        assert db.get_session_title('chat')
+        live.subscribers.clear()
+        s2, b = await submit(other, 2)
+        assert s2 == "queued" and calls == [1]
+        assert (await states(other.ref))[0]["status"] == "queued"
+        s3, c = await submit(other, 3)
+        assert s3 == "busy" and c.bytes == 0
+        assert db.set_session_title("second", "Updated manually")
+        owner.runner._native_voice.lease = object()
+        release.set()
+        await asyncio.wait_for(queue.join(), 8)
+        live.subscribers['window'] = reader.actor
+        assert calls == [1, 2] and not a.bytes and not b.bytes
+        assert (await states(route.ref))[0]["segments"][0]["text"] == "sample 1"
+        rows = await states(other.ref)
+        assert [v["status"] for v in rows] == ["busy", "completed"]
+        assert rows[1]["segments"][0]["text"] == "sample 2"
+        assert db.get_session_title("second") == "Updated manually"
+        assert owner.runner._native_voice.lease is not None
+        assert not db.get_messages("chat") and not db.get_messages("second")
+    finally:
+        release.set()
+        await queue.close()
+
+
+@pytest.mark.asyncio
+async def test_orphaned_progress_is_interrupted_on_reopen(fixture):
+    from gateway.native_duplex.records import read_records
+
+    _, owner, route, _, live = fixture
+    reader = SimpleNamespace(authority=owner, actor=live.subscribers['window'], subscriptions={'chat': 'window'})
+    result = {"status": "queued", "partial": False, "segments": []}
+    route.dialogue_history.save_transcript("d" * 32, 1700000042., result)
+    rows = (await read_records(reader, route.ref, {}))["records"]
+    item = rows[0]["display_metadata"]["native_voice_session"]
+    assert item["status"] == "cancelled" and item["partial"]
+    detached = route.ended_history()
+    live.subscribers.clear()
+    detached.chat.verify()
+    owner.sessions["chat"] = LiveSession(live.source, "replacement")
+    with pytest.raises(PermissionError):
+        detached.chat.verify()
+
+
+@pytest.mark.asyncio
+async def test_completion_after_snapshot_is_not_mislabelled_cancelled(fixture):
+    from gateway.native_duplex.records import read_records
+
+    _, owner, route, _, live = fixture
+    reader = SimpleNamespace(authority=owner, actor=live.subscribers['window'], subscriptions={'chat': 'window'})
+    history = route.dialogue_history
+    epoch = "a" * 32
+    history.save_transcript(epoch, 1700000042., dict(status="queued", partial=False, segments=[]))
+    history.save_transcript(epoch, 1700000042., dict(status="transcribing", partial=False, segments=[]),
+                            expected_status="queued")
+    loop = asyncio.get_running_loop()
+
+    def absent_after_commit(key):
+        assert asyncio.get_running_loop() is loop
+        assert key == history.post_prefix + epoch
+        history.save_transcript(epoch, 1700000042., dict(status="completed", partial=False, segments=[]),
+                                expected_status="transcribing")
+        return False
+
+    queue = SimpleNamespace(active=absent_after_commit)
+    owner.runner._native_voice = SimpleNamespace(transcriptions=queue)
+    rows = (await read_records(reader, route.ref, {}))["records"]
+    assert rows[0]["display_metadata"]["native_voice_session"]["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_unexpected_decoder_error_fails_one_record_and_releases_next(fixture, monkeypatch):
+    from gateway.native_duplex.post_queue import PostQueue
+    from gateway.native_duplex.post_transcription import PostCapture
+    from gateway.native_duplex.records import read_records
+
+    _, owner, route, _, live = fixture
+    reader = SimpleNamespace(authority=owner, actor=live.subscribers['window'], subscriptions={'chat': 'window'})
+    queue = PostQueue()
+    owner.runner._native_voice = SimpleNamespace(transcriptions=queue)
+
+    def decode(scope):
+        raise KeyError("recognizer failed")
+
+    monkeypatch.setattr("gateway.native_duplex.post_route.configured", lambda: ({}, None))
+    first, second = PostCapture("a" * 32), PostCapture("b" * 32)
+    first.mic(0, b"\1\0" * 1280)
+    first.transcribe = decode
+    for i, capture in enumerate((first, second)):
+        assert await queue.submit(route.ended_history(), capture, 1700000001. + i) == "queued"
+    await asyncio.wait_for(queue.join(), 5)
+    rows = (await read_records(reader, route.ref, {}))["records"]
+    assert [r["display_metadata"]["native_voice_session"]["status"] for r in rows] == ["unavailable", "failed"]
+    assert not first.bytes and not first.microphone
+    await queue.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stop', ['close', 'revoke', 'finish'])
+async def test_fifo_caps_bytes_and_never_replays_an_epoch(fixture, monkeypatch, stop):
+    from threading import Event
+    from gateway.native_duplex.post_transcription import PostCapture
+    from gateway.native_duplex.post_queue import PostQueue
+    from gateway.native_duplex.post_route import PostRoute
+    from gateway.native_duplex.records import read_records
+
+    _, owner, route, _, live = fixture
+    queue = PostQueue(max_jobs=4, max_bytes=2 * 2560)
+    reader = SimpleNamespace(authority=owner, actor=live.subscribers['window'], subscriptions={'chat': 'window'})
+    owner.runner._native_voice = SimpleNamespace(transcriptions=queue)
+    started, release = Event(), Event()
+    calls = []
+
+    def transcribe(pcm, **kwargs):
+        calls.append(pcm[0])
+        started.set()
+        assert release.wait(8)
+        return {'success': True, 'transcript': 'fixture'}
+
+    local = SimpleNamespace(name='sensevoice', transcribe_pcm=transcribe)
+    monkeypatch.setattr("gateway.native_duplex.post_route.configured",
+                        lambda: ({}, PostRoute(local, "sensevoice-small-int8", None)))
+    captures = []
+
+    async def submit(n):
+        item = PostCapture(str(n) * 32)
+        item.mic(0, bytes([n, 0]) * 1280)
+        captures.append(item)
+        return await queue.submit(route.ended_history(), item, 1700000000. + n)
+
+    async def results():
+        data = await read_records(reader, route.ref, {})
+        return [row['display_metadata']['native_voice_session']['status'] for row in data['records']]
+
+    try:
+        assert await submit(1) == 'queued'
+        assert await asyncio.to_thread(started.wait, 5)
+        assert await submit(2) == 'queued'
+        assert await submit(2) == 'queued' and not captures[-1].bytes
+        assert await submit(3) == 'busy' and not captures[-1].bytes
+        assert await results() == ['busy', 'queued', 'transcribing']
+        closing = None
+        if stop == 'close':
+            closing = asyncio.create_task(queue.close())
+            await asyncio.sleep(0)
+            assert queue.closed
+        elif stop == 'revoke':
+            owner.sessions['chat'] = LiveSession(live.source, 'newer route')
+        release.set()
+        await asyncio.wait_for(queue.join(), 8)
+        if closing:
+            await closing
+        if stop == 'revoke':
+            # Restoration of read rights cannot restore discarded audio.
+            owner.sessions['chat'] = live
+        if stop == 'finish':
+            assert await submit(1) == 'completed'
+            await queue.join()
+            assert calls == [1, 2] and await results() == ['busy', 'completed', 'completed']
+        else:
+            assert calls == [1] and await results() == ['busy', 'cancelled', 'cancelled']
+        assert all(not item.bytes and not item.microphone for item in captures)
+    finally:
+        release.set()
+        await queue.close()

@@ -8,12 +8,12 @@ from pathlib import Path
 
 # Only the distribution-owned, reviewed local PCM adapter is admitted in this
 # increment. A plugin's self-declared capability is not a network sandbox.
-_LOCAL_PCM_PROVIDERS = ("sensevoice",)
+_DEFAULT_MODEL = "sensevoice-small-int8"
 # Exact reviewed Semantier Runtime adapter 0.2.1 sources (LF normalization
 # only covers Windows checkout line endings). Optional launcher copies are user
 # plugins; manifest identity/self-report alone is not sufficient for PCM.
 _SENSEVOICE_SOURCE = {
-    "provider.py": "b9f993ad8fe91aeb87163762e979262c38c81dc1d2c73d3d628098819d87897a",
+    "provider.py": "30b37fa09586657c0426daed3e2df2bee85d2245baebe1445fc5363b5a27844f",
     "plugin.yaml": "a0817b72119c962d3d6eecdab6540266878f87a5f71cb32865d159d10469c806",
     "__init__.py": "0660b2640450eedfc4b92eef718b352550ffcea8eae541a540ae1e43be0d1b19",
 }
@@ -59,44 +59,30 @@ def _qualified_owner(manager, provider, name):
 
 
 def projection(config):
-    """Use the canonical STT resolver and registry, never an auxiliary chat slot."""
+    """The local Live selector is independent of dictation and auxiliary models."""
     from agent.transcription_registry import get_provider, snapshot_registration
     from hermes_cli.plugins import _ensure_plugins_discovered
-    from tools.transcription_tools import (_get_provider, _get_stt_section,
-        _resolve_command_stt_provider_config, is_stt_enabled, _BUILTIN_MODEL_KEYS, _builtin_model_name)
+    from tools.transcription_tools import is_stt_enabled
 
+    enabled = config.get("post_session", True) is True
     stt_enabled = is_stt_enabled(config)
-    post_enabled = config.get("post_session", True) is True
-    enabled = stt_enabled and post_enabled
-    effective = _get_provider(config)
-    selected = str(config.get("provider") or "")
+    selected = config.get("post_model", _DEFAULT_MODEL)
+    name = "sensevoice"
     manager = _ensure_plugins_discovered()
-    choices = []
-    route = None
-    for name in _LOCAL_PCM_PROVIDERS:
-        provider = get_provider(name)
-        if (provider is None or not provider.local_pcm_capable
-                or snapshot_registration(name, scope=manager.scope_key) is not provider
-                or not _qualified_owner(manager, provider, name)
-                or _resolve_command_stt_provider_config(name, config) is not None):
-            continue
-        models = provider.list_models()
+    provider = get_provider(name)
+    choices, route = [], None
+    if (provider is not None and provider.local_pcm_capable
+            and snapshot_registration(name, scope=manager.scope_key) is provider
+            and _qualified_owner(manager, provider, name)):
         available = bool(provider.is_available())
-        choices.extend({"provider": name, "model": entry["id"],
-                        "label": entry.get("display") or entry["id"], "available": available}
-                       for entry in models)
-        if effective == name:
-            section = _get_stt_section(config, name)
-            model = section.get("model") or provider.default_model()
-            if available and enabled and model in {entry["id"] for entry in models}:
-                route = PostRoute(provider, model, section.get("language") or None)
-    if effective in _BUILTIN_MODEL_KEYS:
-        model = _builtin_model_name(effective, config, None)
-    else:
-        model = _get_stt_section(config, effective).get("model") or next((item["model"] for item in choices
-            if item["provider"] == effective), "")
-    return ({"enabled": post_enabled, "stt_enabled": stt_enabled, "selected_provider": selected, "provider": effective,
-             "model": model, "available": route is not None, "local_choices": choices,
+        choices = [{"provider": name, "model": item["id"],
+                    "label": item.get("display") or item["id"], "available": available}
+                   for item in provider.list_models() if item["id"] == _DEFAULT_MODEL]
+        if available and choices and enabled and stt_enabled and selected == _DEFAULT_MODEL:
+            route = PostRoute(provider, selected, None)
+    return ({"enabled": enabled, "stt_enabled": stt_enabled, "selected_provider": name,
+             "provider": name, "model": selected if isinstance(selected, str) else "",
+             "available": route is not None, "local_choices": choices,
              "retain_original": False}, route)
 
 
@@ -112,15 +98,10 @@ def capture_policy():
     from tools.transcription_tools import is_stt_enabled
     try:
         cfg = load_config().get("stt") or {}
-        # Unknown/nonlocal explicit routes must not collect audio merely to
-        # discard it later. The unset managed route may resolve to SenseVoice;
-        # no registry/model initialization belongs on Start.
         if not isinstance(cfg, dict):
             return "unavailable"
         if not is_stt_enabled(cfg) or cfg.get("post_session", True) is not True:
             return "disabled"
-        if "provider" in cfg and cfg.get("provider") not in _LOCAL_PCM_PROVIDERS:
-            return "unavailable"
-        return "capture"
+        return "capture" if cfg.get("post_model", _DEFAULT_MODEL) == _DEFAULT_MODEL else "unavailable"
     except (OSError, ValueError, RuntimeError, TypeError):
         return "unavailable"

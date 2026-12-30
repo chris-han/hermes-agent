@@ -391,7 +391,8 @@ describe('native voice on the current Composer', () => {
     expect(first.sent.at(-1)?.type).toBe('voice.end')
     expect(audio.close).toHaveBeenCalledOnce()
     expect(first.close).not.toHaveBeenCalled()
-    act(() => first.message({ type: 'voice.ended', reason: 'user', transcriptionState: 'pending' }))
+    act(() => first.message({ type: 'voice.ended', reason: 'user', transcriptionState: 'queued' }))
+    expect(first.close).toHaveBeenCalledOnce()
     expect(result.current.view).toMatchObject({ active: true, ready: false, capturing: false })
     await act(async () => { await vi.advanceTimersByTimeAsync(205) })
     const second = sockets[1]
@@ -400,7 +401,6 @@ describe('native voice on the current Composer', () => {
     expect(audio.open).toHaveBeenCalledOnce()
     await act(async () => { second.message({ type: 'voice.started', language: 'zh' }) })
     expect(audio.open).toHaveBeenCalledTimes(2)
-    act(() => first.message({ type: 'voice.transcriptionComplete', status: 'completed' }))
     expect(first.close).toHaveBeenCalledOnce()
     expect(audio.close).toHaveBeenCalledOnce()
     expect(second.close).not.toHaveBeenCalled()

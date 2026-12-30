@@ -281,17 +281,12 @@ export class LocalVoice {
     if (msg.type === 'voice.ended' && msg.reason === 'user') {
       const state = msg.transcriptionState
 
-      if (state === 'pending') {
-        this.heartbeat()
+      if (state === 'queued') {
+        this.finishEnd()
       } else {
-        this.finishEnd(state === 'busy' || state === 'disabled' || state === 'unavailable' ? state : 'cancelled')
+        this.finishEnd(state === 'busy' || state === 'disabled' || state === 'unavailable' || state === 'failed'
+          ? state : 'cancelled')
       }
-    } else if (msg.type === 'voice.transcribing') {
-      this.heartbeat()
-    } else if (msg.type === 'voice.transcriptionComplete') {
-      const status = msg.status
-      this.finishEnd(status === 'completed' || status === 'partial' ? undefined
-        : status === 'unavailable' || status === 'failed' ? status : 'cancelled')
     }
   }
 
@@ -529,8 +524,7 @@ export class LocalVoice {
     this.options.disconnected?.(reason)
   }
 
-  /** Deliberate session End only; unlike cleanup or reply abort, keep the
-   * signed socket for its independently scoped finalization receipt. */
+  /** Stop the device now. The socket only acknowledges acceptance into session history. */
   end(): boolean {
     if (this.closed || this.ending || !this.view.active) { return false }
     this.cut()

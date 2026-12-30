@@ -66,14 +66,12 @@ describe('local voice device lease', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(live.end()).toBe(true)
     expect(state.at(-1)?.transcriptionState).toBe('pending')
-    post({ type: 'voice.ended', reason: 'user', transcriptionState: 'pending' })
-    expect(finalized).not.toHaveBeenCalled()
-    post({ type: 'voice.transcriptionComplete', status: 'completed' })
+    post({ type: 'voice.ended', reason: 'user', transcriptionState: 'queued' })
     expect(finalized).toHaveBeenCalledTimes(1)
     expect(finalized).toHaveBeenCalledWith(undefined)
   })
 
-  it.each(['busy', 'disabled', 'unavailable'])('reports the exact immediate End status %s', async transcriptionState => {
+  it.each(['busy', 'disabled', 'unavailable', 'failed'])('reports the exact immediate End status %s', async transcriptionState => {
     const { live, post, status, finalized, device } = await setup()
     post(status)
     live.start()

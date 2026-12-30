@@ -11,6 +11,7 @@ import {
   connectionScopeSuffix,
   rescopeConnectionScopedStores
 } from '@/lib/connection-scoped'
+import { eventSourceMatchesOwner, type GatewayEventSource } from '@/lib/replay-gap-owner'
 import { isMessagingSource } from '@/lib/session-source'
 import type { TileSessionFocusStamp } from '@/lib/session-timer-since'
 import { persistBoolean, persistString, readJson, storedBoolean, storedString, writeJson } from '@/lib/storage'
@@ -917,14 +918,38 @@ export function touchSessionActivity(
   })
 }
 
+type SessionTitleSource = GatewayEventSource & { localPrimary?: boolean }
+
+/** Match the rendered row's own scope. An id-only open hint can belong to a
+ *  different device with the same profile and stored id. */
+export function sessionMatchesTitleSource(session: SessionInfo, source: SessionTitleSource): boolean {
+  const connectionId = session.connection_id?.trim()
+  const profile = session.profile?.trim()
+
+  const owner = connectionId
+    ? { connectionId, profile: profile || 'default' }
+    : profile || messagingListOwnerForOmittedProfile(session) || 'default'
+
+  // stampRowsWithOwningConnection leaves primary-local list rows bare.
+  // An explicit 'local' registry secondary never owns those bare rows.
+  const route = source.localPrimary && typeof owner === 'string' ? { connectionId: 'local', profile: owner } : owner
+
+  return eventSourceMatchesOwner(source, route)
+}
+
 /** Patch a session's title across EVERY sidebar slice, matching the row by
  *  any id the conversation has answered to (`sessionMatchesStoredId`) — a
  *  compression tip, its root, and a middle segment all name the same chat.
  *  A rename writes one title; every surface that renders the row (recents,
  *  cron, messaging) must show it without waiting for a profile switch to
  *  force a refetch (#123337). Reference-stable per slice when nothing
- *  matched or the title is already current. */
-export function applySessionTitle(storedSessionId: string | null | undefined, title: string | null): void {
+ *  matched or the title is already current. Pushed titles also require the
+ *  delivering gateway's scope, since a stored id is only unique per owner. */
+export function applySessionTitle(
+  storedSessionId: string | null | undefined,
+  title: string | null,
+  source?: SessionTitleSource
+): void {
   const id = storedSessionId?.trim()
 
   if (!id) {
@@ -938,6 +963,10 @@ export function applySessionTitle(storedSessionId: string | null | undefined, ti
 
     const mapped = rows.map(session => {
       if (!sessionMatchesStoredId(session, id) || session.title === next) {
+        return session
+      }
+
+      if (source && !sessionMatchesTitleSource(session, source)) {
         return session
       }
 

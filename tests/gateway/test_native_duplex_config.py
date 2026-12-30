@@ -32,6 +32,52 @@ def test_local_engine_persists_scoped_language_choice_and_rejects_unknown():
             _set_profile_leaf(cfg, "voice." + key, value)
 
 
+@pytest.mark.asyncio
+async def test_live_rate_is_numeric_and_scoped_and_reset_preserves_voice(tmp_path):
+    from types import SimpleNamespace
+
+    from gateway.native_duplex.settings import selected_rate
+    from gateway.run import _profile_runtime_scope
+    from gateway.session_contract import SessionRef
+    from gateway.session_tui_config import config_set
+    from hermes_cli.config import get_config_path, read_user_config_raw
+
+    first, other = tmp_path / "first", tmp_path / "other"
+    for home in first, other:
+        home.mkdir()
+        (home / "config.yaml").write_text("voice:\n  local_duplex_voice: elise\n")
+    actor = SimpleNamespace(profile_id=str(first), capabilities={"session:read", "session:control"})
+    conn = SimpleNamespace(authority=SimpleNamespace(profile_id=str(first)), actor=actor, native_owner=True)
+    ref = SessionRef(str(first), "")
+    key = "voice.local_duplex_rate"
+
+    async def save(rate):
+        return await config_set(conn, ref, {"key": key, "value": rate})
+
+    conn.native_owner = False
+    with pytest.raises(RuntimeStoreError, match="permission_denied"):
+        await save(1)
+    conn.native_owner = True
+    with pytest.raises(RuntimeStoreError, match="profile_mismatch"):
+        await config_set(conn, ref, {"key": key, "value": 1, "profile": "other"})
+    with _profile_runtime_scope(first):
+        assert selected_rate() == 1.2
+    assert await save(1) == {"key": key, "value": 1.0}
+    for bad in (False, True, "1", "1.2", None, {}, [], 1.1, 0, float("nan"), float("inf")):
+        with pytest.raises(RuntimeStoreError):
+            await save(bad)
+    with _profile_runtime_scope(other):
+        assert selected_rate() == 1.2
+    with _profile_runtime_scope(first):
+        assert selected_rate() == 1.0
+        assert read_user_config_raw(get_config_path())["voice"] == {
+            "local_duplex_voice": "elise", "local_duplex_rate": 1.0,
+        }
+    assert await save(1.2) == {"key": key, "value": 1.2}
+    with _profile_runtime_scope(first):
+        assert selected_rate() == 1.2
+
+
 def test_waveform_selects_one_action_without_changing_language_or_engine(monkeypatch):
     from gateway.native_duplex.session import _settings
 

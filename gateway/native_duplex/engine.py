@@ -208,11 +208,17 @@ class Conversation:
         return self.generation
 
     def _local_reply_text(self, event, sequence):
-        self.direct_text += event.delta
-        value, remainder = ready_sentence(self.direct_text)
+        self.direct_text += self.speech.for_talker(event.delta)
+        if event.delta == self.speech.identity:
+            # A verified declaration may include a second sentence about Chat.
+            # Keep it intact and retire the follow-up tool slot for this turn.
+            self.origin = None
+            value, remainder = self.direct_text, ""
+        else:
+            value, remainder = ready_sentence(self.direct_text)
         if value and (self.playing is None or self.direct_stream):
             self.direct_text = remainder
-            return self._speak_local(self.speech.for_talker(value), sequence, final=False)
+            return self._speak_local(value, sequence, final=False)
         return None
 
     def _local_reply_close(self, _event, sequence):

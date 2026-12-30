@@ -24,11 +24,13 @@ import { useI18n } from '@/i18n'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
+import { gatewayEventSource } from '@/lib/replay-gap-owner'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { getRendererHost } from '@/renderer-host'
 import { migrateSessionDraft } from '@/store/composer'
 import { migrateQueuedPrompts, parkQueuedPrompts } from '@/store/composer-queue'
+import { activeGatewayConnectionId, isActivePrimary } from '@/store/gateway'
 import { $introSplash } from '@/store/intro-splash'
 import { $pinnedSessionIds } from '@/store/layout'
 import { $introView } from '@/store/onboarding-intro'
@@ -48,6 +50,7 @@ import {
   getSessionOwnerHint,
   resolveComposerSessionKey,
   sessionMatchesStoredId,
+  sessionMatchesTitleSource,
   sessionPinId,
   shouldMigrateComposerScope
 } from '@/store/session'
@@ -138,6 +141,25 @@ interface ChatHeaderProps {
   selectedSessionId: null | string
 }
 
+function useHeaderSession(id: string | null) {
+  const sessions = useStore($sessions)
+  const profile = useStore($activeGatewayProfile)
+  const connection = useStore($connection)
+  const matches = id ? sessions.filter(row => sessionMatchesStoredId(row, id)) : []
+
+  // Keep the unique lineage match across profile switches. With colliding
+  // ids, never borrow another source's title just because its row was first.
+  if (matches.length < 2) {
+    return matches[0]
+  }
+
+  const connectionId = activeGatewayConnectionId() ?? connection?.connectionId
+  const source = gatewayEventSource({ connectionId, profile })
+  const localPrimary = source.connectionId === 'local' && isActivePrimary()
+
+  return matches.find(row => sessionMatchesTitleSource(row, { ...source, localPrimary }))
+}
+
 function ChatHeader({
   activeSessionId,
   isRoutedSessionView,
@@ -145,15 +167,9 @@ function ChatHeader({
   onToggleSelectedPin,
   selectedSessionId
 }: ChatHeaderProps) {
-  const sessions = useStore($sessions)
+  const activeStoredSession = useHeaderSession(selectedSessionId || activeSessionId)
   const pinnedSessionIds = useStore($pinnedSessionIds)
   const profiles = useStore($profiles)
-
-  const activeStoredSession =
-    ((selectedSessionId || activeSessionId) &&
-      sessions.find(session => sessionMatchesStoredId(session, selectedSessionId || activeSessionId || ''))) ||
-    null
-
   const title = activeStoredSession ? sessionTitle(activeStoredSession) : NEW_SESSION_TITLE
 
   // Which agent/persona owns this chat — glanceable in the header once a

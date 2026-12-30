@@ -39,7 +39,7 @@ export interface NativeTranscriptSegment {
 export interface NativeTranscript {
   epoch: string
   ended_at: number
-  status: 'completed' | 'partial' | 'unavailable' | 'cancelled' | 'failed' | 'disabled' | 'busy'
+  status: 'queued' | 'transcribing' | 'completed' | 'partial' | 'unavailable' | 'cancelled' | 'failed' | 'disabled' | 'busy'
   segments: NativeTranscriptSegment[]
   partial: boolean
   provider?: string
@@ -77,11 +77,11 @@ export function acceptNativeTranscript(value: unknown): NativeTranscript | undef
 
   if (typeof v.epoch !== 'string' || !/^[a-f0-9]{32}$/.test(v.epoch) ||
       typeof v.ended_at !== 'number' || !Number.isFinite(v.ended_at) ||
-      typeof v.status !== 'string' || !['completed', 'partial', 'unavailable', 'cancelled', 'failed', 'disabled', 'busy'].includes(v.status) ||
+      typeof v.status !== 'string' || !['queued', 'transcribing', 'completed', 'partial', 'unavailable', 'cancelled', 'failed', 'disabled', 'busy'].includes(v.status) ||
       v.retain_original !== false || typeof v.partial !== 'boolean' ||
       !Array.isArray(v.segments) || v.segments.length > 2048) { return undefined }
 
-  if ((v.status === 'disabled' || v.status === 'busy') && (v.segments.length !== 0 || v.partial !== false)) { return undefined }
+  if (['queued', 'transcribing', 'disabled', 'busy'].includes(v.status) && (v.segments.length !== 0 || v.partial !== false)) { return undefined }
   if (!validTranscriptSegments(v.segments)) { return undefined }
   if (!validTranscriptSource(v)) { return undefined }
 

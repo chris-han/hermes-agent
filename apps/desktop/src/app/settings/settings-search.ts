@@ -7,8 +7,7 @@ import type { ConfigFieldSchema, EnvVarInfo, HermesConfigRecord } from '@/types/
 import { FIELD_LABELS, SECTIONS } from './constants'
 import { credentialRowLabel } from './credential-key-ui'
 import { fieldCopyForSchemaKey } from './field-copy'
-import { getNested, prettyName, sectionFieldEntries, voiceFieldVisible } from './helpers'
-import { liveFieldVisible } from './live-settings-contract'
+import { prettyName, sectionFieldEntries, voiceFieldVisible } from './helpers'
 import { settingsSubpageForTarget } from './subpages'
 import type { DesktopConfigSection, SettingsView } from './types'
 
@@ -117,11 +116,10 @@ export function buildConfigSearchEntries(
   return sections.flatMap(section => {
     const context = copy.sections[section.id] ?? section.label
     const fields = sectionFields.get(section.id) ?? []
+
     const visibleFields = section.id === 'voice'
       ? fields.filter(([key]) => voiceFieldVisible(key, config))
-      : section.id === 'live'
-        ? fields.filter(([key]) => liveFieldVisible(key, getNested(config, 'voice.voice_chat_mode')))
-        : fields
+      : fields
 
     return visibleFields.map(([key, field]) => ({
       context,

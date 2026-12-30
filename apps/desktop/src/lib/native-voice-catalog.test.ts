@@ -8,7 +8,7 @@ const route = { endpoint: address, connectionId: null, profile: 'work', locale: 
 const resolve = vi.hoisted(() => vi.fn(async () => ''))
 vi.mock('./sibling-ws-url', () => ({ resolveSiblingWsUrl: resolve }))
 const voice = { id: 'clara', label: 'Clara', style: 'Clear · Composed · Even pace', preview: true, bytes: 2252800, state: 'bundled' }
-const settings = { selected: 'clara', voices: [voice], reason: 'idle' }
+const settings = { selected: 'clara', voices: [voice], reason: 'idle', rate: 1.2 }
 const sockets: Socket[] = []
 
 class Socket {
@@ -42,8 +42,10 @@ afterEach(() => {
 describe('Live settings is an authenticated profile operation', () => {
   it('rejects stale readiness, duplicate ids, unqualified packs, lengths and labels', () => {
     expect(checkCatalog(settings)).toMatchObject(settings)
+    expect(checkCatalog({ ...settings, rate: 1 }).rate).toBe(1)
 
     for (const data of [
+      ...[undefined, false, '1', 1.1, 0, Infinity].map(rate => ({ ...settings, rate })),
       { ...settings, reason: 'invented' }, { ...settings, voices: [voice, voice] },
       { ...settings, reason: 'ready', selected: null },
       ...[{ id: '..' }, { label: '' }, { style: '' }, { style: '<a>' }, { style: 'X'.repeat(65) }, { state: 'ready' }, { bytes: 0 }, { preview: 1 }]

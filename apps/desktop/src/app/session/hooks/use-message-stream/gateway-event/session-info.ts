@@ -1,9 +1,11 @@
 import { finalizeInterruptedMessages } from '@/lib/chat-messages'
 import { normalizePersonalityValue } from '@/lib/chat-runtime'
 import { modelOptionsQueryKey } from '@/lib/model-options'
+import { gatewayEventSource } from '@/lib/replay-gap-owner'
 import { reconcileApprovalModeForProfile } from '@/store/approval-mode'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { reconcileSessionCompacting } from '@/store/compaction'
+import { activeGatewayConnectionId, isActivePrimary } from '@/store/gateway'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
 import { pendingSnapshotFence, reconcilePendingSubmissions } from '@/store/pending-submissions'
 import { followActiveSessionCwd } from '@/store/projects'
@@ -146,6 +148,22 @@ function reconcileSessionInfoPendingSubmissions(ctx: GatewayEventContext): void 
     reconcilePendingSubmissions(storedId, (payload as Record<string, unknown>)?.pending_submissions,
       pendingSnapshotFence(event.replay_epoch, event.seq))
   }
+}
+
+/** The title owner can publish after a turn's refresh, including for a
+ *  compressed lineage or a background connection. */
+function applyPushedTitle({ event, payload }: GatewayEventContext): void {
+  const storedId = typeof payload?.session_id === 'string' ? payload.session_id : ''
+  const nextTitle = typeof payload?.title === 'string' ? payload.title.trim() : ''
+
+  if (!storedId || !nextTitle) {
+    return
+  }
+
+  const source = gatewayEventSource(event)
+  const localPrimary = source.connectionId === 'local' && isActivePrimary() && activeGatewayConnectionId() === 'local'
+
+  applySessionTitle(storedId, nextTitle, { ...source, localPrimary })
 }
 
 /** session.info / session.usage / session.title. */
@@ -552,16 +570,7 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
   }
 
   if (event.type === 'session.title') {
-    // Live auto-title push (titler runs async, after the turn's refresh).
-    const storedId = typeof payload?.session_id === 'string' ? payload.session_id : ''
-    const nextTitle = typeof payload?.title === 'string' ? payload.title.trim() : ''
-
-    if (storedId && nextTitle) {
-      // Lineage-aware across every slice — the same conversation can render
-      // from any of its ids (#123337); bare recents patching left project
-      // rows stale.
-      applySessionTitle(storedId, nextTitle)
-    }
+    applyPushedTitle(ctx)
 
     return true
   }

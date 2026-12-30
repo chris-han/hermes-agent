@@ -25488,6 +25488,8 @@
           },
           "status": {
             "enum": [
+              "queued",
+              "transcribing",
               "completed",
               "partial",
               "unavailable",

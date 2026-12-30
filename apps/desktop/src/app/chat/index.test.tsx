@@ -1,10 +1,13 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { assistantTextPart, type ChatMessage } from '@/lib/chat-messages'
+import { NEW_SESSION_TITLE } from '@/lib/chat-runtime'
+import { setPrimaryGatewayConnectionId } from '@/store/gateway'
+import { $activeGatewayProfile } from '@/store/profile'
 import {
   $activeSessionId,
   $awaitingResponse,
@@ -17,8 +20,10 @@ import {
   $gatewayState,
   $messages,
   $selectedStoredSessionId,
-  $sessions
+  $sessions,
+  applySessionTitle
 } from '@/store/session'
+import { makeSessionInfo } from '@/test/session-info'
 
 const threadRenderCount = vi.hoisted(() => ({ current: 0 }))
 
@@ -91,6 +96,8 @@ describe('ChatView render isolation', () => {
 
   afterEach(() => {
     cleanup()
+    setPrimaryGatewayConnectionId(null)
+    $activeGatewayProfile.set('default')
     vi.restoreAllMocks()
     $activeSessionId.set(null)
     $awaitingResponse.set(false)
@@ -106,7 +113,7 @@ describe('ChatView render isolation', () => {
     $sessions.set([])
   })
 
-  it('does not re-render chat history when an unrelated parent idle tick updates', () => {
+  function renderChat() {
     const props = {
       gateway: null,
       maxVoiceRecordingSeconds: 120,
@@ -152,6 +159,43 @@ describe('ChatView render isolation', () => {
     }
 
     render(<ParentTickHarness />)
+  }
+
+  it.each(['local', 'secondary'])('shows the scoped Live title in the %s header across a lineage alias', connectionId => {
+    const id = 'stored-1'
+    const localPrimary = connectionId === 'local'
+    const scope = { connectionId, profile: 'work', localPrimary }
+
+    setPrimaryGatewayConnectionId(connectionId, localPrimary ? 'local' : 'remote')
+    $activeGatewayProfile.set(scope.profile)
+    $sessions.set([
+      makeSessionInfo({ id, title: 'Other device', profile: 'work', connection_id: localPrimary ? 'secondary' : 'local' }),
+      makeSessionInfo({ id, title: 'Other profile', profile: 'other', connection_id: connectionId }),
+      makeSessionInfo({ id: 'tip', _lineage_root_id: id, title: 'Active chat', profile: 'work',
+        connection_id: localPrimary ? undefined : connectionId })
+    ])
+    renderChat()
+    const header = screen.getByTestId('session-actions-menu')
+    const liveTitle = 'Live · 2026-12-30 17:27 UTC'
+
+    expect(header.textContent).toBe('Active chat')
+    act(() => applySessionTitle(id, liveTitle, scope))
+    expect(header.textContent).toBe(liveTitle)
+    act(() => applySessionTitle(id, 'Background chat', { ...scope, profile: 'other' }))
+    expect(header.textContent).toBe(liveTitle)
+  })
+
+  it('does not show a foreign title when a colliding id has no matching owner', () => {
+    $sessions.set([
+      makeSessionInfo({ id: 'stored-1', title: 'Other device', profile: 'default', connection_id: 'secondary' }),
+      makeSessionInfo({ id: 'stored-1', title: 'Other profile', profile: 'other' })
+    ])
+    renderChat()
+    expect(screen.getByTestId('session-actions-menu').textContent).toBe(NEW_SESSION_TITLE)
+  })
+
+  it('does not re-render chat history when an unrelated parent idle tick updates', () => {
+    renderChat()
 
     expect(screen.getByTestId('thread')).toBeTruthy()
     expect(threadRenderCount.current).toBe(1)

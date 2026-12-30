@@ -2,6 +2,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, closeSync, lstatSync, openSync, readSync, mkdirSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join, resolve, sep, win32 } from 'node:path'
@@ -107,13 +108,12 @@ function nativeRoots(source, packages, env) {
   return [...roots].sort()
 }
 
-function installedDigest(source, packages, roots) {
-  const hash = createHash('sha256').update(readFileSync(new URL(import.meta.url)))
-  const buffer = Buffer.allocUnsafe(256 * 1024)
+function* installedEntries(source, packages, roots) {
   const prefix = realpathSync(source) + sep
-  function visit(path) {
+  function* visit(path) {
     const file = join(source, path)
-    const info = lstatSync(file)
+    // NTFS file identifiers can exceed Number's exact integer range.
+    const info = lstatSync(file, { bigint: true })
     if (info.isSymbolicLink()) {
       if (path === compilerLink) return
       const target = realpathSync(file)
@@ -121,27 +121,93 @@ function installedDigest(source, packages, roots) {
       const workspace = entry?.link && target === realpathSync(join(source, entry.resolved))
       const executable = process.platform !== 'win32' && path.includes('/.bin/')
       if (!target.startsWith(prefix) || (!workspace && !executable)) throw new Error('Unexpected package link: ' + path)
-      hash.update('link\0').update(path).update('\0').update(target).update('\0')
+      yield { path, target }
     } else if (info.isDirectory()) {
-      for (const name of readdirSync(file).sort()) visit(path + '/' + name)
+      for (const name of readdirSync(file).sort()) yield* visit(path + '/' + name)
     } else {
-      if (!info.isFile() || info.nlink !== 1) throw new Error('Shared or unsupported package file: ' + path)
+      if (!info.isFile() || info.nlink !== 1n) throw new Error('Shared or unsupported package file: ' + path)
       if (path === 'node_modules/.hermes-node-deps' || path === 'node_modules/.hermes-node-deps.native-toolchain') return
-      hash.update('file\0').update(path).update('\0').update(String(info.mode)).update('\0').update(String(info.size)).update('\0')
-      const fd = openSync(file, 'r')
-      try {
-        let count
-        while ((count = readSync(fd, buffer)) > 0) hash.update(buffer.subarray(0, count))
-      } finally {
-        closeSync(fd)
-      }
+      yield { path, file, info }
     }
   }
-  for (const root of roots) if (existsSync(join(source, root))) visit(root)
+  for (const root of roots) if (existsSync(join(source, root))) yield* visit(root)
+}
+
+const smallFile = 128 * 1024
+async function readSmall({ file, info }, buffer) {
+  const handle = await open(file, 'r')
+  try {
+    // Recheck the opened file after the bounded delay since traversal.
+    const actual = await handle.stat({ bigint: true })
+    if (!actual.isFile() || actual.nlink !== 1n || actual.size !== info.size ||
+        actual.mode !== info.mode || actual.dev !== info.dev || actual.ino !== info.ino) {
+      throw new Error('Package file changed during verification')
+    }
+    const size = Number(info.size) // limited to smallFile before opening
+    let offset = 0
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, offset, size + 1 - offset, null)
+      if (!bytesRead) break
+      offset += bytesRead
+      if (offset > size) throw new Error('Package file grew during verification')
+    }
+    if (offset !== size) throw new Error('Incomplete package file')
+    return buffer.subarray(0, offset)
+  } finally {
+    await handle.close()
+  }
+}
+
+// Windows cold opens dominate validation. Four fixed slots include a one-byte
+// overrun probe apiece. Wait for every handle to close, including on failure.
+async function readInOrder(entries, update) {
+  const slots = Array.from({ length: 4 }, () => Buffer.allocUnsafe(smallFile + 1))
+  const batch = []
+  async function flush() {
+    const reads = await Promise.allSettled(batch.map((entry, i) => readSmall(entry, slots[i])))
+    for (const [i, result] of reads.entries()) {
+      if (result.status === 'rejected') throw result.reason
+      update(batch[i], result.value)
+    }
+    batch.length = 0
+  }
+  for (const entry of entries) {
+    if (entry.info?.size <= smallFile) {
+      batch.push(entry)
+      if (batch.length === slots.length) await flush()
+    } else {
+      if (batch.length) await flush()
+      update(entry)
+    }
+  }
+  if (batch.length) await flush()
+}
+
+function installedDigest(source, packages, roots, readAhead = false) {
+  const hash = createHash('sha256').update(readFileSync(new URL(import.meta.url)))
+  const buffer = Buffer.allocUnsafe(256 * 1024)
+  const entries = installedEntries(source, packages, roots)
+  function update({ path, file, info, target }, bytes) {
+    if (target) {
+      hash.update('link\0').update(path).update('\0').update(target).update('\0')
+      return
+    }
+    hash.update('file\0').update(path).update('\0').update(String(info.mode)).update('\0').update(String(info.size)).update('\0')
+    if (bytes) return hash.update(bytes)
+    const fd = openSync(file, 'r')
+    try {
+      let count
+      while ((count = readSync(fd, buffer)) > 0) hash.update(buffer.subarray(0, count))
+    } finally {
+      closeSync(fd)
+    }
+  }
+  if (readAhead) return readInOrder(entries, update).then(() => hash.digest('hex'))
+  for (const entry of entries) update(entry)
   return hash.digest('hex')
 }
 
-function completedInstallReason({ source, receipt, hiddenLock, key, nativeKey, packages, roots }) {
+function completedInstallReason({ source, receipt, hiddenLock, key, nativeKey, packages, roots, readAhead }) {
   if (!existsSync(receipt)) return 'missing-install-receipt'
   if (!existsSync(hiddenLock)) return 'missing-installed-lock'
   const installed = readFileSync(hiddenLock)
@@ -151,16 +217,22 @@ function completedInstallReason({ source, receipt, hiddenLock, key, nativeKey, p
     if (!existsSync(nativeReceipt)) return 'missing-native-toolchain-receipt'
     const stored = readFileSync(nativeReceipt, 'utf8')
     if (!stored.startsWith(expected) || !stored.endsWith(`${nativeKey}\n`)) return 'native-toolchain-or-install-inputs-changed'
-    if (stored !== `${expected}${installedDigest(source, packages, roots)}\n${nativeKey}\n`) return 'installed-content-changed'
+    const verify = digest => stored === `${expected}${digest}\n${nativeKey}\n` ? manifests() : 'installed-content-changed'
+    if (readAhead) return installedDigest(source, packages, roots, true).then(verify)
+    return verify(installedDigest(source, packages, roots))
   }
-  // Probe each locked entry's manifest, not its directory: a partial cleanup or
-  // snapshot restore can leave gutted directories behind, and product builders
-  // resolve tools through these manifests (#128935). npm itself never repairs
-  // such an entry — it trusts the hidden lockfile's claim that the package is
-  // installed — so only rejecting the receipt here routes the update to npm ci.
-  if (readFileSync(receipt, 'utf8') !== expected) return 'dependency-inputs-or-installed-lock-changed'
-  if (!Object.keys(JSON.parse(installed).packages).every(path => existsSync(join(source,path,'package.json')))) return 'missing-package-manifest'
-  return null
+  return manifests()
+
+  function manifests() {
+    // Probe each locked entry's manifest, not its directory: a partial cleanup or
+    // snapshot restore can leave gutted directories behind, and product builders
+    // resolve tools through these manifests (#128935). npm itself never repairs
+    // such an entry — it trusts the hidden lockfile's claim that the package is
+    // installed — so only rejecting the receipt here routes the update to npm ci.
+    if (readFileSync(receipt, 'utf8') !== expected) return 'dependency-inputs-or-installed-lock-changed'
+    if (!Object.keys(JSON.parse(installed).packages).every(path => existsSync(join(source,path,'package.json')))) return 'missing-package-manifest'
+    return null
+  }
 }
 
 // npm runs lifecycle scripts through cmd.exe, which cannot inherit an
@@ -273,33 +345,45 @@ export function prepareNodeDependencies({ source, workspaces, env = process.env,
     inputs.update(file).update('\0').update(bytes ? (file.endsWith('.json') ? dependencyContents(bytes,file==='package-lock.json',file==='package-lock.json'||file==='package.json'||file==='apps/desktop/package.json') : bytes) : '<missing>').update('\0')
   }
   const key = inputs.digest('hex')
+  // Only the Windows CLI's retained native receipt check runs asynchronously.
+  // Imported callers and fresh installation receipts remain synchronous.
+  const readAhead = commandLine && process.platform === 'win32' && reuse && nativeKey !== undefined
+  const unreadable = 'unreadable-install-receipt'
   let reason
-  try {reason=completedInstallReason({source,receipt,hiddenLock,key,nativeKey,packages:lock.packages,roots})} catch {reason='unreadable-install-receipt'}
-  cacheDiagnostic(source,'node-deps',{result:reuse && !reason ? 'hit':'miss',reason:reason || (reuse ? 'verified':'reuse-disabled'),key,
-    node:process.versions.node,abi:process.versions.modules,npm:npmVersion,platform:process.platform,arch:process.arch,
-    workspaces:selected,nativeToolchain:nativeToolchain === undefined ? null:createHash('sha256').update(nativeKey).digest('hex')})
-  if (reuse && !reason) {
-    console.log(`node-deps: reusing completed install (${selected.join(', ')})`)
+  try {
+    reason = completedInstallReason({ source, receipt, hiddenLock, key, nativeKey, packages: lock.packages, roots, readAhead })
+  } catch { reason = unreadable }
+  if (reason instanceof Promise) return reason.catch(() => unreadable).then(finish)
+  return finish(reason)
+
+  function finish(reason) {
+    cacheDiagnostic(source,'node-deps',{result:reuse && !reason ? 'hit':'miss',reason:reason || (reuse ? 'verified':'reuse-disabled'),key,
+      node:process.versions.node,abi:process.versions.modules,npm:npmVersion,platform:process.platform,arch:process.arch,
+      workspaces:selected,nativeToolchain:nativeToolchain === undefined ? null:createHash('sha256').update(nativeKey).digest('hex')})
+    if (reuse && !reason) {
+      console.log(`node-deps: reusing completed install (${selected.join(', ')})`)
+      return { source, workspaces: selected }
+    }
+    if (!install) throw new Error('Workspace dependencies are stale or missing and lazy installs are disabled; run an explicit build/update')
+    // npm can fail during validation before deleting node_modules. Invalidate first.
+    rmSync(receipt, { force: true })
+    rmSync(nativeReceipt, { force: true })
+    console.log(`node-deps: installing workspace dependencies with npm ci (${selected.join(', ')})...`)
+    runNpmCi(node, npm, args, { source, env: npmChildEnvironment(env, { node }) })
+    if (reuse) {
+      const completed = `${key}\n${createHash('sha256').update(readFileSync(hiddenLock)).digest('hex')}\n`
+      writeFileSync(receipt, completed)
+      if (nativeKey !== undefined) {
+        const digest = installedDigest(source, lock.packages, nativeRoots(source, lock.packages, env))
+        writeFileSync(nativeReceipt, `${completed}${digest}\n${nativeKey}\n`)
+      }
+    }
     return { source, workspaces: selected }
   }
-  if (!install) throw new Error('Workspace dependencies are stale or missing and lazy installs are disabled; run an explicit build/update')
-  // npm can fail during validation before deleting node_modules. Invalidate first.
-  rmSync(receipt, { force: true })
-  rmSync(nativeReceipt, { force: true })
-  console.log(`node-deps: installing workspace dependencies with npm ci (${selected.join(', ')})...`)
-  runNpmCi(node, npm, args, { source, env: npmChildEnvironment(env, { node }) })
-  if (reuse) {
-    const completed = `${key}\n${createHash('sha256').update(readFileSync(hiddenLock)).digest('hex')}\n`
-    writeFileSync(receipt, completed)
-    if (nativeKey !== undefined) {
-      const digest = installedDigest(source, lock.packages, nativeRoots(source, lock.packages, env))
-      writeFileSync(nativeReceipt, `${completed}${digest}\n${nativeKey}\n`)
-    }
-  }
-  return { source, workspaces: selected }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+const commandLine = process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href
+if (commandLine) {
   // The Python bundle driver uses this same resolver, not a second layout probe.
   if (process.argv[2] === '--npm') {
     const [node, ...command] = npmCommand()
@@ -314,5 +398,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     'native-toolchain': { type: 'string' },
   } })
   if (!values.source) throw new Error('--source is required')
-  prepareNodeDependencies({ source: values.source, workspaces: values.workspace, reuse: values.reuse, install: !values['no-install'], nativeToolchain: values['native-toolchain'] })
+  const result = prepareNodeDependencies({ source: values.source, workspaces: values.workspace, reuse: values.reuse, install: !values['no-install'], nativeToolchain: values['native-toolchain'] })
+  if (result instanceof Promise) result.catch(error => { console.error(error); process.exitCode = 1 })
 }

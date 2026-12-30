@@ -145,7 +145,8 @@ async def test_native_local_audio_while_hermes_work_is_pending(tmp_path, monkeyp
     class Device:
         def status(self, key): return "ready"
         async def start(self, key, epoch, language, history, **identity):
-            reply, _ = exchange_frame(state, dict(op="start", epoch=epoch, language=language, history=history, **identity), b"")
+            reply, _ = exchange_frame(state, dict(op="start", epoch=epoch, language=language,
+                                                   history=history, rate=1.0, **identity), b"")
             return reply["op"] == "started"
         async def call(self, key, op, data=b"", **fields):
             return exchange_frame(state, dict(epoch=state.epoch, op=op, **fields), data)
@@ -347,7 +348,7 @@ async def test_cold_owner_recovers_unclosed_local_receipt_without_duplicate_or_p
             model, model, model, model, lambda _: [13, 14]))
         for target, epoch in ((route, "reopen"), (other, "different")):
             target.start(epoch, "en")
-            meta, _ = exchange_frame(state, dict(op="start", voice="clara", epoch=epoch,
+            meta, _ = exchange_frame(state, dict(op="start", voice="clara", rate=1.0, epoch=epoch,
                                                   language="en", history=target.history()), b"")
             assert meta["epoch"] == epoch
             if epoch == "different":
@@ -387,7 +388,7 @@ def test_private_channel_reports_span_without_copying_microphone_audio():
     model = SyntheticInteraction({})
     state = SimpleNamespace(epoch=None, select_voice=_select_fixture_voice, conversation=Conversation(
         model, model, model, model, lambda _: [13, 14]))
-    exchange_frame(state, dict(op="start", voice="clara", epoch="overlap", language="en", history=""), b"")
+    exchange_frame(state, dict(op="start", voice="clara", rate=1.0, epoch="overlap", language="en", history=""), b"")
     try:
         for sequence in range(16):
             value = SPEECH if sequence < 3 else SILENCE
@@ -489,7 +490,8 @@ async def test_short_pad_clarification_uses_existing_admission_only(tmp_path, mo
             return "ready"
 
         async def start(self, key, epoch, language, history, **identity):
-            meta, _ = exchange_frame(state, dict(op="start", epoch=epoch, language=language, history=history, **identity), b"")
+            meta, _ = exchange_frame(state, dict(op="start", epoch=epoch, language=language,
+                                                  history=history, rate=1.0, **identity), b"")
             return meta["op"] == "started"
 
         async def call(self, key, op, data=b"", **fields):
@@ -568,5 +570,5 @@ async def test_short_pad_clarification_uses_existing_admission_only(tmp_path, mo
         owner.db.close()
 
 
-def _select_fixture_voice(voice):
-    assert voice == "clara"
+def _select_fixture_voice(voice, rate):
+    assert voice == "clara" and rate == 1.0

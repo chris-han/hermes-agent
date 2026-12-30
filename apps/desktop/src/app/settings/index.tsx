@@ -70,7 +70,7 @@ import { SettingsBreadcrumbContext } from './primitives'
 import { PROVIDER_VIEWS, ProvidersSettings, type ProviderView } from './providers-settings'
 import { SessionsSettings } from './sessions-settings'
 import { SettingsSubpageHeader } from './subpage-navigation'
-import { resolveSettingsSubpage, settingsSubpageIcon, settingsSubpages } from './subpages'
+import { resolveSettingsSubpage, settingsSubpageIcon, settingsSubpageLabel, settingsSubpages } from './subpages'
 import type { SettingsPageProps, SettingsView as SettingsViewId } from './types'
 import { vaultOwnerKey, VaultSettings } from './vault-settings'
 
@@ -96,7 +96,7 @@ const WORKSPACE_SETTINGS_VIEWS = [...SETTINGS_VIEWS, 'organization'] as const
 
 const SETTINGS_NAV_ORDER = [
   'vault', 'organization', 'providers', 'config:model', 'billing',
-  'agent-configuration', 'config:workspace', 'file-sync', 'sessions', 'config:chat', 'config:memory', 'config:voice', 'config:live',
+  'agent-configuration', 'config:workspace', 'file-sync', 'sessions', 'config:chat', 'config:memory', 'config:voice',
   'config:appearance', 'notifications', 'keybinds',
   'config:safety', 'config:browser', 'gateway', 'keys', 'config:advanced', 'plugins'
 ]
@@ -123,8 +123,10 @@ const SUBPAGE_VIEWS: Partial<Record<SettingsViewId, ComponentType<{ subpage?: st
 
 function settingsRedirect(search: string, subpage?: string) {
   const live = legacyLiveSettingsSearch(search)
+
   if (live) { return live }
   const params = new URLSearchParams(search)
+
   if (!subpage || subpage === params.get('page')) { return null }
   params.set('page', subpage)
 
@@ -450,7 +452,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
                 active: group.active && subpage === page.id,
                 icon: settingsSubpageIcon(page, group.icon),
                 id: `${view}:${page.id}`,
-                label: t.settings.subpages[page.labelKey],
+                label: settingsSubpageLabel(page, t.settings),
                 onSelect: () => openSettingsPage(view, page.id)
               }))
             }

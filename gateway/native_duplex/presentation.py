@@ -5,18 +5,41 @@ from difflib import SequenceMatcher
 import re
 import unicodedata
 
-from .assets import MODEL_LABEL
 from .interaction import InteractionEvent, prompts
 from .speech import mandarin_model_label, ready_sentence, trusted_text
+
+# Conversation names for the verified local 4B model. Its package label and
+# the user's selected speaker are separate from this identity.
+_LOCAL_NAME = {"zh": "司序明澈4B", "en": "Semantier Clara4B"}
 
 # Checks on generated statements only. They cannot create a task, select a
 # provider, interpret microphone input, or alter actual terminal receipts.
 _ACK = re.compile(r"^\s*(好的|okay|ok)[,，]\s*(?=\w)", re.IGNORECASE)
+# A streamed sentence can end before the closing quotation mark arrives.
+_QUOTED = re.compile(r'''"[^"]*"?|“[^”]*”?|「[^」]*」?|(?<!\w)'[^']*'?''')
+# A bare introduction needs a name-sized complement, not a clause such as
+# "I'm using Python" or "我是说…". Keep English proper-name casing significant.
+_INTRODUCTION = re.compile(
+    r"^(?:(?:你好|您好|hello|hi)[,!\s]+)?"
+    r"(?:我的名字(?:是|叫)|我名叫|my name(?: is|['’]s)\b|local voice uses\b"
+    r"|(?:我叫(?!了|过|[你他她])|我(?:就)?是(?!说|指|想|来|在)|i(?: am|['’]m)\s+)\s*"
+    r"(?:semantier(?:live)?|(?-i:[A-Z][a-z][A-Za-z0-9-]{0,29}(?: [A-Z][a-z][A-Za-z0-9-]{0,19})?)"
+    r"|[\u3400-\u9fff]{2,6}(?<!的|了|呢|吧)(?:\d+[a-z])?)(?=[,.。!;]|$)"
+    rf"|(?:{_LOCAL_NAME['zh']}|semantier(?:live)?(?:\s+(?:clara)?\s*4\s*b)?)[.。!]?$)",
+    re.IGNORECASE,
+)
+# Require a declaration about the speaker or its model. Mentioning a model
+# somewhere in an explanation or an ongoing activity is insufficient.
 _IDENTITY = re.compile(
-    r"(?:我|本地|后台|当前|语音|助手|系统).{0,14}(?:用的?是|使用|运行|基于|搭载|模型|训练|开发)"
-    r"|我是.{0,30}(?:助手|智能|机器人|开发|训练|AI|GPT)|(?:模型|引擎|后台)是"
-    r"|\b(?:i['’]?m|i am|i use|i was|we use|my|this (?:assistant|model))\b.{0,60}"
-    r"\b(?:model|trained|powered|based|developed|assistant|gpt|ai|running|using)\b",
+    r"我(?:这边|现在|目前)?(?:使用|用)的是.{0,28}(?:模型|引擎|GPT)"
+    r"|(?:我的|本地|当前|后台)(?:语音|语言)?(?:模型|引擎|后台)是"
+    r"|(?:本地语音|后台|助手|系统)(?:使用|运行|基于|搭载)"
+    r"|(?:我是|我由).{0,30}(?:助手|智能|机器人|开发|训练|AI|GPT|模型)"
+    r"|\b(?:i['’]?m|i am|i was|this (?:assistant|model) is)\s+"
+    r"(?:(?:an?|the)\s+(?:[\w-]+\s+){0,4}(?:model|assistant|ai)|(?:chat)?gpt|ai"
+    r"|(?:powered|trained|developed|based)\s+(?:by|on))\b"
+    r"|\b(?:i|we) use (?:[\w-]+\s+){0,4}(?:model|(?:chat)?gpt|ai)\b"
+    r"|\bmy (?:language |voice )?model is\b",
     re.IGNORECASE,
 )
 _ACCESS = re.compile(
@@ -76,8 +99,11 @@ def repeats_playback(proposal, opening, speech):
         return False
     matches = SequenceMatcher(None, candidate, source[:128], autojunk=False).get_matching_blocks()
     last = matches[-2]
+    # Require coverage on both sides. A new question can share the opening
+    # and a word such as "模型" much later in the optional backend sentence.
+    span = max(len(candidate), last.b + last.size)
     return (last.a + last.size == len(candidate) and last.size >= 2
-            and 5 * sum(m.size for m in matches) >= 4 * len(candidate))
+            and 5 * sum(m.size for m in matches) >= 4 * span)
 
 
 class LocalSpeech:
@@ -87,12 +113,13 @@ class LocalSpeech:
         self.language = language
         self.copy = prompts()["languages"][language]
         backend = trusted_text(backend) if backend else ""
-        self.identity = self._identity(MODEL_LABEL, backend)
-        self.spoken_identity = self.identity
+        local = _LOCAL_NAME[language]
+        self.identity = self._identity(local, backend)
         if language == "zh":
-            self.spoken_identity = self._identity(
-                mandarin_model_label(MODEL_LABEL), mandarin_model_label(backend)
-            )
+            local, backend = mandarin_model_label(local), mandarin_model_label(backend)
+        else:
+            local = local.replace("4B", " four B")
+        self.spoken_identity = self._identity(local, backend)
         self.reset()
 
     def _identity(self, local, backend):
@@ -128,11 +155,16 @@ class LocalSpeech:
 
     def _check(self, text):
         normalized = unicodedata.normalize("NFKC", trusted_text(text))
+        # An introduction may append a speculative capability or task claim.
+        # Replace the whole statement with the trusted identity, never the tail.
+        claim = _QUOTED.sub(" ", normalized)
+        if _INTRODUCTION.match(claim):
+            return self.identity
         if _STATUS.search(normalized):
             return self.copy["pending"]
         if _PROMISE.search(normalized):
             return self.copy["listening"]
-        if _IDENTITY.search(normalized):
+        if _IDENTITY.search(claim):
             return self.identity
         if _ACCESS.search(normalized):
             return self.copy["scope"]
@@ -160,7 +192,7 @@ class LocalSpeech:
                     self.pending = ""
                     yield InteractionEvent("invalid_prediction", event.generation)
                     continue
-                if approved != text:
+                if approved != text or approved == self.identity:
                     self.replaced = True
                     self.pending = ""
                 elif self.opening is None:

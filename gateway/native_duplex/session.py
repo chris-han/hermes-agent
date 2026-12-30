@@ -80,9 +80,6 @@ class Availability:
         self.last = None
         self.version = None
         self.ending = False
-        self.post_task = self.post_capture = None
-        self.end_receipt = None
-        self.next_post_heartbeat = 0.
 
     async def refresh(self, *, force=False):
         from hermes_cli.config import get_config_path
@@ -137,6 +134,7 @@ class Availability:
             if control.get("type") == "voice.end":
                 epoch, started_at = stream.epoch, stream.started_at
                 started_tick, policy = stream.started_tick, stream.capture_state
+                history = stream.chat.ended_history()
                 capture = await stream.control(control, self.language)
                 ended_at, ended_tick = stream.ended_at, stream.ended_tick
                 if started_at is not None and (not math.isfinite(started_at) or not 0 < started_at <= ended_at):
@@ -146,79 +144,32 @@ class Availability:
                 duration_ms = (ended_tick - started_tick) // 1000000 if (
                     started_tick is not None and ended_tick >= started_tick) else None
                 self.ending = True
-                self.end_receipt = (epoch, ended_at, started_at, duration_ms)
-                busy = capture is not None and getattr(stream.service, "_post_capture", None) is not None
-                if busy:
-                    capture.clear()
-                    capture = None
-                self.post_capture = capture
-                if capture:
-                    status = "pending"
-                    stream.service._post_capture = capture
-                    self.post_task = asyncio.create_task(self.transcribe(capture, ended_at, started_at, duration_ms))
+                if capture is not None:
+                    status = await stream.service.transcriptions.submit(
+                        history, capture, ended_at, started_at=started_at, duration_ms=duration_ms)
                 else:
                     from gateway.session_runtime_workers import tracked_write
-                    status = "busy" if busy else "disabled" if policy == "disabled" else "unavailable"
-                    result = {"status": status, "segments": [], "partial": status == "unavailable"}
+                    from .post_queue import status_only
+                    status = "disabled" if policy == "disabled" else "unavailable"
                     await tracked_write(stream.chat.owner, lambda:
-                        stream.chat.dialogue_history.save_transcript(epoch, ended_at, result,
+                        history.save_transcript(epoch, ended_at, status_only(status),
                             started_at=started_at, duration_ms=duration_ms))
                 await stream.event("ended", reason="user", transcriptionState=status)
                 return
             await stream.control(control, self.language)
 
-    async def transcribe(self, capture, ended_at, started_at=None, duration_ms=None):
-        """The local voice lease has ended; only a verified scoped text receipt remains."""
-        from gateway.session_runtime_workers import tracked_write
-        from .post_route import configured
-        worker_started = False
-        try:
-            try:
-                _, route = await asyncio.to_thread(configured)
-            except (ValueError, OSError, RuntimeError, ImportError):
-                route = None
-            self.stream.chat.verify()
-            if capture.cancelled.is_set():
-                return None
-            worker_started = True
-            worker = asyncio.create_task(asyncio.to_thread(capture.transcribe, route))
-            try:
-                result = await asyncio.shield(worker)
-            except asyncio.CancelledError:
-                capture.cancelled.set()
-                await asyncio.gather(worker, return_exceptions=True)
-                raise
-            if capture.cancelled.is_set():
-                return None
-            return await tracked_write(self.stream.chat.owner, lambda:
-                self.stream.chat.dialogue_history.save_transcript(capture.epoch, ended_at, result,
-                    started_at=started_at, duration_ms=duration_ms)
-                if not capture.cancelled.is_set() else None)
-        finally:
-            if not worker_started:
-                capture.clear()
-            if getattr(self.stream.service, "_post_capture", None) is capture:
-                self.stream.service._post_capture = None
-
     async def serve(self):
         ws = self.stream.ws
         reader = None
         try:
-            while True:
-                if not self.ending:
-                    await self.refresh()
-                elif not self.post_task:
-                    return
-                else:
-                    self.stream.chat.verify()
+            while not self.ending:
+                await self.refresh()
                 reader = reader or asyncio.create_task(ws.receive())
                 # A terminal result must not wait for
                 # another 80 ms microphone block. Apply any already received
                 # onset, user stop or disconnect first on this same loop.
                 self.stream.writer.reap()
                 waiting = {reader}
-                if self.post_task:
-                    waiting.add(self.post_task)
                 if self.stream.writer.task:
                     waiting.add(self.stream.writer.task)
                 if self.stream.pending:
@@ -226,48 +177,15 @@ class Availability:
                 done, _ = await asyncio.wait(waiting, timeout=.75, return_when=asyncio.FIRST_COMPLETED)
                 self.stream.writer.reap()
                 if reader not in done:
-                    if self.post_task and self.post_task in done:
-                        result = self.post_task.result()
-                        await self.stream.event("transcriptionComplete", status=result["status"] if result else "cancelled")
-                        return
-                    if self.ending and time.monotonic() >= self.next_post_heartbeat:
-                        self.next_post_heartbeat = time.monotonic() + 3
-                        await self.stream.event("transcribing")
-                    elif done:
+                    if done:
                         await self.stream.flush()
                     continue
                 message = reader.result()
                 reader = None
                 if message["type"] == "websocket.disconnect":
                     return
-                if self.ending:
-                    raise ValueError("native session already ended")
                 await self.handle(message)
         finally:
-            if self.post_capture:
-                self.post_capture.cancelled.set()
-                settled = None
-                if self.post_task:
-                    if not self.post_task.done():
-                        self.post_task.cancel()
-                    settled, = await asyncio.gather(self.post_task, return_exceptions=True)
-                self.post_capture.clear()
-                if getattr(self.stream.service, "_post_capture", None) is self.post_capture:
-                    self.stream.service._post_capture = None
-                if self.end_receipt and (settled is None or isinstance(settled, asyncio.CancelledError)):
-                    # Explicit End succeeded and the live lease is already off.
-                    # Keep a status-only record if the ordinary Chat authority
-                    # still permits it, never replacing a concurrently saved result.
-                    try:
-                        from gateway.session_runtime_workers import tracked_write
-                        chat = self.stream.chat
-                        chat.verify()
-                        epoch, ended_at, started_at, duration_ms = self.end_receipt
-                        await tracked_write(chat.owner, lambda: chat.dialogue_history.save_transcript(
-                            epoch, ended_at, {"status": "cancelled", "segments": [], "partial": True},
-                            started_at=started_at, duration_ms=duration_ms, preserve_existing=True))
-                    except (PermissionError, RuntimeStoreError, OSError, ValueError) as exc:
-                        log.warning("Native voice End receipt unavailable (%s)", type(exc).__name__)
             if reader:
                 reader.cancel()
                 await asyncio.gather(reader, return_exceptions=True)

@@ -1,4 +1,4 @@
-import { LIVE_FIELDS } from './live-settings-contract'
+import { LIVE_CONTROLS, LIVE_FIELDS } from './live-settings-contract'
 
 interface ConfigSubpageDefinition {
   id: string
@@ -77,9 +77,9 @@ const CONFIG_SUBPAGE_DEFINITIONS: Record<string, ConfigSubpageDefinition[]> = {
       fields: ['voice.max_recording_seconds', 'voice.client_direct']
     },
     { id: 'transcription', labelKey: 'voiceTranscription', prefixes: ['stt.'] },
-    { id: 'speech', labelKey: 'voiceSpeech', fields: ['voice.auto_tts'], prefixes: ['tts.'] }
+    { id: 'speech', labelKey: 'voiceSpeech', fields: ['voice.auto_tts'], prefixes: ['tts.'] },
+    { id: 'live', labelKey: 'voiceLive', fields: [...LIVE_FIELDS, ...LIVE_CONTROLS] }
   ],
-  live: [{ id: 'general', labelKey: 'appearanceGeneral', fields: [...LIVE_FIELDS] }],
   advanced: [
     { id: 'desktop', labelKey: 'advancedDesktop', prefixes: ['updates.'] },
     {
@@ -104,7 +104,9 @@ export const CONFIG_SUBPAGES: Record<string, { id: string; labelKey: string }[]>
 
 /** Resolve a schema/config field to the same child page that renders it. */
 export function configSubpageForField(sectionId: string, field: string): string | undefined {
-  return CONFIG_SUBPAGE_DEFINITIONS[sectionId]?.find(
-    page => page.fields?.includes(field) || page.prefixes?.some(prefix => field.startsWith(prefix))
-  )?.id
+  const pages = CONFIG_SUBPAGE_DEFINITIONS[sectionId]
+
+  // Exact assignments such as stt.post_model take precedence over the regular stt.* provider controls.
+  return pages?.find(page => page.fields?.includes(field))?.id ??
+    pages?.find(page => page.prefixes?.some(prefix => field.startsWith(prefix)))?.id
 }

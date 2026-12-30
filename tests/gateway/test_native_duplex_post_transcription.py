@@ -101,17 +101,17 @@ class TestPostCapture(unittest.TestCase):
 
 
 class TestCaptureSelection(unittest.TestCase):
-    def test_nonlocal_or_unsupported_explicit_route_never_captures(self):
+    def test_live_capture_uses_its_own_local_choice_and_respects_disabled_speech(self):
         from gateway.native_duplex.post_route import capture_policy
         config_module = ModuleType("hermes_cli.config")
         tools_module = ModuleType("tools.transcription_tools")
         tools_module.is_stt_enabled = lambda cfg: cfg.get("enabled", True)
         with patch.dict(sys.modules, {"hermes_cli.config": config_module,
                                       "tools.transcription_tools": tools_module}):
-            for section, expected in (({}, "capture"), ({"provider": "sensevoice"}, "capture"),
-                ({"provider": "openai"}, "unavailable"), ({"provider": "local"}, "unavailable"),
-                ({"provider": "local_command"}, "unavailable"), ({"provider": ""}, "unavailable"),
-                ({"provider": None}, "unavailable"), ({"provider": []}, "unavailable"), ({"post_session": False}, "disabled"),
+            for section, expected in (({}, "capture"), ({"provider": "openai"}, "capture"),
+                ({"post_model": "sensevoice-small-int8"}, "capture"),
+                ({"post_model": "openai"}, "unavailable"), ({"post_model": None}, "unavailable"),
+                ({"post_model": []}, "unavailable"), ({"post_session": False}, "disabled"),
                 ({"enabled": False}, "disabled")):
                 config_module.load_config = lambda: {"stt": section}
                 self.assertEqual(capture_policy(), expected)

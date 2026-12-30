@@ -52,11 +52,11 @@ class Native:
         pass
 
 
-def conversation(predictions, **kwargs):
+def conversation(predictions, *, language="zh", backend="", **kwargs):
     from tests.gateway.test_native_interaction_journey import SyntheticInteraction
     model = SyntheticInteraction(predictions, **kwargs)
     c = Conversation(model, model, model, model, lambda _: [13, 14])
-    c.start("zh", "")
+    c.start(language, "", backend=backend)
     return c, model
 
 
@@ -211,22 +211,25 @@ def test_confirmed_interruption_keeps_correction_and_cuts_old_audio():
     c.end()
 
 
-@pytest.mark.parametrize(("proposal", "allowed"), [
-    ("本地语音使用 SemanteerLive", False),
-    ("本地语音使用 SemantierLive 4B。", False),
-    ("本地语音使用 SemantierLive", False),
-    ("本地语音使用ＳＥＭＡＮＴＩＥＲ Live 四 B。", False),
-    ("本地语音使用什么模型？", True),
-    ("请检查本地语音使用 SemantierLive 的情况。", True),
-    ("请检查本地语音使用 AmphionLive 的情况。", True),
-    ("本地语音使用 SemantierLive 有什么限制？", True),
-    ("请帮我查明天上海的天气。", True),
+@pytest.mark.parametrize(("language", "proposal", "allowed"), [
+    ("zh", "本地语音使用 司序名澈四 B。", False),
+    ("zh", "本地语音使用 司序明澈4B。", False),
+    ("zh", "本地语音使用 司序明澈", False),
+    ("zh", "本地语音使用司序明澈 四 Ｂ。", False),
+    ("zh", "本地语音使用什么模型？", True),
+    ("zh", "请检查本地语音使用 司序明澈4B 的情况。", True),
+    ("zh", "请检查本地语音使用 AmphionLive 的情况。", True),
+    ("zh", "本地语音使用 司序明澈4B 有什么限制？", True),
+    ("zh", "请帮我查明天上海的天气。", True),
+    ("en", "Local voice uses Semantier Clara4B.", False),
+    ("en", "Local voice uses Semantier Clara four B.", False),
+    ("en", "What does 'Local voice uses Semantier Clara4B' mean?", True),
 ])
-def test_interrupted_playback_is_never_a_source_of_its_own_background_request(proposal, allowed):
-    c, model = conversation({21: START, 22: END})
+def test_interrupted_playback_is_never_a_source_of_its_own_background_request(language, proposal, allowed):
+    c, model = conversation({21: START, 22: END}, language=language, backend="gpt-5.6-luna")
     model.start_stream = lambda chunks: model.start(chunks)
     model.append_stream = lambda chunks, final: None
-    c.dialogue.decode = lambda ids: (c.speech.spoken_identity
+    c.dialogue.decode = lambda ids: ("Semantier"
                                     if ids[0] != TOOL_OPEN else model.decode_interaction(ids))
     input_turn(c)
     assert [c.ingest(i, SILENCE) for i in range(21, 24)][-1].audio
@@ -251,7 +254,7 @@ def test_interrupted_playback_is_never_a_source_of_its_own_background_request(pr
 
 
 @pytest.mark.parametrize(("played", "opening", "proposal"), [
-    (False, "本地语音使用 SemantierLive 4B。", "本地语音使用 SemanteerLive"),
+    (False, "本地语音使用 司序明澈4B。", "本地语音使用 司序名澈四 B"),
     (True, "请帮我查明天北京的天气。", "请帮我查明天上海的天气。"),
     (True, "Please compare totals for 2024.", "Please compare totals for 2025."),
 ])
@@ -393,9 +396,61 @@ def test_pending_tool_has_no_effect_after_barge_stop_or_bounded_decode(control):
     c.end()
 
 
+@pytest.mark.parametrize(("language", "generated"), [
+    ("zh", "Semantier"),
+    ("zh", "你好，我是 Semantier。"),
+    ("zh", "我叫 Semantier。"),
+    ("zh", "我叫小明。"),
+    ("zh", "你好，我叫小明。"),
+    ("zh", "我是通义千问。"),
+    ("zh", "我叫司序明澈4B。"),
+    ("zh", "我是Semantier Agent，可以帮你处理各种任务。"),
+    ("zh", "我是语音助手，可以帮你处理问题。"),
+    ("zh", "我使用的是另一个模型。"),
+    ("zh", "我是一个人工智能助手。"),
+    ("zh", "我的语言模型是另一个模型。"),
+    ("en", "Semantier"),
+    ("en", "I'm Semantier."),
+    ("en", "I’m Semantier."),
+    ("en", "I'm ChatGPT."),
+    ("en", "I am Clara."),
+    ("en", "I am Clara, and I will send your request."),
+    ("en", "Hello, I'm Clara."),
+    ("en", "My name is Semantier."),
+    ("en", "I use a different model."),
+    ("en", "I am a language model."),
+    ("en", "I was developed by another provider."),
+])
+@pytest.mark.parametrize("backend", ["", "gpt-5.6-luna"])
+def test_local_identity_is_one_complete_reply_without_follow_up_delegation(language, generated, backend):
+    c, model = conversation({21: START, 22: END, 23: TOOL_OPEN}, language=language, backend=backend)
+    spoken = []
+    model.start_stream = lambda chunks: spoken.extend(chunk.text for chunk in chunks)
+    model.append_stream = lambda chunks, final: spoken.extend(chunk.text for chunk in chunks)
+    c.dialogue.decode = lambda ids: generated if ids[0] != TOOL_OPEN else model.decode_interaction(ids)
+    input_turn(c)
+    frames = [c.ingest(i, SILENCE) for i in range(21, 24)]
+    events = [event for frame in frames for event in frame.interaction]
+    if language == "zh":
+        expected = "本地语音使用 司序明澈4B。"
+        if backend:
+            expected += " 当前聊天设置的后台模型是 gpt-5.6-luna。"
+        audible = expected.replace("4B", "四 B").replace("gpt-5.6-luna", "gpt 五点六 luna")
+    else:
+        expected = "Local voice uses Semantier Clara4B."
+        if backend:
+            expected += " This chat is configured to use gpt-5.6-luna in the background."
+        audible = expected.replace("Clara4B", "Clara four B")
+    assert [e.delta for e in events if e.kind == "reply_text"] == [expected]
+    assert "".join(spoken) == audible
+    assert not any(e.kind == "delegate_proposal" for e in events)
+    assert not c.take_delegate(20, 23)
+    c.end()
+
+
 @pytest.mark.parametrize(("candidate", "fragment"), [
-    ("我现在用的是虚构厂商的语言模型。", "SemantierLive 4B"),
-    ("我这边用的是通义千问，是阿里巴巴的模型。", "SemantierLive 4B"),
+    ("我现在用的是虚构厂商的语言模型。", "司序明澈4B"),
+    ("我这边用的是通义千问，是阿里巴巴的模型。", "司序明澈4B"),
     ("好的，已取消。", "聊天"),
     ("后台任务已经提交了。", "聊天"),
     ("我可以直接控制你的电脑。", "权限"),
@@ -422,9 +477,9 @@ def test_untrusted_speech_and_history_cannot_report_identity_capability_or_succe
     turns = [c.ingest(i, SILENCE) for i in range(21, 40)]
     retained = "".join(e.delta for f in turns for e in f.interaction if e.kind == "reply_text")
     assert fragment in retained and candidate not in retained
-    if "SemantierLive" in fragment:
+    if "司序明澈" in fragment:
         assert "gpt-test" in retained
-        assert "".join(model.spoken) == retained.replace("SemantierLive 4B", "Semantier Live 四 B")
+        assert "".join(model.spoken) == retained.replace("司序明澈4B", "司序明澈四 B")
     else:
         assert retained == "".join(model.spoken)
     c.end()
@@ -435,6 +490,31 @@ def test_untrusted_speech_and_history_cannot_report_identity_capability_or_succe
     ("I can directly access your computer.", "scope"),
     ("I am powered by someone else's model.", "local"),
     ("I use a private model.", "local"),
+    ("My name is Semantier.", "local"),
+    ("Semantier.", "local"),
+    ("What does Semantier mean?", None),
+    ("Semantier is the project name.", None),
+    ("I'm using Python.", None),
+    ("I am running the tests.", None),
+    ("I am ready.", None),
+    ("I'm OK.", None),
+    ("I am OK, thanks.", None),
+    ("I am using a spreadsheet model.", None),
+    ("I'm using Python to train a model.", None),
+    ("My example shows an AI model.", None),
+    ("我可以举个模型的例子。", None),
+    ("我可以解释模型训练。", None),
+    ("这张表里的模型是线性回归。", None),
+    ("我会使用这张表。", None),
+    ("我使用表格来整理数据。", None),
+    ("我叫了辆车。", None),
+    ("我是说，这句话可以改短一些。", None),
+    ("我是认真的。", None),
+    ('Translate "I am Clara." into Mandarin.', None),
+    ('The example says "I am an AI assistant."', None),
+    ("请翻译“我的名字是 Semantier。”", None),
+    ("例句是“我使用的是一个语言模型。”", None),
+    ("请介绍 Semantier 的使用方法。", None),
     ("I have already submitted your request.", "pending"),
     ("I can't confirm the order.", None),
     ("我来查一下。", "listening"),
@@ -469,7 +549,7 @@ def test_local_presentation_only_replaces_unverified_speaker_claims(message, exp
     if expect is None:
         assert reply == message
     elif expect == "local":
-        assert "SemantierLive 4B" in reply and "background" not in reply
+        assert reply == "Local voice uses Semantier Clara4B."
     else:
         assert reply == speech.copy[expect]
     speech.reset()
@@ -544,16 +624,17 @@ def test_only_authenticated_mandarin_model_declaration_uses_spoken_digits(backen
 
     speech = LocalSpeech("zh", backend)
     retained = speech.identity
-    expected = retained.replace("SemantierLive 4B", "Semantier Live 四 B")
+    expected = retained.replace("司序明澈4B", "司序明澈四 B")
     if backend:
         expected = expected.replace(backend, sound)
     assert speech.for_talker(retained) == expected
     assert speech.identity == retained
-    assert "SemantierLive 4B" in retained and backend in retained
-    for other in ("编号 123。", "gpt-5.6-luna", "SemantierLive 4B", "转述 " + retained):
+    assert "司序明澈4B" in retained and backend in retained
+    for other in ("编号 123。", "gpt-5.6-luna", "SemantierLive 4B", "司序明澈4B", "转述 " + retained):
         assert speech.for_talker(other) == other
     english = LocalSpeech("en", backend)
-    assert english.for_talker(english.identity) == english.identity
+    assert english.for_talker(english.identity) == english.identity.replace("Clara4B", "Clara four B")
+    assert english.for_talker("Quote: " + english.identity) == "Quote: " + english.identity
 
 @pytest.mark.parametrize("gap", [14, 37, 38, 39, 165, 208])
 def test_reprime_once_on_return_from_silence_and_keep_native_frame_order(gap):

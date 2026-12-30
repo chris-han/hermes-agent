@@ -4757,7 +4757,7 @@ export interface NativeVoiceSessionRecord {
   started_at?: number | null
   ended_at: number
   duration_ms?: number | null
-  status: 'completed' | 'partial' | 'unavailable' | 'failed' | 'cancelled' | 'disabled' | 'busy'
+  status: 'queued' | 'transcribing' | 'completed' | 'partial' | 'unavailable' | 'failed' | 'cancelled' | 'disabled' | 'busy'
   segments: NativeVoiceRecordSegment[]
   partial: boolean
   retain_original: false

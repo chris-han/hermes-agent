@@ -1,5 +1,6 @@
-/** A separate Live surface; ordinary STT/TTS config remains owned by Voice. */
+/** Schema fields rendered on Voice > Live. The scoped controls have their own rows. */
 export const LIVE_FIELDS = ['voice.voice_chat_mode', 'voice.gpt_live.voice', 'voice.gpt_live.instructions'] as const
+export const LIVE_CONTROLS = ['voice.local_duplex_rate', 'voice.local_duplex_voice', 'stt.post_model', 'stt.post_session'] as const
 
 /** Cloud voice IDs are not native SemantierLive voice IDs. */
 export function liveFieldVisible(key: string, mode: unknown): boolean {
@@ -10,15 +11,17 @@ export function liveFieldVisible(key: string, mode: unknown): boolean {
     (key === LIVE_FIELDS[1] || key === LIVE_FIELDS[2])
 }
 
-/** Preserve old deep links to fields moved out of Voice. Never rewrite STT/TTS links. */
+/** Preserve standalone bookmarks and older Voice field links, including profile and search targets. */
 export function legacyLiveSettingsSearch(search: string): string | null {
   const params = new URLSearchParams(search)
 
-  if (params.get('tab') !== 'config:voice' ||
-      !LIVE_FIELDS.some(field => field === params.get('field'))) { return null }
+  const tab = params.get('tab')
 
-  params.set('tab', 'config:live')
-  params.set('page', 'general')
+  if (tab !== 'config:live' && (tab !== 'config:voice' || params.get('page') === 'live' ||
+      !LIVE_FIELDS.some(field => field === params.get('field')))) { return null }
+
+  params.set('tab', 'config:voice')
+  params.set('page', 'live')
 
   return '?' + params.toString()
 }

@@ -74,6 +74,18 @@ async def read_records(connection, ref, params):
 
     values = await asyncio.to_thread(read)
     verify()
+    # Queue ownership belongs to the event loop. A worker can read progress
+    # just before a terminal commit removes the job. Only classify an orphan
+    # after a fresh snapshot taken *after* observing its absence.
+    queue = getattr(getattr(owner.runner, "_native_voice", None), "transcriptions", None)
+    missing = {r["epoch"] for r in values if r["status"] in ("queued", "transcribing")
+               and (queue is None or not queue.active(prefix + r["epoch"]))}
+    if missing:
+        values = await asyncio.to_thread(read)
+        verify()
+        for r in values:
+            if r["epoch"] in missing and r["status"] in ("queued", "transcribing"):
+                r.update(status="cancelled", partial=True)
     records = [{"record_id": "native_voice_session:" + r["epoch"], "role": "system",
                 "display_kind": "native_voice_session", "timestamp": r["ended_at"], "content": "",
                 "display_metadata": {"native_voice_session": r}} for r in values[:limit]]

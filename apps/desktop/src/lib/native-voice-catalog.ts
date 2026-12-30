@@ -14,6 +14,7 @@ export interface NativeVoice {
 export interface LiveCatalog {
   voices: NativeVoice[]
   selected: string | null
+  rate: 1 | 1.2
   reason: NativeReason | 'idle' | 'unavailable'
 }
 
@@ -28,13 +29,15 @@ function validateEntry(entry: NativeVoice, ids: Set<string>) {
     !['bundled', 'available', 'installed', 'unavailable'].includes(entry.state)) {
     throw new Error('Invalid Live voice')
   }
+
   ids.add(entry.id)
 }
 
 export function checkCatalog(payload: Record<string, unknown>): LiveCatalog {
-  const { selected, reason, voices } = payload
+  const { selected, reason, voices, rate } = payload
 
   if (!Array.isArray(voices) || !voices.length || voices.length > 16 ||
+    (rate !== 1 && rate !== 1.2) ||
     ![...nativeReasons, 'idle', 'unavailable'].includes(String(reason)) || typeof reason !== 'string' ||
     !(selected === null || knownId(selected))) { throw new Error('Invalid Live catalog') }
 
@@ -43,6 +46,7 @@ export function checkCatalog(payload: Record<string, unknown>): LiveCatalog {
 
   for (const entry of voices as NativeVoice[]) {
     validateEntry(entry, ids)
+
     if (entry.state === 'bundled') { bundled += 1 }
   }
 
@@ -51,7 +55,7 @@ export function checkCatalog(payload: Record<string, unknown>): LiveCatalog {
     throw new Error('Invalid Live selection')
   }
 
-  return { selected, reason: reason as LiveCatalog['reason'], voices }
+  return { selected, reason: reason as LiveCatalog['reason'], voices, rate }
 }
 
 type CatalogMessage = Record<string, unknown>

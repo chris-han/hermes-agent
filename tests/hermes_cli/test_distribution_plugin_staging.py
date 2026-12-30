@@ -52,6 +52,13 @@ provider = get_provider('sensevoice')
 assert (provider is None) == (os.environ['EXPECT_DISABLED'] == '1')
 if provider is not None:
     assert manager._plugins['sensevoice_stt'].manifest.source == 'bundled'
+    from gateway.native_duplex.post_route import _qualified_owner
+    from pathlib import Path
+    assert _qualified_owner(manager, provider, 'sensevoice')
+    staged = Path(manager._plugins['sensevoice_stt'].manifest.path) / 'provider.py'
+    assert staged.parent.parent == Path(os.environ['HERMES_BUNDLED_PLUGINS'])
+    staged.write_bytes(staged.read_bytes() + b' ')
+    assert not _qualified_owner(manager, provider, 'sensevoice')
 '''
     result = subprocess.run([sys.executable, '-c', script], capture_output=True, text=True, check=False,
         env={**os.environ, 'HERMES_HOME': str(home), 'HERMES_BUNDLED_PLUGINS': str(repo / 'plugins'),

@@ -11,6 +11,7 @@ import json
 import math
 import re
 import time
+from datetime import UTC, datetime
 
 from agent.redact import redact_sensitive_text
 from hermes_state_local_lineage import local_physical_target
@@ -23,6 +24,20 @@ from .speech import trusted_text
 
 def _sql(conn, sqlite, postgres, args=()):
     return conn.execute(statement(sqlite=sqlite, postgresql=postgres, connection=conn), args)
+
+
+_PROGRESS = ("queued", "transcribing")
+
+
+def _derive_title(db, conn, ref, instant):
+    from hermes_state_titles import lineage_title_on_conn
+
+    target = _canonical_chain(conn, local_physical_target(conn, ref.session_id))[-1]
+    base = datetime.fromtimestamp(instant, UTC).strftime("Live · %Y-%m-%d %H:%M UTC")
+    candidate = lineage_title_on_conn(conn, base)
+    if db._set_session_title_in_transaction(conn, target, candidate, source="derived"):
+        return candidate
+    return None
 
 
 class DialogueHistory:
@@ -56,7 +71,7 @@ class DialogueHistory:
         return self._playback_view(json.loads(db.get_meta(key)))
 
     def save_transcript(self, epoch, ended_at, result, *, started_at=None, duration_ms=None,
-                        preserve_existing=False):
+                        preserve_existing=False, expected_status=None):
         """Separate actor-owned receipt: never a Chat admission or a history rewrite."""
         chat = self.chat
         chat.verify()
@@ -80,22 +95,37 @@ class DialogueHistory:
                 value[name] = item
         from tui_gateway.contracts.canonical import NativeVoiceSessionRecord
         NativeVoiceSessionRecord.model_validate(value, strict=True)
+        from agent.title_generator import _auto_title_enabled
+
         key = self.post_prefix + epoch
         db = chat.owner.db
+        name_session = expected_status is None and _auto_title_enabled()
 
         def write(conn):
             chat.verify()
             _epoch(conn, chat.term)
             old = self._row(conn, key)
-            if old is not None:
-                if old != value and not preserve_existing:
+            if expected_status is not None:
+                if expected_status not in _PROGRESS or old is None:
+                    raise ValueError("missing native transcript job")
+                if old["status"] != expected_status:
+                    return False, old, None
+                if (old["ended_at"] != ended_at or old.get("started_at") != started_at
+                        or old.get("duration_ms") != duration_ms):
+                    raise ValueError("changed native transcript timing")
+            elif old is not None:
+                if old != value and not preserve_existing and value["status"] != "queued":
                     raise ValueError("conflicting native transcript receipt")
-                return False, old
+                return False, old, None
             db.set_meta(key, json.dumps(value, ensure_ascii=False), cursor=conn)
-            return True, value
+            title = _derive_title(db, conn, chat.ref, started_at or ended_at) if name_session else None
+            return True, value, title
         events = chat.owner.sessions[chat.ref.session_id].event_stream
         with events.lock:
-            changed, stored = db._execute_write(write)
+            changed, stored, title = db._execute_write(write)
+            if title:
+                events.publish(chat.ref.session_id, {"session_id": chat.ref.session_id, "title": title},
+                               event_type="session.title")
             if changed:
                 handle = chat.owner._handle(chat.ref)
                 events.publish(chat.ref.session_id, {

@@ -52,7 +52,6 @@ import {
   setNested,
   voiceFieldVisible
 } from './helpers'
-import { liveFieldVisible } from './live-settings-contract'
 import { LiveSettingsStatus } from './live-settings-status'
 import { MemoryConnect } from './memory/connect'
 import { ProviderConfigPanel } from './memory/provider-config-panel'
@@ -114,17 +113,32 @@ interface ConfigSettingsProps {
 
 function sectionRows(section: string, config: HermesConfigRecord, fields: [string, ConfigFieldSchema][]) {
   if (section === 'voice') { return fields.filter(([key]) => voiceFieldVisible(key, config)) }
-  if (section === 'live') {
-    const mode = getNested(config, 'voice.voice_chat_mode')
-    return fields.filter(([key]) => liveFieldVisible(key, mode))
-  }
 
   return fields
 }
 
 function hasSpecialRows(section: string, subpage: string | undefined, rows: Record<string, boolean>) {
-  if (section === 'live') { return true }
+  if (section === 'voice' && subpage === 'live') { return true }
+
   return subpage === undefined ? section === 'chat' : Object.values(rows).some(Boolean)
+}
+
+function VoiceSettingsRows({ localVoice, scopeProfile, subpage }: {
+  localVoice: boolean
+  scopeProfile: string | undefined
+  subpage?: string
+}) {
+  const { t } = useI18n()
+  const c = t.settings.config
+
+  return (
+    <>
+      {subpage !== 'live' && <ListRow description={c.voiceShortcutHintDesc} title={c.voiceShortcutHintTitle} />}
+      {(subpage === 'live' || subpage === undefined) && (
+        <LiveSettingsStatus localVoice={localVoice} scopeProfile={scopeProfile} />
+      )}
+    </>
+  )
 }
 
 function ConfigSettingsInner({
@@ -525,6 +539,7 @@ function ConfigSettingsInner({
   }
 
   const visibleFields = sectionRows(activeSectionId, config, fields)
+
   const showEmptyState = visibleFields.length === 0 && !hasSpecialRows(activeSectionId, subpage, {
     showModelSettings, showDesktopSettings, showAttachments, showSharedMetrics
   })
@@ -575,10 +590,9 @@ function ConfigSettingsInner({
       {/* Shared metrics are two coupled opt-ins with a consent side effect, so they
           go through their own RPC rather than the generic field autosave. */}
       {showSharedMetrics ? <SharedMetricsSettings /> : null}
-      {activeSectionId === 'voice' ? (
-        <ListRow description={c.voiceShortcutHintDesc} title={c.voiceShortcutHintTitle} />
-      ) : null}
-      {activeSectionId === 'live' && <LiveSettingsStatus localVoice={localVoice} scopeProfile={scopeProfile} />}
+      {activeSectionId === 'voice' && (
+        <VoiceSettingsRows localVoice={localVoice} scopeProfile={scopeProfile} subpage={subpage} />
+      )}
       {showEmptyState ? (
         <EmptyState description={c.emptyDesc} title={c.emptyTitle} />
       ) : visibleFields.length === 0 ? null : (

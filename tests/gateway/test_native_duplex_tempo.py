@@ -32,6 +32,26 @@ def test_no_cross_epoch_audio_or_malformed_source():
             compress(bytes(n))
 
 
+@pytest.mark.parametrize("frequency", [110, 170, 234, 350])
+def test_preview_uses_verified_fast_pcm_without_pitch_shift(frequency):
+    from gateway.native_duplex.tempo import preview_pcm
+
+    phase = np.arange(6400 * 9) * (2 * np.pi * frequency / 48000)
+    clip = np.rint((np.sin(phase) + .25 * np.sin(2 * phase)) * 16000).astype("<i2")
+    assert preview_pcm(clip.tobytes(), 1.2) == clip.tobytes()
+    output = np.frombuffer(preview_pcm(clip.tobytes(), 1.0), dtype="<i2")
+    assert len(output) * 5 == len(clip) * 6
+    for pcm, slower in zip(clip.reshape(-1, 6400), output.reshape(-1, 7680), strict=True):
+        np.testing.assert_array_equal(pcm[:640], slower[:640])
+        np.testing.assert_array_equal(pcm[-640:], slower[-640:])
+    spectrum = abs(np.fft.rfft(output * np.hanning(len(output))))
+    assert abs(spectrum.argmax() * 48000 / len(output) / frequency - 1) < .03
+    with pytest.raises(ValueError):
+        preview_pcm(clip.tobytes()[:-2], 1.0)
+    with pytest.raises(ValueError):
+        preview_pcm(clip.tobytes(), True)
+
+
 def test_audio_cadence_does_not_round_away_fractional_capture_ticks():
     assert [next_patch(i, PLAY_BYTES) for i in range(1, 5)] == [1, 2, 2, 2]
     ticks = [next_patch(i, FAST_BYTES) for i in range(1, 301)]

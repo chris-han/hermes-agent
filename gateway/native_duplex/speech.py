@@ -10,6 +10,7 @@ from typing import Callable, Iterator
 FRAME_BYTES = 1280 * 2  # 80 ms at 16 kHz, mono, signed little-endian PCM.
 PLAY_BYTES = 7680 * 2  # 160 ms at 48 kHz.
 FAST_BYTES = 6400 * 2  # Exactly 5/6 of one patch, at the same rate.
+DEFAULT_RATE = PLAY_BYTES / FAST_BYTES
 ACOUSTIC_END = 151671
 # Internal worker-only marker: wait for more local text, not a PCM block.
 WAIT = object()
@@ -177,6 +178,13 @@ def speech_chunks(
         result.append(SpeechChunk(rest[:limit], (*ids, ACOUSTIC_END)))
         rest = rest[limit:]
     yield from result
+
+
+def speech_rate(value: object) -> float:
+    """Only the two patch clocks supported end to end by Talker and Desktop."""
+    if type(value) not in (int, float) or value not in (1.0, DEFAULT_RATE):
+        raise ValueError("unsupported Live speech rate")
+    return float(value)
 
 
 def next_patch(index, play_bytes):

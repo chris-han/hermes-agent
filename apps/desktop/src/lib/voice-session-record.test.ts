@@ -14,6 +14,21 @@ function wire(epoch: string, end: number) {
 }
 
 describe('native voice Canvas record projection', () => {
+  it.each(['queued', 'transcribing'])('keeps %s receipts status-only and drops malformed progress', status => {
+    const row = wire(a, 10)
+    const receipt = row.display_metadata.native_voice_session
+
+    receipt.status = status
+    expect(readVoiceSessionRecord(row)).toBeUndefined()
+    receipt.segments = []
+    expect(readVoiceSessionRecord(row)).toMatchObject({ status, segments: [], retain_original: false })
+    receipt.partial = true
+    expect(readVoiceSessionRecord(row)).toBeUndefined()
+    receipt.partial = false
+    receipt.retain_original = true
+    expect(readVoiceSessionRecord(row)).toBeUndefined()
+  })
+
   it('copies a monotonic elapsed duration and rejects malformed values', () => {
     const row = wire(a, 10)
     const value = row.display_metadata.native_voice_session

@@ -917,6 +917,9 @@ describe('mergeSessionPage', () => {
 describe('applySessionTitle', () => {
   afterEach(() => {
     setSessions([])
+    setCronSessions([])
+    setMessagingSessions([])
+    _resetSessionOwnerHintsForTests({ storage: true })
   })
 
   it('patches the title across every sidebar slice, matching by lineage (#123337)', () => {
@@ -934,6 +937,28 @@ describe('applySessionTitle', () => {
     expect($sessions.get()[0].title).toBe('Fresh')
     expect($cronSessions.get()[0].title).toBe('Fresh')
     expect($messagingSessions.get()[0].title).toBe('Fresh')
+  })
+
+  it('keeps a registry title on its own rows even when an open-time hint shares a local id', () => {
+    const source = { connectionId: 'secondary', profile: 'work' }
+    const id = 'shared-root'
+    const local = session({ id, profile: 'work', title: 'Local notes' })
+    const remote = session({ id, connection_id: 'secondary', profile: 'work', title: null })
+    const cron = session({ ...remote, id: 'cron-tip', _lineage_ids: [id, 'cron-tip'], source: 'cron' })
+    const messaging = session({ ...local, source: 'telegram' })
+
+    setSessionOwnerHint(id, source)
+    setSessions([local, remote])
+    setCronSessions([cron])
+    setMessagingSessions([messaging])
+    const beforeMessaging = $messagingSessions.get()
+
+    applySessionTitle(id, 'Remote notes', source)
+
+    expect($sessions.get()[0]).toBe(local)
+    expect($sessions.get()[1].title).toBe('Remote notes')
+    expect($cronSessions.get()[0].title).toBe('Remote notes')
+    expect($messagingSessions.get()).toBe(beforeMessaging)
   })
 
   it('keeps the slice reference when no row matches or the title is current', () => {

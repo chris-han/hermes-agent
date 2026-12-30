@@ -143,7 +143,7 @@ def test_links_and_installed_corruption_do_not_fall_back(library, tmp_path):
 def test_worker_reads_only_verified_active_packs_at_idle_boundary(library):
     from types import SimpleNamespace
     from gateway.native_duplex.model import Model
-    from gateway.native_duplex.speech import FAST_BYTES
+    from gateway.native_duplex.speech import FAST_BYTES, PLAY_BYTES
 
     updates = []
     talker = SimpleNamespace(initialize=lambda f: f(SimpleNamespace(condition=updates.append)))
@@ -161,7 +161,10 @@ def test_worker_reads_only_verified_active_packs_at_idle_boundary(library):
         model.select_voice("elise")
     assert len(updates) == 1
     model.conversation.active = False
-    model.select_voice("elise")
+    with pytest.raises(ValueError):
+        model.select_voice("elise", 1.1)
+    model.select_voice("elise", 1.0)
+    assert model.conversation.play_bytes == PLAY_BYTES
     assert [m[0] for m in updates] == [0, 1]
 
 
@@ -227,6 +230,7 @@ async def test_settings_list_and_preview_do_not_create_a_service_or_download(pro
     ws = Socket()
     await serve_catalog(runner, ws, conn, hello)
     status, = ws.sent
+    assert status["rate"] == 1.2
     assert status["selected"] == "clara" and status["reason"] == "idle"
     assert status["voices"][0]["label"] == "Clara"
     assert status["voices"][0]["style"] == "清晰 · 从容 · 节奏平稳"
@@ -243,6 +247,34 @@ async def test_settings_list_and_preview_do_not_create_a_service_or_download(pro
     conn.native_owner = False
     with pytest.raises(PermissionError):
         await serve_catalog(runner, Socket(), conn, hello)
+
+
+@pytest.mark.asyncio
+async def test_preview_uses_saved_rate_after_signed_clip_verification(profile, monkeypatch):
+    from gateway.native_duplex.settings import serve_catalog
+    from gateway.native_duplex.speech import FAST_BYTES, PLAY_BYTES
+
+    conn, hello = profile
+    runner = conn.authority.runner
+    monkeypatch.setattr("tools.voice_live._voice_section", lambda: {"local_duplex_rate": 1.0})
+    ws = Socket()
+    await serve_catalog(runner, ws, conn, hello)
+    assert ws.sent[0]["rate"] == 1.0
+    clip = b"\xf0\x00" * (FAST_BYTES // 2)
+    path = voices.BUNDLED / "clara-zh.pcm"
+    path.write_bytes(clip)
+    request = {**hello, "action": "preview", "voice": "clara"}
+    ws = Socket()
+    with pytest.raises(ValueError):
+        await serve_catalog(runner, ws, conn, request)
+    assert ws.sent == []
+    voices.VOICES["clara"] = dataclasses.replace(voices.VOICES["clara"], zh=(len(clip), sha(clip)))
+    await serve_catalog(runner, ws, conn, request)
+    envelope, pcm = ws.sent
+    assert envelope["size"] == len(pcm) == PLAY_BYTES
+    assert envelope["sha256"] == sha(pcm)
+    assert pcm == b"\xf0\x00" * (PLAY_BYTES // 2)
+    assert not hasattr(runner, "_native_voice")
 
 
 @pytest.mark.asyncio

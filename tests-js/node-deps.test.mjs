@@ -154,8 +154,13 @@ test('native reuse verifies installed bytes, unexpected files, and workspace bou
   const payload = join(root, 'native-output')
   writeFileSync(payload, 'fake')
   expect(verify).toThrow(/disabled/)
-  prepareNodeDependencies(options)
+  const prepare = () => execFileSync(process.execPath, [
+    join(repo, 'scripts/build/node-deps.mjs'), '--source', source, '--workspace', 'web',
+    '--reuse', '--native-toolchain', 'fixture',
+  ], { env: options.env, stdio: 'pipe', encoding: 'utf8' })
+  expect(prepare()).toMatch(/installing workspace dependencies/)
   expect(readFileSync(payload, 'utf8')).toBe('real')
+  expect(prepare()).toMatch(/reusing completed install/)
   const alias = join(source, 'outside')
   linkSync(payload, alias)
   expect(verify).toThrow(/disabled/)
@@ -170,6 +175,54 @@ test('native reuse verifies installed bytes, unexpected files, and workspace bou
   rmSync(web, { recursive: true })
   symlinkSync(join(source, 'ui-tui'), web, 'junction')
   expect(verify).toThrow(/disabled/)
+}, 60000)
+
+test('read-only native CLI verifies every installed byte in serial receipt order', async () => {
+  const { prepareNodeDependencies } = await import('../scripts/build/node-deps.mjs')
+  const source = fixture()
+  const { npmRoot, spawned } = fakeNpmTree(source, { manifest: '10.8.2' })
+  const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, npm_execpath: join(npmRoot, 'bin/npm-cli.js') }
+  const root = join(source, 'node_modules')
+  const manifest = join(source, 'linked/package.json')
+  json(manifest, { name: 'linked' })
+  json(join(root, '.package-lock.json'), { packages: { linked: {} } })
+  // Empty, partial batch, exact read-ahead limit and multi-buffer stream.
+  const sizes = [0, 3, 19, 131072, 131073, 32, 610000, 7]
+  const file = i => join(root, 'payload-' + i)
+  const restore = i => writeFileSync(file(i), Buffer.alloc(sizes[i], i))
+  sizes.forEach((_, i) => restore(i))
+  symlinkSync(join(source, 'web'), join(root, 'web'), 'junction')
+  const options = { source, workspaces: ['web'], reuse: true, nativeToolchain: 'fixture', env }
+  expect(prepareNodeDependencies(options)).toEqual({ source, workspaces: ['web'] })
+  const receipt = join(root, '.hermes-node-deps.native-toolchain')
+  const before = readFileSync(receipt)
+  expect(prepareNodeDependencies({ ...options, install: false })).toEqual({ source, workspaces: ['web'] })
+  const verify = () => execFileSync(process.execPath, [
+    join(repo, 'scripts/build/node-deps.mjs'), '--source', source, '--workspace', 'web',
+    '--reuse', '--native-toolchain', 'fixture', '--no-install',
+  ], { env, stdio: 'pipe', encoding: 'utf8' })
+  expect(verify()).toMatch(/reusing completed install/)
+  for (const index of [1, 3, 4, 6, 7]) {
+    writeFileSync(file(index), Buffer.alloc(sizes[index], 42))
+    expect(verify).toThrow(/disabled/)
+    restore(index)
+  }
+  rmSync(file(0))
+  expect(verify).toThrow(/disabled/)
+  restore(0)
+  const shared = join(source, 'shared')
+  linkSync(file(3), shared)
+  expect(verify).toThrow(/disabled/)
+  rmSync(shared)
+  rmSync(manifest)
+  expect(verify).toThrow(/disabled/)
+  json(manifest, { name: 'linked' })
+  expect(verify()).toMatch(/reusing completed install/)
+  rmSync(join(root, 'web'), { recursive: true })
+  symlinkSync(join(source, 'ui-tui'), join(root, 'web'), 'junction')
+  expect(verify).toThrow(/disabled/)
+  expect(readFileSync(receipt)).toEqual(before)
+  expect(readFileSync(spawned, 'utf8')).toBe('ci\n')
 }, 60000)
 
 test('native preparation cannot clean a redirected dependency root', async () => {

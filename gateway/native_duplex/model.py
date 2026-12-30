@@ -14,7 +14,7 @@ from .engine import Conversation
 from .floor import PAD
 from .listening import Listener
 from .render import Rendering, WaveQueue
-from .speech import FAST_BYTES, FRAME_BYTES
+from .speech import DEFAULT_RATE, FAST_BYTES, FRAME_BYTES, PLAY_BYTES, speech_rate
 from .synthesis import Talker, Vocoder
 from .voices import condition
 
@@ -76,13 +76,14 @@ class Model:
             lambda text: voice.encode(text, add_special_tokens=False).ids,
         )
 
-    def select_voice(self, name):
+    def select_voice(self, name, rate=DEFAULT_RATE):
         """The previous epoch has already drained on the rendering thread."""
         if self.conversation.active:
             raise RuntimeError("voice already active")
+        play_bytes = PLAY_BYTES if speech_rate(rate) == 1.0 else FAST_BYTES
         data = condition(self.root, name)
         self.conversation.talker.initialize(lambda speaker: speaker.condition(data))
-        self.conversation.play_bytes = FAST_BYTES
+        self.conversation.play_bytes = play_bytes
 
     def warm(self):
         """Capture fixed CUDA graphs with internal silence. Never open an input or output."""

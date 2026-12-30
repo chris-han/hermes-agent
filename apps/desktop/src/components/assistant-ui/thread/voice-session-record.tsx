@@ -12,15 +12,26 @@ function durationLabel(seconds: number) {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
 }
 
-function transcriptStatus(record: VoiceSessionRecord, zh: boolean) {
+const transcriptLabels = {
+  queued: ['Queued for transcription', '等待转写'],
+  transcribing: ['Transcribing in background', '后台转写中'],
+  completed: ['Transcription complete', '转写完成'],
+  disabled: ['Transcription disabled', '本次未启用转写'],
+  busy: ['Local transcription was busy', '本地转写繁忙，本次未转写'],
+  unavailable: ['Local transcription unavailable', '本地转写不可用'],
+  cancelled: ['Transcription cancelled', '转写已取消'],
+  failed: ['Transcription failed', '转写失败'],
+  partial: ['Partial transcription', '部分转写']
+} satisfies Record<VoiceSessionRecord['status'], [string, string]>
 
-  return record.status === 'disabled' ? (zh ? '本次未启用转写' : 'Transcription disabled')
-    : record.status === 'busy' ? (zh ? '本地转写繁忙，本次未转写' : 'Local transcription was busy')
-    : record.status === 'unavailable' ? (zh ? '本地转写不可用' : 'Local transcription unavailable')
-    : record.status === 'cancelled' ? (zh ? '转写已取消' : 'Transcription cancelled')
-      : record.status === 'failed' ? (zh ? '转写失败' : 'Transcription failed')
-        : record.partial || record.status === 'partial' ? (zh ? '部分转写' : 'Partial transcription')
-          : zh ? '转写完成' : 'Transcription complete'
+function transcriptStatus(record: VoiceSessionRecord, zh: boolean) {
+  if (record.status === 'completed' && !record.segments.length) {
+    return zh ? '未检测到语音' : 'No speech detected'
+  }
+
+  const status = record.status === 'completed' && record.partial ? 'partial' : record.status
+
+  return transcriptLabels[status][zh ? 1 : 0]
 }
 
 export function VoiceSessionRecordRow({ record }: { record: VoiceSessionRecord }) {
@@ -47,7 +58,7 @@ export function VoiceSessionRecordRow({ record }: { record: VoiceSessionRecord }
       </div>
       {open && <div className="mt-2 min-w-0 space-y-2" data-slot="native-voice-session-expanded">
         <p className="text-xs text-muted-foreground">{zh ? '独立转写，未保留原始录音' : 'Independent transcript · Original audio was not saved'}</p>
-        {record.segments.length === 0 && <p className="text-xs text-muted-foreground">{zh ? '没有可显示的语音片段' : 'No transcript segments available'}</p>}
+        {record.segments.length === 0 && record.status !== 'queued' && record.status !== 'transcribing' && <p className="text-xs text-muted-foreground">{zh ? '没有可显示的语音片段' : 'No transcript segments available'}</p>}
         <ol className="grid gap-3">
           {record.segments.map((part, index) => (
             <li className="min-w-0 whitespace-pre-wrap wrap-anywhere" key={`${part.offset_ms}-${part.channel}-${index}`}>

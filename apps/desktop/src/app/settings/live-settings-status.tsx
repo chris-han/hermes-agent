@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { getApiRequestConnection } from '@/api/client'
 import { Button } from '@/components/ui/button'
+import { SegmentedControl } from '@/components/ui/segmented-control'
 import { useI18n } from '@/i18n'
 import { nativeCopy } from '@/i18n/native-voice'
 import { type LiveCatalog, type NativeVoice, requestNativeVoices, type VoiceRoute } from '@/lib/native-voice-catalog'
@@ -10,7 +11,12 @@ import { nativeTransport } from '@/lib/native-voice-transport'
 import { $activeGatewayRoute, requestGatewayForAgent } from '@/store/gateway'
 import { $connection } from '@/store/session'
 
+import { LiveTranscriptionSettings } from './live-transcription-settings'
 import { ListRow } from './primitives'
+
+const defaultRate: LiveCatalog['rate'] = 1.2
+const rates = [1, defaultRate] as const
+const rateOptions = rates.map(rate => ({ id: String(rate), label: rate.toFixed(1) + '×' }))
 
 function selectionCopy(voice: NativeVoice, locale: string, zh: boolean) {
   if (voice.state !== 'available') { return { label: zh ? '选用' : 'Select', bytes: '' } }
@@ -23,7 +29,7 @@ function selectionCopy(voice: NativeVoice, locale: string, zh: boolean) {
 
 interface Pending {
   id: string
-  action: 'download' | 'preview' | 'select' | 'list'
+  action: 'download' | 'preview' | 'select' | 'list' | 'rate'
   percent?: number
 }
 
@@ -48,13 +54,29 @@ export function LiveSettingsStatus({ localVoice, scopeProfile }: { localVoice: b
   />
 }
 
+function voiceStatusText(locale: string, reason?: LiveCatalog['reason'], failed?: Pending['action']) {
+  const zh = locale.startsWith('zh')
+
+  if (failed === 'rate') { return zh ? '无法确认语速，请重新检查。' : 'Could not verify speech speed. Check again.' }
+
+  if (failed) { return zh ? '无法验证音色，请重新检查。' : 'Could not verify voices. Check again.' }
+
+  if (!reason) { return zh ? '正在检查' : 'Checking' }
+
+  if (reason === 'idle') { return zh ? '尚未启动' : 'Not started' }
+
+  if (reason === 'unavailable') { return zh ? '所选音色不可用' : 'Selected voice unavailable' }
+
+  return nativeCopy(locale).reason[reason]
+}
+
 function VoiceChoices({ route }: { route: VoiceRoute }) {
   const { profile, endpoint, connectionId, locale } = route
   const copy = nativeCopy(locale)
   const zh = locale.startsWith('zh')
   const [catalog, setCatalog] = useState<LiveCatalog>()
   const [pending, setPending] = useState<Pending>()
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<Pending['action']>()
   const controller = useRef<AbortController | null>(null)
 
   const cancelRequest = useCallback(() => {
@@ -74,7 +96,7 @@ function VoiceChoices({ route }: { route: VoiceRoute }) {
     const { signal } = task
     const target = { profile, endpoint, connectionId, locale }
     setPending({ id, action })
-    setFailed(false)
+    setFailed(undefined)
 
     try {
       if (action === 'preview') {
@@ -89,7 +111,13 @@ function VoiceChoices({ route }: { route: VoiceRoute }) {
         })
       }
 
-      if (action !== 'list') {
+      const rate = action === 'rate' ? rates.find(value => String(value) === id) : undefined
+
+      if (action === 'rate') {
+        if (!rate) { throw new Error('Unsupported speech speed') }
+        await requestGatewayForAgent(connectionId, profile, 'config.set',
+          { key: 'voice.local_duplex_rate', value: rate }, 10000, signal)
+      } else if (action !== 'list') {
         signal.throwIfAborted()
         setPending({ id, action: 'select' })
         await requestGatewayForAgent(connectionId, profile, 'config.set', { key: 'voice.local_duplex_voice', value: id }, 10000, signal)
@@ -98,12 +126,14 @@ function VoiceChoices({ route }: { route: VoiceRoute }) {
       signal.throwIfAborted()
       const next = await requestNativeVoices(target, 'list', '', signal)
 
-      if (!next || (action !== 'list' && next.selected !== id)) { throw new Error('Voice not selected') }
+      if (!next || (action === 'rate' ? next.rate !== rate : action !== 'list' && next.selected !== id)) {
+        throw new Error('Live selection not confirmed')
+      }
 
       if (!signal.aborted) { setCatalog(next) }
     } catch {
       if (!signal.aborted) {
-        setFailed(true)
+        setFailed(action)
         setCatalog(undefined)
       }
     } finally {
@@ -132,18 +162,30 @@ function VoiceChoices({ route }: { route: VoiceRoute }) {
   }, [perform, stop, cancelRequest])
 
   const reason = catalog?.reason
-
-  const status = failed ? (zh ? '无法验证音色，请重新检查。' : 'Could not verify voices. Check again.')
-    : !reason ? (zh ? '正在检查' : 'Checking')
-      : reason === 'idle' ? (zh ? '尚未启动' : 'Not started')
-        : reason === 'unavailable' ? (zh ? '所选音色不可用' : 'Selected voice unavailable')
-          : copy.reason[reason]
+  const status = voiceStatusText(locale, reason, failed)
 
   const state: Record<NativeVoice['state'], string> = zh
     ? { available: '可从离线分发包下载', bundled: '内置默认', installed: '已安装', unavailable: '不可用' }
     : { available: 'Offline pack available', bundled: 'Bundled default', installed: 'Installed', unavailable: 'Unavailable' }
 
   return <>
+    <LiveTranscriptionSettings route={route} />
+    {catalog && <ListRow
+      action={<>
+        <div aria-label={zh ? '语速' : 'Speech speed'} role="group">
+          <SegmentedControl disabled={Boolean(pending)} onChange={id => {
+            if (id !== String(catalog.rate)) { void perform('rate', id) }
+          }} options={rateOptions} value={String(catalog.rate)} />
+        </div>
+        <Button disabled={Boolean(pending) || catalog.rate === defaultRate}
+          onClick={() => void perform('rate', String(defaultRate))} size="sm" type="button" variant="ghost">
+          {zh ? '恢复为 1.2×' : 'Reset to 1.2×'}
+        </Button>
+      </>}
+      description={zh ? '用于试听和下一次 Live 会话。' : 'Applies to previews and your next Live session.'}
+      id="setting-field-voice.local_duplex_rate"
+      title={zh ? '语速' : 'Speech speed'}
+    />}
     <ListRow
       action={<Button disabled={Boolean(pending)} onClick={() => void perform('list')} size="sm" type="button" variant="outline">
         {zh ? '重新检查' : 'Check again'}
@@ -154,7 +196,8 @@ function VoiceChoices({ route }: { route: VoiceRoute }) {
       hint={<span className={reason === 'ready' ? 'text-muted-foreground' : 'text-amber-700 dark:text-amber-400'} role="status">
         {zh ? '上次检查 · ' : 'Last check · '}{status}
       </span>}
-      title={copy.engine + ' · 1.2×'}
+      id="setting-field-voice.local_duplex_voice"
+      title={copy.engine}
     />
     {catalog?.voices.map(voice => {
       const selected = catalog.selected === voice.id && (voice.state === 'bundled' || voice.state === 'installed')

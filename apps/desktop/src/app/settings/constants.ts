@@ -2,7 +2,6 @@ import { REASONING_EFFORTS } from '@hermes/shared'
 
 import { LOCALE_VOICE_DEFAULTS } from '@/i18n/voice-defaults'
 import {
-  AudioLines,
   Box,
   Brain,
   Globe,
@@ -834,14 +833,9 @@ export const SECTIONS: DesktopConfigSection[] = [
       'stt.elevenlabs.tag_audio_events',
       'stt.elevenlabs.diarize',
       'voice.max_recording_seconds',
-      'voice.client_direct'
+      'voice.client_direct',
+      ...LIVE_FIELDS
     ]
-  },
-  {
-    id: 'live',
-    label: 'Live',
-    icon: AudioLines,
-    keys: [...LIVE_FIELDS]
   },
   {
     id: 'advanced',

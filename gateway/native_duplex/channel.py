@@ -61,7 +61,7 @@ def exchange_frame(state, request, pcm):
     call = state.conversation
     if op == "start" and state.epoch is None:
         identity = {key: request[key] for key in ("persona", "backend") if request.get(key)}
-        state.select_voice(request["voice"])
+        state.select_voice(request["voice"], request["rate"])
         call.start(request["language"], request["history"], **identity)
         state.epoch = epoch
         return {"op": "started", "epoch": epoch}, b""

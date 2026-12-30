@@ -14,6 +14,7 @@ from .assets import MODEL_ID, Catalog
 from .memory_trace import FirstAudio, MemoryTrace
 from .process import ModelLock, NativeProcess
 from .resources import MAX_SAMPLE_GAP, Guard, resource_values
+from .settings import selected_rate
 from .voices import DEFAULT
 from .warmup_evidence import WarmupEvidence
 
@@ -27,7 +28,10 @@ class VoiceService:
     """Passive watchers see availability. Only explicit start grants one active lease."""
 
     def __init__(self, runner, root: Path):
+        from .post_queue import PostQueue
+
         self.runner, self.root = runner, root
+        self.transcriptions = PostQueue()
         self.watchers = set()
         self.passive = set()
         self.preparation = "inventory"
@@ -95,6 +99,8 @@ class VoiceService:
                 and self.sample is not None)
 
     async def start(self, client, epoch, language, history, *, persona="", backend="", voice=DEFAULT):
+        # Capture the bound profile's rate for one epoch before taking the lease.
+        rate = await asyncio.to_thread(selected_rate)
         if client in self.passive or self.status(client) != "ready" or self.lease is not None:
             return False
         self.lease, self.epoch = client, epoch
@@ -103,7 +109,8 @@ class VoiceService:
             identity = {"persona": persona} if persona else {}
             if backend:
                 identity["backend"] = backend
-            answer, data = await self.call(client, "start", language=language, history=history, voice=voice, **identity)
+            answer, data = await self.call(client, "start", language=language, history=history,
+                                           voice=voice, rate=rate, **identity)
             if data or answer["op"] != "started":
                 raise ValueError("native session did not start")
             return True
@@ -229,6 +236,7 @@ class VoiceService:
     async def close(self):
         self.closed = True
         self.wake.set()
+        await self.transcriptions.close()
         if self.task:
             await asyncio.shield(self.task)
 

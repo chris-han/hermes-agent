@@ -14,7 +14,7 @@ import {
   settingSearchTargets
 } from './settings-manifest'
 import { settingsSearchTargetQuery } from './settings-search'
-import { resolveSettingsSubpage, settingsSubpages } from './subpages'
+import { resolveSettingsSubpage, settingsSubpageLabel, settingsSubpages } from './subpages'
 import type { SettingsView } from './types'
 
 const views: SettingsView[] = [
@@ -23,6 +23,23 @@ const views: SettingsView[] = [
 ]
 
 describe('settings subpage routing', () => {
+  it('gives Live one Voice child and routes old links and search hits to the same mounted page', () => {
+    expect(SECTIONS.some(section => section.id === 'live')).toBe(false)
+    expect(settingsSubpages('config:voice').map(page => page.id))
+      .toEqual(['conversation', 'transcription', 'speech', 'live'])
+
+    for (const field of ['voice.voice_chat_mode', 'voice.gpt_live.instructions', 'voice.local_duplex_rate',
+      'voice.local_duplex_voice', 'stt.post_model', 'stt.post_session']) {
+      const query = new URLSearchParams(settingsSearchTargetQuery({ view: 'config:voice', field }))
+      expect(query.get('page')).toBe('live')
+      query.set('page', 'conversation')
+      expect(resolveSettingsSubpage('config:voice', query)).toBe('live')
+    }
+
+    expect(configSubpageForField('voice', 'stt.provider')).toBe('transcription')
+    expect(configSubpageForField('voice', 'tts.provider')).toBe('speech')
+  })
+
   it('opens the first ordered child for parents and keeps explicit child destinations', () => {
     for (const view of views) {
       const pages = settingsSubpages(view)
@@ -38,7 +55,13 @@ describe('settings subpage routing', () => {
         expect(resolveSettingsSubpage(view, new URLSearchParams({ page: page.id }))).toBe(page.id)
 
         for (const locale of Object.values(TRANSLATIONS)) {
-          expect(locale.settings.subpages[page.labelKey]).toBeTruthy()
+          const label = settingsSubpageLabel(page, locale.settings)
+
+          expect(label).toBeTruthy()
+
+          if (page.labelKey === 'voiceLive') {
+            expect(label).toBe('Live')
+          }
         }
       }
     }

@@ -88,6 +88,27 @@ class Chat:
                 for member in live.subscribers.values())):
             raise PermissionError("no matching active chat")
 
+    def ended_history(self):
+        """A successful End may finish only this local actor's scoped record."""
+        from types import SimpleNamespace
+
+        self.verify()
+        owner, actor, ref = self.owner, self.actor, self.ref
+        instance, term = self.instance, self.term
+        live = owner.sessions[ref.session_id]
+
+        def verify():
+            if (owner.sessions.get(ref.session_id) is not live or owner.instance_id != instance
+                    or owner.epoch != term or owner.retiring or owner.retired or owner.runner._draining
+                    or not live.source or live.source.platform != Platform.LOCAL
+                    or live.source.user_id != actor.subject):
+                raise PermissionError("retired Live record owner")
+            for capability in ("session:read", "session:submit"):
+                owner.authorize(actor, ref, capability)
+
+        verify()
+        return DialogueHistory(SimpleNamespace(owner=owner, actor=actor, ref=ref, term=term, verify=verify))
+
     def history(self):
         from gateway.session_local_recovery import local_history
 

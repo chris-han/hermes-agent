@@ -10,6 +10,23 @@ from contextlib import ExitStack
 from . import voices
 from .assets import MODEL_ID, model_root
 from .preflight import verify_preflight
+from .speech import DEFAULT_RATE, speech_rate
+
+
+def selected_rate():
+    from tools.voice_live import _voice_section
+
+    return speech_rate(_voice_section().get("local_duplex_rate", DEFAULT_RATE))
+
+
+def _preview(name, language):
+    clip = voices.preview(name, language)
+    rate = selected_rate()
+    if rate == DEFAULT_RATE:
+        return clip
+    from .tempo import preview_pcm
+
+    return preview_pcm(clip, rate)
 
 
 def selected():
@@ -43,7 +60,7 @@ def _snapshot(root, language):
             "style": item.style_zh if language == "zh" else item.style_en,
             "bytes": voices.TENSOR_BYTES, "preview": clip is not None,
         })
-    return selected(), options
+    return selected(), options, selected_rate()
 
 
 async def _download(ws, name, root, epoch, verify, send):
@@ -108,7 +125,7 @@ async def serve_catalog(runner, ws, connection, hello):
     verify()
     language = "zh" if scope["locale"].lower().startswith("zh") else "en"
     if action == "preview":
-        clip = await asyncio.to_thread(voices.preview, name, language)
+        clip = await asyncio.to_thread(_preview, name, language)
         await send("voice.preview", size=len(clip), sha256=hashlib.sha256(clip).hexdigest())
         verify()
         await ws.send_bytes(clip)
@@ -128,9 +145,9 @@ async def serve_catalog(runner, ws, connection, hello):
     if action == "download":
         await _download(ws, name, root, scope["epoch"], verify, send)
         return
-    choice, options = await asyncio.to_thread(_snapshot, root, language)
+    choice, options, rate = await asyncio.to_thread(_snapshot, root, language)
     service = getattr(runner, "_native_voice", None)
     reason = service.readiness() if service is not None and service.root == root else "idle"
     if not any(v["id"] == choice and v["state"] in ("bundled", "installed") for v in options):
         reason = "unavailable"
-    await send("voice.catalog.status", reason=reason, selected=choice, voices=options)
+    await send("voice.catalog.status", reason=reason, selected=choice, voices=options, rate=rate)

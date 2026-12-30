@@ -65,7 +65,7 @@ import { ListRow, ListRowSkeleton, Pill, SectionHeading, SectionHeadingSkeleton 
 import { SearchableSelect } from './searchable-select'
 import { modelSearchSource } from './settings-search'
 import { dismissStaleAux, readStaleAuxDismissal, staleAuxFingerprint } from './stale-aux-dismissal'
-import { type TranscriptionChoice, TranscriptionModelRow } from './transcription-model-row'
+import { type TranscriptionChoice, TranscriptionModelRow, transcriptionPatch } from './transcription-model-row'
 
 // Skeleton mirror of the Model settings DOM so the page keeps its shape while
 // the provider/model catalog loads, instead of collapsing to a centered
@@ -327,12 +327,6 @@ function profileDefaults(config: Record<string, unknown>) {
   const speedValue: SpeedTier = fastOn ? 'fast' : tier === 'ultrafast' ? 'ultrafast' : 'normal'
 
   return { effortValue, fastOn, speedValue }
-}
-
-function transcriptionPatch(value: TranscriptionChoice) {
-  return typeof value === 'boolean'
-    ? { stt: { post_session: value } }
-    : { stt: { provider: value.provider, [value.provider]: { model: value.model } } }
 }
 
 export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: ModelSettingsProps) {
@@ -792,9 +786,15 @@ export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: Mod
     const epoch = profileEpoch.current
     const patch = transcriptionPatch(value)
     setApplying(true)
+
     try {
-      await saveHermesConfig(patch, writeScope ?? scopeProfile)
+      const result = await saveHermesConfig(patch, writeScope ?? scopeProfile)
+
+      if (!result.ok) { throw new Error(m.defaultsFailed) }
+
+      if (profileEpoch.current !== epoch) { return }
       const fresh = await getAuxiliaryModels(scopeProfile)
+
       if (profileEpoch.current === epoch) {
         setAuxiliary(fresh)
         void invalidateHermesConfig(scopeProfile)

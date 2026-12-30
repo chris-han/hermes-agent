@@ -35,7 +35,9 @@ def service(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_watchers_share_readiness_but_not_capture_or_release_rights(tmp_path):
+async def test_watchers_share_readiness_but_not_capture_or_release_rights(tmp_path, monkeypatch):
+    options = {}
+    monkeypatch.setattr("tools.voice_live._voice_section", lambda: options)
     live = service(tmp_path)
     a, b = object(), object()
     live.watchers.update((a, b))
@@ -44,6 +46,7 @@ async def test_watchers_share_readiness_but_not_capture_or_release_rights(tmp_pa
     assert await live.start(a, "one", "zh", "一", backend="team/selected")
     assert live.worker.calls[0][0]["backend"] == "team/selected"
     assert live.worker.calls[0][0]["voice"] == "clara"
+    assert live.worker.calls[0][0]["rate"] == 1.2
     assert live.status(b) == "busy"
     assert not await live.start(b, "two", "en", "")
     await live.end(b)
@@ -53,8 +56,10 @@ async def test_watchers_share_readiness_but_not_capture_or_release_rights(tmp_pa
     await live.end(a)
     assert [m["op"] for m, _ in live.worker.calls] == ["start", "end"]
     assert live.status(b) == "ready"
+    options["local_duplex_rate"] = 1.0
     assert await live.start(b, "two", "en", "", voice="adrian")
     assert live.worker.calls[-1][0]["voice"] == "adrian"
+    assert live.worker.calls[-1][0]["rate"] == 1.0
     with pytest.raises(PermissionError):
         await live.call(a, "abort")
     assert live.worker.calls[-1][0]["epoch"] == "two"
