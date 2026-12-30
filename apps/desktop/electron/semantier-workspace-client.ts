@@ -1,6 +1,5 @@
 import { agentSitrepAction, requireAgentSitrepCompletion } from '../../shared/src/workspace-session'
 
-import { normalizeTenderWorkbenchBody, normalizeTenderWorkbenchCreate, normalizeTenderWorkbenchOperation } from './semantier-tender-workbench-transport'
 import { readAccountJson, workspaceAuthRequests } from './semantier-workspace-auth'
 import { matchesWechatSetup, wechatInstall } from './wechat-setup-check'
 
@@ -448,16 +447,6 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
   }
 
   return {
-    async tenderWorkbenchCreate(scope:WorkspaceScope,label:string,requestIdentity:string) {
-      const body=normalizeTenderWorkbenchCreate(label,requestIdentity)
-      return request('/api/sessions',body,'POST',undefined,scope,undefined,undefined,true)
-    },
-    async tenderWorkbenchOperation(path:string,method:string,scope:WorkspaceScope,session?:string,body?:Record<string,unknown>,signal?:AbortSignal) {
-      const selected=normalizeTenderWorkbenchOperation(path,method,session)
-      const payload=normalizeTenderWorkbenchBody(selected,body)
-      const response = await request(selected.path,payload.json,method,signal,scope,selected.session,undefined,true,payload.multipart)
-      return {response,binary:selected.binary}
-    },
     async applicationInventory(scope: WorkspaceScope) {
       const response = await request('/api/plugins?owner=renderer', undefined, 'GET', undefined, scope)
       return response.json()
@@ -692,19 +681,6 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     },
     async maDueDiligence(scope: WorkspaceScope, command: Record<string, unknown>) {
       return (await request('/api/semantier-proxy/api/plugins/ma_due_diligence/v1', command, 'POST', undefined, scope)).json()
-    },
-    async tender(path: string, scope: WorkspaceScope, workbenchSession?: string, body?: Record<string, unknown>) {
-      const url = new URL(path, base)
-
-      if (path === '/api/scheduled-work' && !workbenchSession && body === undefined) {
-        return request(path, undefined, 'GET', undefined, scope)
-      }
-
-      if (url.origin !== base.origin || (url.pathname !== '/api/sessions' && !url.pathname.startsWith('/api/tender-review/'))) {
-        throw new Error('Unsupported Tender Workspace request.')
-      }
-
-      return request('/api/semantier-proxy' + url.pathname + url.search, body, 'POST', undefined, scope, workbenchSession)
     },
     async wingmanCapability(scope: WorkspaceScope, enabled?: boolean): Promise<WingmanCapability> {
       return (await request('/api/winman/capability', enabled === undefined ? undefined : { enabled },

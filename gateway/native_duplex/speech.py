@@ -9,11 +9,12 @@ from typing import Callable, Iterator
 
 FRAME_BYTES = 1280 * 2  # 80 ms at 16 kHz, mono, signed little-endian PCM.
 PLAY_BYTES = 7680 * 2  # 160 ms at 48 kHz.
+FAST_BYTES = 6400 * 2  # Exactly 5/6 of one patch, at the same rate.
 ACOUSTIC_END = 151671
 # Internal worker-only marker: wait for more local text, not a PCM block.
 WAIT = object()
 _CONTROL = re.compile(r"<\s*(?:\||/?(?:tool(?:_call|_response)?|function|parameter|agent_event|think)\b)", re.IGNORECASE)
-_BOUNDARY = re.compile(r"[。！？；.!?;](?:[”’\"]|\s)*")
+_BOUNDARY = re.compile(r"(?:[。！？；!?;]|\.(?!\d))(?:[”’\"]|\s)*")
 
 
 def trusted_text(value: object) -> str:
@@ -126,6 +127,37 @@ class SpeechChunk:
     tokens: tuple[int, ...]
 
 
+_CLAUSE = re.compile(r"(?:[，：]|[,:](?!\d))\s*")
+_PHRASE_TOKENS = 22
+
+
+def _phrase_length(text, encode):
+    """Limit repeated acoustic history transfers, preferring complete sentences."""
+    nearby = []
+    for pattern in (_BOUNDARY, _CLAUSE):
+        best = 0
+        for match in pattern.finditer(text):
+            end = match.end()
+            count = len(encode(text[:end]))
+            if count > _PHRASE_TOKENS:
+                # Allow a little extra context to keep a phrase intact.
+                if count <= 28:
+                    nearby.append(end)
+                break
+            best = end
+        if best:
+            return best
+    if nearby:
+        return min(nearby)
+    limit = min(48, len(text))
+    while limit and len(encode(text[:limit])) > _PHRASE_TOKENS:
+        limit -= 1
+    if not limit:
+        raise ValueError("unencodable voice text")
+    split = text.rfind(" ", 0, limit)
+    return split + 1 if split > limit // 2 else limit
+
+
 def speech_chunks(
     text: str, encode: Callable[[str], list[int]], *, language: str | None = None
 ) -> Iterator[SpeechChunk]:
@@ -137,18 +169,8 @@ def speech_chunks(
     while rest:
         ids = encode(rest)
         limit = len(rest)
-        if len(ids) > 48:
-            ends = [m.end() for m in _BOUNDARY.finditer(rest)]
-            limit = next((n for n in reversed(ends) if len(encode(rest[:n])) <= 48), 0)
-            if not limit:
-                limit = min(48, len(rest))
-                while limit and len(encode(rest[:limit])) > 48:
-                    limit -= 1
-                if not limit:
-                    raise ValueError("unencodable voice text")
-                split = rest.rfind(" ", 0, limit)
-                if split > limit // 2:
-                    limit = split + 1
+        if len(ids) > _PHRASE_TOKENS:
+            limit = _phrase_length(rest, encode)
             ids = encode(rest[:limit])
         if not ids or any(type(i) is not int or not 0 <= i < 151643 for i in ids):
             raise ValueError("reserved or invalid speech token")
@@ -157,10 +179,22 @@ def speech_chunks(
     yield from result
 
 
+def next_patch(index, play_bytes):
+    """Express the delivery clock in 80 ms microphone ticks without drift."""
+    if play_bytes == PLAY_BYTES:
+        return 1 if index == 1 else 2
+    if play_bytes == FAST_BYTES:
+        return 1 if index % 3 == 1 else 2
+    raise ValueError("invalid voice rate")
+
+
 class SpeechQueue:
     """Single-loop playback fence. Cancellation discards all buffered blocks for this reply."""
 
-    def __init__(self) -> None:
+    def __init__(self, play_bytes=PLAY_BYTES) -> None:
+        if play_bytes not in (PLAY_BYTES, FAST_BYTES):
+            raise ValueError("invalid voice rate")
+        self.play_bytes = play_bytes
         self.generation = 0
         self._next = 0
         self._active = False
@@ -180,7 +214,7 @@ class SpeechQueue:
     def push(self, generation: int, index: int, pcm: bytes) -> bool:
         if not self._active or generation != self.generation:
             return False
-        if index != self._next or len(pcm) != PLAY_BYTES:
+        if index != self._next or len(pcm) != self.play_bytes:
             raise ValueError("out of order or malformed PCM block")
         if len(self._ready) >= 2:
             raise BufferError("playback lag")

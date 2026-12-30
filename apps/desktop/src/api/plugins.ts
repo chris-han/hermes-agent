@@ -108,13 +108,7 @@ export async function pluginRest<T>(
       return value as T
     }
 
-    if (pluginId !== 'tender_journey' || !workspace || !scope || opts.upload) {
-      throw new Error('The active browser host does not support this plugin operation.')
-    }
-
-    const { browserTenderOperation } = await import('./browser-tender')
-
-    return browserTenderOperation(address, opts, scope, () => workspace.identity(window.location.origin)) as Promise<T>
+    throw new Error('The active browser host does not support this plugin operation.')
   }
 
   return hermesApi<T>({

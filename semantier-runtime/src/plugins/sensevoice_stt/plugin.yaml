@@ -1,5 +1,5 @@
 name: sensevoice_stt
-version: 0.2.0
+version: 0.2.1
 description: Pinned SenseVoice Small INT8 CPU transcription for local and managed Hermes.
 author: Semantier
 platforms: [windows, linux, macos]

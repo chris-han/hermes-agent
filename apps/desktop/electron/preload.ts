@@ -360,10 +360,6 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     managedDeviceRevoke: (origin, scope, deviceId) => ipcRenderer.invoke('hermes:workspace:managed-device-revoke', origin, scope, deviceId),
     identity: origin => ipcRenderer.invoke('hermes:workspace:identity', origin),
     maDueDiligence: (origin, scope, command) => ipcRenderer.invoke('hermes:workspace:ma-due-diligence', origin, scope, command),
-    tenderReview: (origin, path, method, body) => ipcRenderer.invoke('hermes:workspace:tender-review', origin, path, method, body),
-    cancelTenderWorkbenchOperation: requestId => ipcRenderer.invoke('hermes:workspace:tender-workbench-operation-cancel',requestId),
-    tenderWorkbenchCreate: (origin,scope,label,requestIdentity) => ipcRenderer.invoke('hermes:workspace:tender-workbench-create',origin,scope,label,requestIdentity),
-    tenderWorkbenchOperation: (origin,scope,path,method,requestId,session,body) => ipcRenderer.invoke('hermes:workspace:tender-workbench-operation',origin,scope,path,method,requestId,session,body),
     logout: origin => ipcRenderer.invoke('hermes:workspace:logout', origin),
     passwordLogin: (origin, login, password) => ipcRenderer.invoke('hermes:workspace:password-login', origin, login, password),
     passwordRegister: (origin, login, password, confirmation, preference) =>

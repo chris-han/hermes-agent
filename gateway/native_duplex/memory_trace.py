@@ -9,7 +9,8 @@ from time import monotonic
 from utils import atomic_json_write
 
 from .assets import MODEL_ID
-from .warmup_evidence import _MAX_GAP_MS, resource_values, update_extrema
+from .resources import resource_values
+from .warmup_evidence import _MAX_GAP_MS, update_extrema
 
 _LIMIT = 600
 _PHASES = frozenset({

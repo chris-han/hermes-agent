@@ -1,0 +1,9 @@
+AmphionLive
+Copyright (c) 2026 AmphionLive contributors
+
+Source 81cb554eac734f47f0b5236f49af46a12a375551
+https://github.com/AmphionTeam/AmphionLive
+
+Semantier derived conditional tensors from the official speaker references
+and generated 1.2x same-model previews. The original upstream weights and
+voice reference recordings are not included in the Windows package.

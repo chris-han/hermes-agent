@@ -4,6 +4,7 @@ import { FREE_INPUT_KEYS, SECTIONS } from './constants'
 import { voiceProviderKeys } from './voice-provider-fields'
 
 const voiceKeys = SECTIONS.find(s => s.id === 'voice')?.keys ?? []
+const liveKeys = SECTIONS.find(s => s.id === 'live')?.keys ?? []
 
 describe('voiceProviderKeys', () => {
   it('covers every built-in TTS provider the Capabilities picker offers', () => {
@@ -33,12 +34,11 @@ describe('voiceProviderKeys', () => {
 })
 
 describe('voice field option coverage', () => {
-  it('every free-input voice key that lives in the Voice section has suggestions or is intentionally bare', () => {
-    // Free-input keys don't *require* ENUM_OPTIONS (an empty datalist is
-    // fine), but any that do declare options must be actual Voice-section
-    // fields — a typo'd key here would silently do nothing.
+  it('puts every free-input voice field in exactly its owning settings section', () => {
     for (const key of FREE_INPUT_KEYS) {
-      expect(voiceKeys, key).toContain(key)
+      const live = key.startsWith('voice.gpt_live.')
+      expect(live ? liveKeys : voiceKeys, key).toContain(key)
+      expect(live ? voiceKeys : liveKeys, key).not.toContain(key)
     }
   })
 })

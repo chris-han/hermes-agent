@@ -19,3 +19,9 @@ a time, replaces it on home/asset identity changes and serializes decoding.
 Non-16kHz-mono input requires the existing ffmpeg executable and governed scratch
 boundary; direct 16kHz mono float WAV input bypasses conversion. Standard Hermes
 upload validation remains in force. Default/local Whisper remains selectable.
+
+Version 0.2.1 additionally accepts bounded in-memory mono16kHz signed little-endian
+PCM for native post-session transcription, only when explicitly selected by the
+canonical STT route. It uses the same pinned local CPU recognizer without an
+original audio file, network transfer, or live ASR dependency. The managed host
+must prove the restored provider owner and exact source before enabling this route.

@@ -1,4 +1,4 @@
-"""The same admission and stop lines apply to every Windows model lease."""
+"""Each Windows model lease uses only its measured admission and stop lines."""
 from dataclasses import replace
 
 import pytest
@@ -72,6 +72,8 @@ def test_only_a_confirmed_exit_of_a_previously_ready_job_can_rearm_after_health_
         assert g.observe(OK, live=False, now=when+1) == "offline"
         assert g.observe(OK, live=False, now=when+2) == "offline"
         assert g.observe(OK, live=False, now=when+3) == "offline"
+        for second in range(4, pause):
+            assert g.observe(OK, live=False, now=when + second) == "offline"
         assert not g.observe(OK, live=False, now=when+pause)
         assert not g.observe(OK, live=True, now=when+pause+1)
     g.failed("offline", now=130, retired_ready_job=True)
@@ -218,3 +220,61 @@ def test_first_live_read_does_not_reclassify_the_two_checkpoint_load_samples():
     for i, sample in enumerate(trace):
         result = guard.observe(replace(sample, gpu=97), live=True, warming=i < 2, now=i)
     assert result == "pressure"
+
+
+@pytest.mark.parametrize("field,invalid", [
+    ("available", float("nan")), ("gpu", -1), ("gpu", 101), ("resident", True),
+    ("vram", float("inf")), ("disk", "35840"), ("pages_out", -1),
+])
+def test_unusable_metrics_erase_readiness_even_after_a_previous_pass(field, invalid):
+    guard = Guard()
+    for at in range(3):
+        guard.observe(OK, live=False, now=at)
+    assert guard.observe(replace(OK, **{field: invalid}), live=False, now=3) == "device"
+    assert not guard.window and not guard.healthy
+    for at in (4, 5):
+        assert guard.observe(OK, live=False, now=at)
+    assert not guard.observe(OK, live=False, now=6)
+
+
+def test_cold_health_window_cannot_bridge_a_sampling_gap():
+    guard = Guard()
+    for at in (0, 1, 5, 6):
+        assert guard.observe(OK, live=False, now=at)
+    assert not guard.observe(OK, live=False, now=7)
+    assert guard.observe(OK, live=False, now=6) == "device"
+    assert guard.observe(OK, live=True, now=float("nan")) == "device"
+
+
+MEASURED_GPU = ("NVIDIA GeForce RTX 4080 Laptop GPU", "616.92", 12282)
+
+
+@pytest.mark.parametrize("gpu", [
+    None,
+    ("another device", "616.92", 12282),
+    (MEASURED_GPU[0], "another driver", 12282),
+    (MEASURED_GPU[0], "616.92", 12281),
+])
+def test_unmeasured_hardware_cannot_reuse_smaller_allowance(gpu):
+    g = Guard()
+    g.restart_observations(MEASURED_GPU)
+    g.restart_observations(gpu)
+    assert g.observe(replace(OK, vram=10239), live=False, now=1) == "vram"
+    assert g.observe(replace(OK, vram=1535), live=True, now=2) == "vram"
+
+
+def test_current_profile_covers_measured_high_water_and_retires_on_external_pressure():
+    g = Guard()
+    g.restart_observations(MEASURED_GPU)
+    cold = replace(OK, vram=9312)
+    assert g.observe(replace(cold, vram=9311), live=False, now=0) == "vram"
+    assert [g.observe(cold, live=False, now=i) for i in (1, 2, 3)] == ["vram", "vram", ""]
+    for i, loss in enumerate((7635, 7904, 7773, 8032)):
+        assert not g.observe(replace(cold, vram=cold.vram - loss), live=True, now=4+i, warming=i == 0)
+    assert g.observe(replace(cold, vram=1279), live=True, now=8) == "vram"
+    assert g.observe(replace(cold, vram=9337-8431), live=True, now=9) == "vram"
+    g.failed("vram", now=9)
+    g.restart_observations(MEASURED_GPU)
+    assert [g.observe(cold, live=False, now=i) for i in (10, 11, 12)] == ["vram", "vram", ""]
+    assert [g.observe(replace(OK, vram=v, gpu=100), live=True, now=13+i)
+            for i, v in enumerate((1710, 1610, 1410))] == ["", "", "pressure"]

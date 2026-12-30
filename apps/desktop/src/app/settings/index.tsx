@@ -56,6 +56,7 @@ import { FileSyncSettings } from './file-sync-settings'
 import { GatewaySettings } from './gateway-settings'
 import { KeybindSettings } from './keybind-settings'
 import { KEYS_VIEWS, KeysSettings, type KeysView } from './keys-settings'
+import { legacyLiveSettingsSearch } from './live-settings-contract'
 import { movedSettingsTabRedirect } from './moved-tabs'
 import { NotificationsSettings } from './notifications-settings'
 import {
@@ -95,7 +96,7 @@ const WORKSPACE_SETTINGS_VIEWS = [...SETTINGS_VIEWS, 'organization'] as const
 
 const SETTINGS_NAV_ORDER = [
   'vault', 'organization', 'providers', 'config:model', 'billing',
-  'agent-configuration', 'config:workspace', 'file-sync', 'sessions', 'config:chat', 'config:memory', 'config:voice',
+  'agent-configuration', 'config:workspace', 'file-sync', 'sessions', 'config:chat', 'config:memory', 'config:voice', 'config:live',
   'config:appearance', 'notifications', 'keybinds',
   'config:safety', 'config:browser', 'gateway', 'keys', 'config:advanced', 'plugins'
 ]
@@ -118,6 +119,16 @@ const SUBPAGE_VIEWS: Partial<Record<SettingsViewId, ComponentType<{ subpage?: st
   gateway: GatewaySettings,
   keybinds: KeybindSettings,
   notifications: NotificationsSettings
+}
+
+function settingsRedirect(search: string, subpage?: string) {
+  const live = legacyLiveSettingsSearch(search)
+  if (live) { return live }
+  const params = new URLSearchParams(search)
+  if (!subpage || subpage === params.get('page')) { return null }
+  params.set('page', subpage)
+
+  return '?' + params.toString()
 }
 
 export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: SettingsPageProps) {
@@ -148,14 +159,8 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
 
   useEffect(() => recordFeatureUse(settingsArea(activeView)), [activeView])
   const params = new URLSearchParams(search)
-  const requestedSubpage = params.get('page')
   const subpage = resolveSettingsSubpage(activeView, params)
-  const needsSubpageRedirect = Boolean(subpage && subpage !== requestedSubpage)
-  const subpageSearch = new URLSearchParams(search)
-
-  if (subpage) {
-    subpageSearch.set('page', subpage)
-  }
+  const redirectSearch = settingsRedirect(search, subpage)
 
   const openSettingsPage = useCallback(
     (view: SettingsViewId, page?: string) => {
@@ -613,8 +618,8 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
         <OverlayMain className="px-0 pb-0">
           <SettingsBreadcrumbContext.Provider value>
             {activeGroup && <SettingsSubpageHeader child={activeChild} group={activeGroup} />}
-            {needsSubpageRedirect ? (
-              <Navigate replace to={{ hash, pathname, search: `?${subpageSearch}` }} />
+            {redirectSearch ? (
+              <Navigate replace to={{ hash, pathname, search: redirectSearch }} />
             ) : (
               activeSettingsContent
             )}

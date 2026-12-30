@@ -34,6 +34,7 @@ import { fileURLToPath, pathToFileURL } from 'url'
 import tailwindcss from '@tailwindcss/vite'
 
 import { withCompilerCache } from './scripts/compiler-cache.mjs'
+import { assertRendererClosure } from './scripts/renderer-closure.mjs'
 import { createWorkspaceSourceMatcher } from './scripts/workspace-source.mjs'
 
 // The runner loads this as ESM without the default bundler's CJS globals.
@@ -77,6 +78,7 @@ const reactDomDir = path.dirname(requireFromApp.resolve('react-dom/package.json'
 const runtimePluginEntries = {
   '@hermes/plugin-sdk': 'src/sdk/plugin-sdk-entry.ts',
   react: 'src/sdk/react-entry.ts',
+  'react-dom': 'src/sdk/react-dom-entry.ts',
   'react/jsx-runtime': 'src/sdk/react-jsx-runtime-entry.ts',
   'react/jsx-dev-runtime': 'src/sdk/react-jsx-dev-runtime-entry.ts'
 } as const
@@ -92,6 +94,9 @@ function runtimePluginImportMap(): Plugin {
 
   return {
     name: 'runtime-plugin-import-map',
+    generateBundle(_options, bundle) {
+      assertRendererClosure(Object.values(bundle))
+    },
     transformIndexHtml: {
       order: 'post',
       handler(html, context) {
@@ -199,8 +204,6 @@ const workspaceOfficeRoot = path.join(workspaceSrc, 'screens/source-evidence')
 const workspaceOperationsEntry = path.join(workspaceSrc, 'screens/operations-workbench/native-operations-read-view.tsx')
 const desktopSrc = path.join(__dirname, 'src')
 const workspaceOperationsId = 'virtual:semantier-workspace-operations'
-const workspaceTenderId = 'virtual:semantier-workspace-tender'
-const workspaceTenderEntry = path.join(workspaceSrc,'routes/-native-tender-workbench-view.tsx')
 
 function sharedAsimovSource(): Plugin {
   return {
@@ -208,7 +211,6 @@ function sharedAsimovSource(): Plugin {
     enforce: 'pre',
     resolveId(source, importer, options) {
       if (source === workspaceOperationsId) {return '\0' + workspaceOperationsId}
-      if (source === workspaceTenderId) {return '\0' + workspaceTenderId}
 
       if (!source.startsWith('@/')) {return null}
 
@@ -217,7 +219,6 @@ function sharedAsimovSource(): Plugin {
       return this.resolve(path.join(owner, source.slice(2)), importer, { ...options, skipSelf: true })
     },
     load(id) {
-      if(id==='\0'+workspaceTenderId){return fs.existsSync(workspaceTenderEntry) ? 'export const loadWorkspaceTender = () => import('+JSON.stringify(workspaceTenderEntry.replaceAll('\\','/'))+')' : 'export const loadWorkspaceTender = null'}
       if (id !== '\0' + workspaceOperationsId) {return null}
 
       if (!fs.existsSync(workspaceOperationsEntry)) {
@@ -230,7 +231,7 @@ function sharedAsimovSource(): Plugin {
     transform(code, id) {
       if (!fs.existsSync(workspaceOperationsEntry) || path.normalize(id) !== path.join(desktopSrc, 'styles.css')) {return null}
 
-      const folders = ['screens/operations-workbench', 'components/asimov', 'components/ui', 'screens/knowledge-base/graph/showcase', ...(fs.existsSync(workspaceTenderEntry)?['screens/ontology-workbench2','screens/source-evidence','screens/tender-case-review']:[])]
+      const folders = ['screens/operations-workbench', 'components/asimov', 'components/ui', 'screens/knowledge-base/graph/showcase']
 
       const directives = folders.map(folder =>
         '@source ' + JSON.stringify(path.relative(desktopSrc, path.join(workspaceSrc, folder)).replaceAll('\\', '/')) + ';')
@@ -334,6 +335,7 @@ export default defineConfig(({ command }) => ({
         app: path.resolve(__dirname, 'index.html'),
         'plugin-sdk': path.resolve(__dirname, runtimePluginEntries['@hermes/plugin-sdk']),
         'react-runtime': path.resolve(__dirname, runtimePluginEntries.react),
+        'react-dom-runtime': path.resolve(__dirname, runtimePluginEntries['react-dom']),
         'react-jsx-runtime': path.resolve(__dirname, runtimePluginEntries['react/jsx-runtime']),
         'react-jsx-dev-runtime': path.resolve(__dirname, runtimePluginEntries['react/jsx-dev-runtime'])
       },
@@ -406,7 +408,6 @@ export default defineConfig(({ command }) => ({
       'index.html',
       ...[
         workspaceOperationsEntry,
-        workspaceTenderEntry,
         path.join(workspaceOfficeRoot, 'office-document-renderer-slot.tsx')
       ].filter(file => fs.existsSync(file)).map(file => path.relative(__dirname, file).replaceAll('\\', '/'))
     ],

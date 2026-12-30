@@ -92,6 +92,7 @@ import {
 import { advanceSessionTranscriptWindow, type SessionWindowMemo } from './transcript-window'
 import { useChatBarState } from './use-chat-bar-state'
 import { useTranscriptRetention } from './use-transcript-retention'
+import { useVoiceSessionRecords } from './use-voice-session-records'
 import { useWeixinWork } from './weixin-work-status'
 
 interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
@@ -203,7 +204,53 @@ function ChatHeader({
   )
 }
 
+function ChatWorkResults({ storedId }: { storedId: string }) {
+  const host = getRendererHost()
+  const Results = host?.operationsChatResultsView
+  if (!Results) { return null }
+
+  return (
+    <Suspense fallback={null}>
+      <Results
+        key={storedId}
+        openWork={(id, revision) => openChatWork(host, id, revision)}
+        sessionId={storedId}
+      />
+    </Suspense>
+  )
+}
+
+function openChatWork(host: ReturnType<typeof getRendererHost>, id: string, revision: number) {
+  const path = host?.operationsPreview?.path
+  const query = new URLSearchParams({ view: 'kanban', work: id, 'work-version': String(revision) })
+
+  if (path) { host?.navigate?.(path + '?' + query) }
+}
+
+function useLocalHistory({ gateway, storedId, runtimeId, connection, activeProfile, connectionId,
+  ownerConnection, ownerProfile, suppressMessages }: {
+  gateway?: HermesGateway | null
+  storedId: string | null
+  runtimeId: string | null
+  connection: ReturnType<typeof $connection.get>
+  activeProfile: ReturnType<typeof $activeGatewayProfile.get>
+  connectionId: string
+  ownerConnection?: string
+  ownerProfile?: string
+  suppressMessages: boolean
+}) {
+  const gatewayState = useStore($gatewayState)
+
+  return useVoiceSessionRecords({
+    gateway, storedId, runtimeId, binding: connection,
+    profile: ownerProfile || activeProfile || 'default', connectionId: ownerConnection || connectionId,
+    enabled: !suppressMessages && gatewayState === 'open' && connection?.mode === 'local' &&
+      (!ownerConnection || ownerConnection === connectionId)
+  })
+}
+
 interface ChatRuntimeBoundaryProps {
+  gateway?: HermesGateway | null
   busy: boolean
   children: React.ReactNode
   onCancel: () => Promise<void> | void
@@ -252,6 +299,7 @@ function useMessagesWhileVisible($messages: ReadableAtom<ChatMessage[]>, enabled
  * confined to the streaming message's own subtree.
  */
 export function ChatRuntimeBoundary({
+  gateway,
   busy,
   children,
   onCancel,
@@ -350,6 +398,9 @@ export function ChatRuntimeBoundary({
   }, [messages, windowPages])
 
   const currentMessages = history.page?.messages ?? windowedMessages
+  const voiceRecords = useLocalHistory({
+    gateway, storedId, runtimeId, connection, activeProfile, connectionId, ownerConnection, ownerProfile, suppressMessages
+  })
   // Release the store's paged-through history (persisted rows older than the
   // window) instead of retaining it for the window's lifetime (#77311). A
   // static history page is not the live store, and neither is a suppressed
@@ -427,7 +478,8 @@ export function ChatRuntimeBoundary({
   // and the around window reports whether rows precede it. Reading that as
   // "nothing earlier" (the live-tail flags) retired every way back — the rail
   // still names older marks, so the entry point must stay live here too.
-  const olderAvailable = history.page ? history.page.olderAvailable : windowed || restBackfillAvailable
+  const hasOlderPhysical = windowed || restBackfillAvailable
+  const olderAvailable = history.page ? history.page.olderAvailable : hasOlderPhysical
   const isHistorical = Boolean(history.page)
   const newerAvailable = history.page?.newerAvailable ?? false
   const { revealRow, returnToLatest } = history
@@ -440,9 +492,10 @@ export function ChatRuntimeBoundary({
       returnToLatest,
       currentMessages,
       isHistorical,
-      newerAvailable
+      newerAvailable,
+      voiceHistory: { ...voiceRecords, hasOlderPhysical }
     }),
-    [expandWindow, olderAvailable, revealRow, returnToLatest, currentMessages, isHistorical, newerAvailable]
+    [expandWindow, olderAvailable, revealRow, returnToLatest, currentMessages, isHistorical, newerAvailable, voiceRecords, hasOlderPhysical]
   )
 
   const runtime = useIncrementalExternalStoreRuntime<ThreadMessage>({
@@ -571,8 +624,6 @@ const ChatViewContent = memo(function ChatViewContent({
   )
 
   const storedId = useStore(view.$storedId)
-  const host = getRendererHost()
-  const OperationsChatResults = host?.operationsChatResultsView
 
   const weixin = useWeixinWork({
     gateway, requestOwner: requestModelOptionsForOwner, sessionId: storedId || activeSessionId,
@@ -820,22 +871,7 @@ const ChatViewContent = memo(function ChatViewContent({
         />
       )}
 
-      {isPrimary && OperationsChatResults && storedId && !routeSessionMismatch && (
-        <Suspense fallback={null}>
-          <OperationsChatResults
-            key={storedId}
-            openWork={(id, revision) => {
-              const path = host?.operationsPreview?.path
-              const query = new URLSearchParams({ view: 'kanban', work: id, 'work-version': String(revision) })
-
-              if (path) {
-                host?.navigate?.(path + '?' + query)
-              }
-            }}
-            sessionId={storedId}
-          />
-        </Suspense>
-      )}
+      {isPrimary && storedId && !routeSessionMismatch && <ChatWorkResults storedId={storedId} />}
       {/* Mounted for the primary AND every tile, each scoped to its own session
           so a tiled/background session's blocking prompt surfaces instead of
           stalling to timeout. */}
@@ -843,6 +879,7 @@ const ChatViewContent = memo(function ChatViewContent({
 
       <ChatRuntimeBoundary
         busy={busy}
+        gateway={gateway}
         onCancel={haltRun}
         onEdit={onEdit}
         onReload={onReload}

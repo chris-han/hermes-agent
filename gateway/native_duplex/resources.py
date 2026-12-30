@@ -1,8 +1,9 @@
 """Hysteresis for the one device used by the signed native voice worker."""
 from __future__ import annotations
 
+import math
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 
 _RESOURCE_REASONS = frozenset({"memory", "commit", "vram", "disk", "pressure"})
@@ -10,6 +11,15 @@ _BACKOFF = (2, 5, 15, 30)
 # Windows 4B, 11 starts: up to 2,506 MiB host loss before readiness,
 # 2,624 MiB worker RSS including speech. The 3,584 MiB startup allowance
 # includes margin and covers the earlier 0.6B host drop of 3,528 MiB.
+MAX_SAMPLE_GAP = 2.5
+LIVE_VRAM_MIB = 1536
+COLD_VRAM_MIB = 10240
+# Full 4B, WDDM and NVML. Keep the prior allowance on other hardware.
+# 7904 MiB owned high water + 128 MiB repeat allowance + a live stop
+# above twice the largest 520 MiB running loss within a sample gap.
+_MEASURED_GPU = ("NVIDIA GeForce RTX 4080 Laptop GPU", "616.92", 12282)
+_MEASURED_RESERVE = 1280
+_MEASURED_START = 7904 + 128 + _MEASURED_RESERVE
 _LIVE_MIB = 2048
 _COLD_MIB = _LIVE_MIB + 3584
 
@@ -32,11 +42,22 @@ class Sample:
         return self.reads > 128 and self.pages > 4096
 
 
+def resource_values(sample):
+    if not isinstance(sample, Sample):
+        return None
+    values = asdict(sample)
+    if any(type(v) is not int or v < 0 for v in values.values()) or values["gpu"] > 100:
+        return None
+    return values
+
+
 class Guard:
     """Admit shared GPUs with sufficient headroom and guard against real pressure."""
 
     def __init__(self):
         self.window = deque(maxlen=3)
+        self.measured_gpu = False
+        self.last = None
         self.running_samples = 0
         self.live = False
         self.previous = "starting"
@@ -46,9 +67,12 @@ class Guard:
         self.resource_retirements = 0
         self.latched = False
 
-    def restart_observations(self):
+    def restart_observations(self, gpu_profile=None):
         """Reconnects cannot erase a backoff or reuse last session's healthy samples."""
+        self.measured_gpu = gpu_profile == _MEASURED_GPU
         self.window.clear()
+        self.last = None
+        self.running_samples = 0
         self.live = False
         self.healthy = 0
         if not self.failures and not self.resource_retirements:
@@ -56,6 +80,7 @@ class Guard:
 
     def failed(self, reason, now, *, retired_ready_job=False):
         self.window.clear()
+        self.last = None
         self.previous = reason
         self.healthy = 0
         if reason in _RESOURCE_REASONS:
@@ -76,9 +101,11 @@ class Guard:
             return "memory"
         if sample.commit < 16384:
             return "commit"
-        # Peak process-owned dedicated memory was 8,608 MiB. Cover the
-        # full live reserve as well, without assuming WDDM oversubscription.
-        if sample.vram < (1536 if live else 10240):
+        if self.measured_gpu:
+            minimum = _MEASURED_RESERVE if live else _MEASURED_START
+        else:
+            minimum = LIVE_VRAM_MIB if live else COLD_VRAM_MIB
+        if sample.vram < minimum:
             return "vram"
         if sample.disk < 35 * 1024:
             return "disk"
@@ -106,6 +133,17 @@ class Guard:
         return ""
 
     def observe(self, sample: Sample, *, live: bool, now: float, warming: bool = False) -> str:
+        if (resource_values(sample) is None or not math.isfinite(now)
+                or self.last is not None and now < self.last):
+            self.window.clear()
+            self.last = None
+            self.healthy = 0
+            self.previous = "device"
+            return self.previous
+        if self.last is not None and now - self.last > MAX_SAMPLE_GAP:
+            self.window.clear()
+            self.healthy = 0
+        self.last = now
         if self.live != live:
             self.window.clear()
             self.live = live

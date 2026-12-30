@@ -13,6 +13,7 @@ import pytest
 @pytest.mark.parametrize('disabled', [False, True])
 def test_staged_product_backend_is_discovered_without_user_activation(monkeypatch, tmp_path, disabled):
     from scripts.bundles.native import stage_distribution_assets
+    from scripts.bundles.parent_composition import DESKTOP_SOURCES
     import pm.features
     repo = tmp_path / 'repo'
     parent = repo / 'semantier-runtime'
@@ -20,39 +21,33 @@ def test_staged_product_backend_is_discovered_without_user_activation(monkeypatc
     source = plugin_sources / 'sensevoice_stt'
     target = parent / 'src/plugins/sensevoice_stt'
     shutil.copytree(source, target)
-    shutil.copytree(plugin_sources / 'tender_journey', target.parent / 'tender_journey')
-    files = [{'path': str(p.relative_to(parent)), 'sha256': hashlib.sha256(p.read_bytes()).hexdigest()}
-             for p in target.parent.rglob('*') if p.is_file()]
+    for relative in DESKTOP_SOURCES:
+        entry = parent / relative
+        if not entry.exists():
+            entry.parent.mkdir(parents=True, exist_ok=True)
+            entry.write_bytes(b"fixture")
+    files = [{'path': p.relative_to(parent).as_posix(), 'sha256': hashlib.sha256(p.read_bytes()).hexdigest()}
+             for p in (parent / 'src').rglob('*') if p.is_file()]
     (parent / 'composition.json').write_text(json.dumps({'files': files, 'models': []}))
     monkeypatch.setattr(pm.features, 'distribution_extras', lambda *a, **kw: ['sensevoice'])
+    monkeypatch.setattr('scripts.bundles.native.stage_live_voices', lambda repo, source: None)
     stage_distribution_assets(repo, tmp_path / 'cache')
     assert (repo / 'plugins/sensevoice_stt/provider.py').read_bytes() == (source / 'provider.py').read_bytes()
-    tender = repo / 'plugins/tender_journey'
-    for relative in ('dashboard/manifest.json', 'dashboard/plugin_api.py', 'desktop/plugin.js'):
-        assert (tender / relative).read_bytes() == (plugin_sources / 'tender_journey' / relative).read_bytes()
-    assert not (tender / 'plugin.yaml').exists()
+    assert not (repo / 'plugins/tender_journey').exists()
     home = tmp_path / 'home'; home.mkdir()
     config = 'stt:\n  provider: sensevoice\nplugins:\n  enabled: []\n'
     if disabled:
         config += '  disabled: [sensevoice_stt]\n'
     (home / 'config.yaml').write_text(config)
     script = '''
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 from hermes_cli.plugins import PluginManager
-from hermes_cli.web_server_dashboard import _discover_dashboard_plugins, _mount_one_plugin_api
+from hermes_cli.web_server_dashboard import _discover_dashboard_plugins
 from agent.transcription_registry import get_provider
 import os
 manager = PluginManager()
 manager.discover_and_load()
-tender = next(p for p in _discover_dashboard_plugins() if p['name'] == 'tender_journey')
-assert tender['source'] == 'bundled' and tender['has_api']
+assert all(p['name'] != 'tender_journey' for p in _discover_dashboard_plugins())
 assert 'tender_journey' not in manager._plugins
-app = FastAPI()
-_mount_one_plugin_api(app, tender, set(), set())
-response = TestClient(app).get('/api/plugins/tender_journey/context')
-assert response.status_code == 403, response.text
-assert response.json()['detail'] == 'NATIVE_DEV_MANAGED_SIGN_IN_REQUIRED'
 provider = get_provider('sensevoice')
 assert (provider is None) == (os.environ['EXPECT_DISABLED'] == '1')
 if provider is not None:

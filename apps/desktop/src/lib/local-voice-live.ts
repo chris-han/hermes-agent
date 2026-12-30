@@ -11,6 +11,8 @@ export interface NativeView extends NativeAvailability {
   muted: boolean
   phase: 'idle' | 'listening' | 'speaking' | 'thinking'
   level: number
+  /** Current generation reached device-clock confirmed voiced playback. */
+  playbackConfirmed?: boolean
   elapsedSeconds: number
   canAttach?: boolean
   controlHint?: { frame: number; requested?: boolean }
@@ -19,6 +21,7 @@ export interface NativeView extends NativeAvailability {
   notice?: 'unclear' | 'inChat' | 'delegateSubmitted' | 'delegateRejected' | 'delegateBusy' | 'steerQueued' | 'steerUnavailable'
     | 'taskInChat'
   warning?: 'microphone' | 'overload'
+  transcriptionState?: 'pending' | 'disabled' | 'unavailable' | 'busy' | 'failed' | 'cancelled'
 }
 
 export function inactive(reason: NativeReason): NativeView {
@@ -37,6 +40,7 @@ interface Options {
   changed(state: NativeView): void
   beforeMicOpen(): Promise<void>
   disconnected?(reason: NativeReason): void
+  finalized?(state?: NativeView['transcriptionState']): void
 }
 
 /** One socket per scope and Start. Reconnection can only observe availability. */
@@ -47,10 +51,12 @@ export class LocalVoice {
   private readonly scope: VoiceScope
   private readonly frames = new NativeFrames()
   private generation = 0
+  private patchSamples?: number
   private next = 0
   private playing = false
   private progressTimer?: ReturnType<typeof setTimeout>
   private closed = false
+  private ending = false
   private count = 0
   private instance?: string
   private watchdog?: ReturnType<typeof setTimeout>
@@ -184,7 +190,7 @@ export class LocalVoice {
     })
     this.playing = true
     this.next = 0
-    this.update({ phase: 'speaking', review: undefined, notice: undefined })
+    this.update({ phase: 'speaking', playbackConfirmed: false, review: undefined, notice: undefined })
   }
 
   private presentation(state: 'playing' | 'drained' | 'interrupted', progress: Playback) {
@@ -203,13 +209,17 @@ export class LocalVoice {
     if (!this.device || !this.playing || this.closed || generation !== this.generation) { return }
     const snapshot = this.device.progress()
 
+    if (!this.view.playbackConfirmed && snapshot.deviceClock && snapshot.audible && snapshot.playedSamples > 0) {
+      this.update({ playbackConfirmed: true })
+    }
+
     const changed = !previous || snapshot.queuedSamples !== previous.queuedSamples ||
       snapshot.playedSamples !== previous.playedSamples
 
     if (changed && !this.presentation('playing', snapshot)) { return }
     // The first block may start with quiet PCM. Keep the fast poll through
     // its first voiced window, then resume at most once per native block.
-    const startup = !snapshot.audible && snapshot.playedSamples < 7680
+    const startup = !snapshot.audible && snapshot.playedSamples < (this.patchSamples ?? 0)
     this.progressTimer = setTimeout(() => this.progress(generation, snapshot), startup ? 40 : 160)
   }
 
@@ -267,7 +277,26 @@ export class LocalVoice {
     })
   }
 
+  private endingMessage(msg: Record<string, unknown>) {
+    if (msg.type === 'voice.ended' && msg.reason === 'user') {
+      const state = msg.transcriptionState
+
+      if (state === 'pending') {
+        this.heartbeat()
+      } else {
+        this.finishEnd(state === 'busy' || state === 'disabled' || state === 'unavailable' ? state : 'cancelled')
+      }
+    } else if (msg.type === 'voice.transcribing') {
+      this.heartbeat()
+    } else if (msg.type === 'voice.transcriptionComplete') {
+      const status = msg.status
+      this.finishEnd(status === 'completed' || status === 'partial' ? undefined
+        : status === 'unavailable' || status === 'failed' ? status : 'cancelled')
+    }
+  }
+
   private message(msg: Record<string, unknown>) {
+    if (this.ending) { return this.endingMessage(msg) }
     if (msg.type === 'voice.status') {
       this.status(msg)
 
@@ -390,7 +419,7 @@ export class LocalVoice {
   private listening() {
     const { notice } = this.view
     const keep = notice === 'inChat' || notice === 'steerUnavailable' || notice === 'taskInChat'
-    this.update({ phase: 'listening', review: undefined, notice: keep ? notice : undefined })
+    this.update({ phase: 'listening', playbackConfirmed: false, review: undefined, notice: keep ? notice : undefined })
   }
 
   private async open() {
@@ -401,10 +430,11 @@ export class LocalVoice {
     try {
       await this.options.beforeMicOpen()
 
-      if (this.closed) { return }
+      if (this.closed || this.ending) { return }
       await audio.open(pcm => this.capture(pcm), reason => this.disconnect(reason ?? 'microphone'))
 
-      if (this.closed) { return }
+      if (this.closed || this.ending) { return audio.close() }
+
       window.hermesDesktop?.logLine?.('[native-voice-start] capture-open durationMs=' + Math.round(performance.now() - started))
       this.update({ phase: 'listening', capturing: true })
     } catch {
@@ -434,6 +464,12 @@ export class LocalVoice {
   private output(buffer: ArrayBuffer) {
     if (!this.playing || !this.view.capturing || !this.device) { return }
     const samples = decodeVoicePacket(buffer, this.generation, this.next++)
+
+    if (this.patchSamples !== undefined && this.patchSamples !== samples.length) {
+      throw new Error('Native voice rate changed during playback')
+    }
+
+    this.patchSamples = samples.length
     this.device.play(samples)
 
     if (this.next === 1) { this.progress(this.generation) }
@@ -470,6 +506,7 @@ export class LocalVoice {
     if (!this.playing || !this.device) { return }
     this.playing = false
     clearTimeout(this.progressTimer)
+    this.update({ playbackConfirmed: false })
     this.presentation('interrupted', this.device.stop(interrupted))
   }
 
@@ -483,14 +520,42 @@ export class LocalVoice {
 
   private disconnect(reason: NativeReason) {
     if (this.closed) { return }
+
+    if (this.ending) { return this.finishEnd('cancelled') }
+
     this.shutdown()
     this.view = inactive(reason)
     this.options.changed(this.view)
     this.options.disconnected?.(reason)
   }
 
+  /** Deliberate session End only; unlike cleanup or reply abort, keep the
+   * signed socket for its independently scoped finalization receipt. */
+  end(): boolean {
+    if (this.closed || this.ending || !this.view.active) { return false }
+    this.cut()
+
+    if (!this.send('end')) { return false }
+    this.ending = true
+    this.device?.close()
+    this.device = undefined
+    this.update({ active: false, capturing: false, phase: 'idle', transcriptionState: 'pending' })
+    this.heartbeat()
+
+    return true
+  }
+
+  private finishEnd(state?: NativeView['transcriptionState']) {
+    if (this.closed) { return }
+    this.shutdown()
+    this.options.finalized?.(state)
+  }
+
   close() {
     if (this.closed) { return }
+
+    if (this.ending) { return this.finishEnd('cancelled') }
+
     this.cut()
     this.shutdown()
   }

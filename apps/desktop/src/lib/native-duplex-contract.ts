@@ -1,6 +1,10 @@
 /** PCM framing and native-Dial validation. No transcript or tool proposal is a wire command. */
 export type NativeVoiceLanguage = 'zh' | 'en'
 export type NativeVoicePreference = 'follow-ui' | NativeVoiceLanguage
+// Compatibility display for the known local 4B route before its new status
+// field arrives. Not an identity or readiness verdict.
+export const NATIVE_MODEL_DISPLAY = 'SemantierLive 4B'
+export const NATIVE_MODEL_INVENTORY = '5ddb1997cb6bd430a380294487fcb0b8154d92f280e6e500df7393d5c976e179'
 export interface VoiceScope {
   profile: string
   session: string
@@ -22,7 +26,68 @@ export interface NativeAvailability {
   preparation?: NativePreparation
   language: NativeVoiceLanguage | null
   preference: NativeVoicePreference
+  displayName?: string
+  model?: string
 }
+export interface NativeTranscriptSegment {
+  offset_ms: number
+  channel: 'microphone' | 'assistant_playback'
+  text: string
+  boundary_known: boolean
+}
+
+export interface NativeTranscript {
+  epoch: string
+  ended_at: number
+  status: 'completed' | 'partial' | 'unavailable' | 'cancelled' | 'failed' | 'disabled' | 'busy'
+  segments: NativeTranscriptSegment[]
+  partial: boolean
+  provider?: string
+  model?: string
+  retain_original: false
+}
+
+function validTranscriptSegments(segments: unknown[]): boolean {
+  let chars = 0
+
+  for (const item of segments) {
+    if (!item || typeof item !== 'object') { return false }
+    const segment = item as Record<string, unknown>
+
+    if (typeof segment.offset_ms !== 'number' || !Number.isSafeInteger(segment.offset_ms) || segment.offset_ms < 0 ||
+        typeof segment.channel !== 'string' || !['microphone', 'assistant_playback'].includes(segment.channel) ||
+        typeof segment.boundary_known !== 'boolean' || typeof segment.text !== 'string') { return false }
+
+    chars += segment.text.length
+
+    if (chars > 48000) { return false }
+  }
+
+  return true
+}
+
+function validTranscriptSource(v: Record<string, unknown>) {
+  return (v.provider == null || typeof v.provider === 'string') &&
+    (v.model == null || typeof v.model === 'string')
+}
+
+export function acceptNativeTranscript(value: unknown): NativeTranscript | undefined {
+  if (!value || typeof value !== 'object') { return undefined }
+  const v = value as Record<string, unknown>
+
+  if (typeof v.epoch !== 'string' || !/^[a-f0-9]{32}$/.test(v.epoch) ||
+      typeof v.ended_at !== 'number' || !Number.isFinite(v.ended_at) ||
+      typeof v.status !== 'string' || !['completed', 'partial', 'unavailable', 'cancelled', 'failed', 'disabled', 'busy'].includes(v.status) ||
+      v.retain_original !== false || typeof v.partial !== 'boolean' ||
+      !Array.isArray(v.segments) || v.segments.length > 2048) { return undefined }
+
+  if ((v.status === 'disabled' || v.status === 'busy') && (v.segments.length !== 0 || v.partial !== false)) { return undefined }
+  if (!validTranscriptSegments(v.segments)) { return undefined }
+  if (!validTranscriptSource(v)) { return undefined }
+
+  return v as unknown as NativeTranscript
+}
+
 export interface NativeStatus extends NativeAvailability {
   instance: string
   model: string
@@ -62,6 +127,10 @@ function validNativeModel(
     typeof wire.model === 'string' && (!wire.ready || (wire.modelAvailability === 'available' && Boolean(wire.model)))
 }
 
+function displayName(value: unknown) {
+  return typeof value === 'string' && value.length <= 80 ? { displayName: value } : {}
+}
+
 export function acceptNativeStatus(
   value: unknown, owner: VoiceScope, locale: string
 ): NativeStatus | null {
@@ -84,7 +153,8 @@ export function acceptNativeStatus(
   return {
     language, preference: wire.preference, reason: wire.reason as NativeReason,
     instance: wire.instance, model: wire.model, ready: wire.ready,
-    modelAvailability: wire.modelAvailability, preparation
+    modelAvailability: wire.modelAvailability, preparation,
+    ...displayName(wire.displayName)
   }
 }
 
@@ -167,7 +237,7 @@ export function playbackLead(pcm: Float32Array) {
 export function decodeVoicePacket(data: ArrayBuffer, generation: number, sequence: number) {
   const view = new DataView(data)
 
-  if (![8 + 3840 * 2, 8 + 7680 * 2].includes(data.byteLength) ||
+  if (![8 + 6400 * 2, 8 + 7680 * 2].includes(data.byteLength) ||
       view.getUint32(0, true) !== generation || view.getUint32(4, true) !== sequence) {
     throw new Error('Out-of-order voice audio')
   }

@@ -52,6 +52,8 @@ import {
   setNested,
   voiceFieldVisible
 } from './helpers'
+import { liveFieldVisible } from './live-settings-contract'
+import { LiveSettingsStatus } from './live-settings-status'
 import { MemoryConnect } from './memory/connect'
 import { ProviderConfigPanel } from './memory/provider-config-panel'
 import { ModelSettings, ModelSettingsSkeleton } from './model-settings'
@@ -108,6 +110,21 @@ interface ConfigSettingsProps {
   onConfigSaved?: () => void
   onMainModelChanged?: (provider: string, model: string) => void
   importInputRef: React.RefObject<HTMLInputElement | null>
+}
+
+function sectionRows(section: string, config: HermesConfigRecord, fields: [string, ConfigFieldSchema][]) {
+  if (section === 'voice') { return fields.filter(([key]) => voiceFieldVisible(key, config)) }
+  if (section === 'live') {
+    const mode = getNested(config, 'voice.voice_chat_mode')
+    return fields.filter(([key]) => liveFieldVisible(key, mode))
+  }
+
+  return fields
+}
+
+function hasSpecialRows(section: string, subpage: string | undefined, rows: Record<string, boolean>) {
+  if (section === 'live') { return true }
+  return subpage === undefined ? section === 'chat' : Object.values(rows).some(Boolean)
 }
 
 function ConfigSettingsInner({
@@ -507,13 +524,10 @@ function ConfigSettingsInner({
     return <SettingsSkeleton sections={[{ rows: 6 }]} />
   }
 
-  const visibleFields = activeSectionId === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config)) : fields
-
-  const showEmptyState =
-    visibleFields.length === 0 &&
-    (subpage === undefined
-      ? activeSectionId !== 'chat'
-      : !showModelSettings && !showDesktopSettings && !showAttachments && !showSharedMetrics)
+  const visibleFields = sectionRows(activeSectionId, config, fields)
+  const showEmptyState = visibleFields.length === 0 && !hasSpecialRows(activeSectionId, subpage, {
+    showModelSettings, showDesktopSettings, showAttachments, showSharedMetrics
+  })
 
   return renderPage(
     <>
@@ -564,6 +578,7 @@ function ConfigSettingsInner({
       {activeSectionId === 'voice' ? (
         <ListRow description={c.voiceShortcutHintDesc} title={c.voiceShortcutHintTitle} />
       ) : null}
+      {activeSectionId === 'live' && <LiveSettingsStatus localVoice={localVoice} scopeProfile={scopeProfile} />}
       {showEmptyState ? (
         <EmptyState description={c.emptyDesc} title={c.emptyTitle} />
       ) : visibleFields.length === 0 ? null : (

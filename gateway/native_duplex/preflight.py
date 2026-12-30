@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 
-def verify_preflight(connection, hello, expected):
+def verify_preflight(connection, hello, expected, *, kind="voice.preflight"):
     from gateway.session_authorities import require_serving
     from hermes_cli.profiles import profile_matches_home
 
@@ -18,7 +18,7 @@ def verify_preflight(connection, hello, expected):
             or owner.retiring or owner.runner._draining):
         raise PermissionError("native preparation unavailable")
     if (set(hello) != {"type", "epoch", "profile", "locale"}
-            or hello["type"] != "voice.preflight"
+            or hello["type"] != kind
             or not all(isinstance(value, str) and value for value in hello.values())
             or not re.fullmatch(r"[0-9a-f-]{36}", hello["epoch"])
             or not profile_matches_home(hello["profile"], Path(owner.profile_id))):

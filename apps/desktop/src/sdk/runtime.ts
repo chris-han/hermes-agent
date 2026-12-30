@@ -11,6 +11,8 @@ import * as React from 'react'
 import * as jsxDevRuntime from 'react/jsx-dev-runtime'
 import * as jsxRuntime from 'react/jsx-runtime'
 
+import * as reactDom from './react-dom-entry'
+
 import * as sdk from './index'
 
 // Resolved LAZILY, never as a module-scope literal. This module sits in an
@@ -27,6 +29,7 @@ function pluginNamespaces() {
   return {
     __HERMES_PLUGIN_SDK__: sdk,
     __HERMES_REACT__: React,
+    __HERMES_REACT_DOM__: reactDom,
     __HERMES_REACT_JSX__: jsxRuntime,
     __HERMES_REACT_JSX_DEV__: jsxDevRuntime
   }
@@ -63,6 +66,7 @@ export function sdkImportMap(): Record<string, string> {
     '@hermes/plugin-sdk': shimUrl('__HERMES_PLUGIN_SDK__'),
     'react/jsx-dev-runtime': shimUrl('__HERMES_REACT_JSX_DEV__'),
     'react/jsx-runtime': shimUrl('__HERMES_REACT_JSX__'),
+    'react-dom': shimUrl('__HERMES_REACT_DOM__'),
     react: shimUrl('__HERMES_REACT__')
   }
 

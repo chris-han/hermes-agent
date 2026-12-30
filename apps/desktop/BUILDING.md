@@ -12,8 +12,14 @@ commands package the current desktop build; they do not stage a fresh runtime.
 | macOS ARM64 / x64 | Signed, notarized `Hermes.app` in DMG and ZIP artifacts | `electron-updater` with Squirrel.Mac |
 | Linux x64 / ARM64 | Local builder can produce AppImage | External replacement; Linux desktop release legs are disabled |
 
-The current MSIX manifest requires Windows 11 22H2 (`10.0.22621.0`).
-The source-script Windows support range is separate from this package floor.
+The normal MSIX targets Windows 10 22H2 (`10.0.19045.0`) and Windows 11
+using the same bundled local runtime, not a remote-only variant. The standard
+manifest does not register the Windows 11-specific Copilot hardware key.
+Ordinary launch aliases and the Hermes protocol remain supported. The source
+script support range is separate from this manifest floor: native installation,
+security and runtime qualification on Windows 10 22H2 and Windows 11 are required
+before claiming compatibility. Run `npm run test:desktop:msix:compatibility`
+for the source-only manifest/alias contract before the actual MSIX build.
 Windows desktop packaging uses MSIX, not NSIS or MSI.
 
 `bundled` carries the local runtime. `store` carries the same runtime under
@@ -441,9 +447,10 @@ pass Authenticode publisher/timestamp checks. Invalid entries become misses.
 The product EXE and package envelopes still receive fresh signatures.
 
 The `before-build.mjs` hook generates MSIX extensions from payload launcher
-names. One execution-alias extension carries the CLI aliases. The manifest
-also registers the Copilot hardware-key provider. Its minimum Windows version
-is part of the package contract.
+names. One execution-alias extension carries the stable CLI aliases; separate
+nonstable/channel applications preserve their own launchers. The normal package
+does not register the optional Copilot hardware-key provider. Its Windows 10
+22H2 manifest floor and actual Windows 10/11 compatibility gates are separate.
 
 The release job combines only matching sideload packages from both architectures.
 Store packages never enter the sideload bundle. It publishes bundle bytes before

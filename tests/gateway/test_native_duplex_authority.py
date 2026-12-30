@@ -694,3 +694,48 @@ async def test_accepted_terminal_reply_cannot_start_after_a_typed_successor(fixt
         assert stream.sequence == 2
     finally:
         await stream.stop()
+
+
+@pytest.mark.asyncio
+async def test_native_voice_records_are_actor_scoped_display_only_and_page_stable(fixture):
+    from gateway.native_duplex.records import read_records
+    db, owner, route, connection, live = fixture
+    ref = SessionRef("p", "chat")
+    actor = connection.actor
+    desktop = live.subscribers["window"]
+    reader = SimpleNamespace(authority=owner, actor=desktop, subscriptions={"chat": "window"})
+    result = {"status": "completed", "partial": False, "segments": [
+        {"channel": "microphone", "offset_ms": 0, "text": "fixture evidence", "boundary_known": True}]}
+    initial = len(db.get_messages("chat"))
+    ids = ["a" * 32, "b" * 32, "c" * 32]
+    for epoch, timestamp in zip(ids, [1.0, 2.0, 2.0]):
+        route.dialogue_history.save_transcript(epoch, timestamp, result, started_at=0.5, duration_ms=1000)
+    route.dialogue_history.save_transcript(ids[0], 1.0, result, started_at=0.5, duration_ms=1000)
+    preserved = route.dialogue_history.save_transcript(ids[0], 1.0,
+        {"status": "cancelled", "segments": [], "partial": True},
+        started_at=0.5, duration_ms=1000, preserve_existing=True)
+    assert preserved["status"] == "completed"
+    with pytest.raises(ValueError):
+        route.dialogue_history.save_transcript(ids[0], 1.0, {**result, "partial": True},
+                                               started_at=0.5, duration_ms=1000)
+    page = await read_records(reader, ref, {"session_id": "chat", "limit": 2})
+    assert [r["record_id"] for r in page["records"]] == ["native_voice_session:" + e for e in ids[:0:-1]]
+    assert all(r["role"] == "system" and r["content"] == "" and "row_id" not in r for r in page["records"])
+    next_page = await read_records(reader, ref, {"session_id": "chat", "limit": 2, "before": page["next_cursor"]})
+    assert [r["record_id"] for r in next_page["records"]] == ["native_voice_session:" + ids[0]]
+    assert next_page["next_cursor"] is None
+    assert len(db.get_messages("chat")) == initial and not list_session_admissions(db, session_id="chat")
+    for bad in [True, 0, 51, -1]:
+        with pytest.raises(RuntimeStoreError):
+            await read_records(reader, ref, {"session_id": "chat", "limit": bad})
+    foreign = SimpleNamespace(authority=owner, actor=replace(desktop, subject="foreign"), subscriptions={"chat": "window"})
+    with pytest.raises(RuntimeStoreError):
+        await read_records(foreign, ref, {"session_id": "chat"})
+    live.subscribers.pop("window")
+    with pytest.raises(RuntimeStoreError):
+        await read_records(reader, ref, {"session_id": "chat"})
+    reopened = replace(actor, transport_id="new-desktop")
+    live.subscribers["reopen"] = reopened
+    reader.actor = reopened
+    reader.subscriptions = {"chat": "reopen"}
+    assert len((await read_records(reader, ref, {"session_id": "chat"}))["records"]) == 3

@@ -1,4 +1,4 @@
-"""Independent native synthesis with one bounded lookahead on a dedicated CUDA thread."""
+"""Independent native synthesis with bounded lookahead on a dedicated CUDA thread."""
 from concurrent.futures import Future
 from threading import Event, get_ident
 from types import SimpleNamespace
@@ -41,7 +41,7 @@ class Voice:
         self.calls.append(("cancel",))
 
 
-def test_one_patch_ahead_no_unbounded_rendering_and_cancel_drops_inflight():
+def test_ordered_rendering_and_cancel_drops_inflight():
     gate, calls = Event(), []
     closed, created = [], []
 
@@ -57,13 +57,13 @@ def test_one_patch_ahead_no_unbounded_rendering_and_cancel_drops_inflight():
         out.start((b"one", b"two", b"three"))
         assert gate.wait(3)
         out.synchronize()
-        assert calls[-2:] == [("data", b"one"), ("data", b"two")]
+        assert calls[1:] == [("data", b"one"), ("data", b"two"), ("data", b"three")]
         assert out.step() == b"one" and out.last_timings == (1,)
         out.cancel()
         out.start((b"four",))
         assert out.step() == b"four" and out.last_timings == (1,)
         assert out.step() is None
-        assert ("data", b"three") not in calls
+        assert calls.count(("cancel",)) == 1
     finally:
         out.close()
     assert closed == created
@@ -180,3 +180,60 @@ def test_vocoder_failure_survives_generation_cancellation():
             out.synchronize()
     finally:
         out.close()
+
+
+def test_four_patch_ceiling_and_refill_never_sends_stale_audio():
+    calls = []
+    out = Rendering(lambda: Voice(calls, Event()), lambda: None)
+    try:
+        chunks = tuple(bytes([n]) for n in range(1, 10))
+        out.start(chunks)
+        out.synchronize()
+        assert [c[1] for c in calls if c[0] == "data"] == list(chunks[:4])
+        assert out.step() == chunks[0]
+        out.synchronize()
+        assert [c[1] for c in calls if c[0] == "data"] == list(chunks[:5])
+        out.cancel()
+        out.start((b"new",))
+        assert out.step() == b"new"
+        assert out.step() is None
+        with pytest.raises(RuntimeError, match="inactive"):
+            out.step()
+    finally:
+        out.close()
+
+
+def test_stream_gap_does_not_duplicate_wait_or_skip_later_speech():
+    from gateway.native_duplex.speech import WAIT
+
+    class Stream(Voice):
+        waiting = 0
+        final = False
+
+        def start_stream(self, chunks):
+            self.start(chunks)
+
+        def append_stream(self, chunks, *, final):
+            self.chunks = iter(chunks)
+            self.final = final
+
+        def step(self):
+            output = super().step()
+            if output is None and not self.final:
+                self.waiting += 1
+                return WAIT
+            return output
+
+    stream = Rendering(lambda: Stream([], Event()), lambda: None)
+    try:
+        stream.start_stream((b"start",))
+        stream.synchronize()
+        assert stream.step() == b"start"
+        assert stream.step() is WAIT
+        assert stream._voice.waiting == 1
+        stream.append_stream((b"more", b"end"), final=True)
+        assert stream.step() == b"more"
+        assert stream.step() == b"end"
+        assert stream.step() is None
+    finally:
+        stream.close()

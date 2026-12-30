@@ -44,9 +44,6 @@ export interface WorkspaceViews {
 /** The signed Workspace reads used by the Desktop Cloud transport. */
 export interface RendererWorkspacePort {
   identity: DesktopWorkspaceApi['identity']
-  cancelTenderWorkbenchOperation?: DesktopWorkspaceApi['cancelTenderWorkbenchOperation']
-  tenderWorkbenchCreate?: DesktopWorkspaceApi['tenderWorkbenchCreate']
-  tenderWorkbenchOperation?: DesktopWorkspaceApi['tenderWorkbenchOperation']
   history: DesktopWorkspaceApi['history']
   nativeHistory?: DesktopWorkspaceApi['nativeHistory']
   nativeContext?: DesktopWorkspaceApi['nativeContext']

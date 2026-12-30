@@ -155,6 +155,27 @@ it('reserves trusted Workspace routes and navigation when a published plugin reg
   }
 })
 
+it('projects application generation only from the authorized host transport and disposes it', () => {
+  const scope = { userId: 'u', workspaceId: 'w', organizationId: 'o' }
+  const plain = createPluginContext('plain-example')
+  const exact = createPluginContext('exact-example', undefined, {
+    scope, authorize: async () => true,
+    application: { routes: ['/exact-example'], revision: 'actual-generation', operations: [] }
+  })
+  const spoofed = { id: 'nav', area: SIDEBAR_NAV_AREA, applicationRevision: 'forged', data: { path: '/plain-example', label: 'Plain' } }
+  const removePlain = plain.register(spoofed)
+  const removeExact = exact.register({ id: 'nav', area: SIDEBAR_NAV_AREA, data: { path: '/exact-example', label: 'Exact' } })
+  try {
+    expect(registry.getArea(SIDEBAR_NAV_AREA).find(c => c.id === 'plain-example:nav')?.applicationRevision).toBeUndefined()
+    expect(registry.getArea(SIDEBAR_NAV_AREA).find(c => c.id === 'exact-example:nav')?.applicationRevision).toBe('actual-generation')
+    removeExact()
+    expect(registry.getArea(SIDEBAR_NAV_AREA).some(c => c.id === 'exact-example:nav')).toBe(false)
+  } finally {
+    removeExact()
+    removePlain()
+  }
+})
+
 it('fences project calls, undeclared routes, stale results and denied operations', async () => {
   const scope = { userId: 'u', workspaceId: 'w', organizationId: 'o' }
   const authorize = vi.fn().mockResolvedValue(true)

@@ -91,7 +91,10 @@ def write_launchers(root: Path, entries: dict[str, str], *, python: str,
                        "HERMES_MINT_SPECS": json.dumps([{"name": name, "module": module, "func": func}]),
                        "HERMES_MINT_WRAPPER": str(wrapper),
                        "HERMES_MINT_PYTHON": "<launcher_dir>\\..\\" + python.replace("/", "\\")}
-                run([str(root / python), str(Path(__file__).with_name("mint_launchers.py"))], env=env, check=True)
+                # The interpreter is already sealed. Minting must not write import
+                # caches into its stdlib or distlib before a resumed finish.
+                run([str(root / python), "-B", str(Path(__file__).with_name("mint_launchers.py"))],
+                    env=env, check=True)
         else:
             script = posix_launcher(name, entry, python=python, repo=repo, site=site, target=target)
             output = bindir / name

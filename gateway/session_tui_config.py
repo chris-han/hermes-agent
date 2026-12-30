@@ -189,7 +189,9 @@ async def config_set(connection, ref, params):
         return await asyncio.to_thread(_set_personality, connection, value)
     if key in ('approvals.mode', 'approval_mode'):
         return await asyncio.to_thread(_set_approval_mode, connection, value)
-    if key in _DISPLAY_TOGGLE_KEYS or key in _VOICE_CHOICES:
+    if key == 'voice.local_duplex_voice' and not connection.native_owner:
+        raise RuntimeStoreError('permission_denied')
+    if key in _DISPLAY_TOGGLE_KEYS or key in _VOICE_CHOICES or key == 'voice.local_duplex_voice':
         return {'key': key, **await asyncio.to_thread(_write_profile_config, connection,
                                                       lambda cfg: _set_profile_leaf(cfg, key, value))}
     result = await asyncio.to_thread(_write_profile_config, connection,
@@ -285,7 +287,14 @@ def _set_personality(connection, value):
 
 def _set_profile_leaf(cfg, key, value):
     section, leaf = key.split('.', 1)
-    if key in _VOICE_CHOICES:
+    if key == 'voice.local_duplex_voice':
+        from gateway.native_duplex import assets, voices
+        try:
+            voices.condition(assets.model_root(), value)
+        except (OSError, ValueError) as exc:
+            raise RuntimeStoreError('invalid_params') from exc
+        new = value
+    elif key in _VOICE_CHOICES:
         new = _word(value)
         if new not in _VOICE_CHOICES[key]:
             raise RuntimeStoreError('invalid_params')

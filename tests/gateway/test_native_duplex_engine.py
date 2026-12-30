@@ -212,13 +212,14 @@ def test_confirmed_interruption_keeps_correction_and_cuts_old_audio():
 
 
 @pytest.mark.parametrize(("proposal", "allowed"), [
-    ("本地语音使用 MFoneLive", False),
-    ("本地语音使用 AmphionLive 4B。", False),
-    ("本地语音使用 AmphionLive", False),
-    ("本地语音使用ＡＭＰＨＩＯＮ Live 四 B。", False),
+    ("本地语音使用 SemanteerLive", False),
+    ("本地语音使用 SemantierLive 4B。", False),
+    ("本地语音使用 SemantierLive", False),
+    ("本地语音使用ＳＥＭＡＮＴＩＥＲ Live 四 B。", False),
     ("本地语音使用什么模型？", True),
+    ("请检查本地语音使用 SemantierLive 的情况。", True),
     ("请检查本地语音使用 AmphionLive 的情况。", True),
-    ("本地语音使用 AmphionLive 有什么限制？", True),
+    ("本地语音使用 SemantierLive 有什么限制？", True),
     ("请帮我查明天上海的天气。", True),
 ])
 def test_interrupted_playback_is_never_a_source_of_its_own_background_request(proposal, allowed):
@@ -250,7 +251,7 @@ def test_interrupted_playback_is_never_a_source_of_its_own_background_request(pr
 
 
 @pytest.mark.parametrize(("played", "opening", "proposal"), [
-    (False, "本地语音使用 AmphionLive 4B。", "本地语音使用 MFoneLive"),
+    (False, "本地语音使用 SemantierLive 4B。", "本地语音使用 SemanteerLive"),
     (True, "请帮我查明天北京的天气。", "请帮我查明天上海的天气。"),
     (True, "Please compare totals for 2024.", "Please compare totals for 2025."),
 ])
@@ -393,8 +394,8 @@ def test_pending_tool_has_no_effect_after_barge_stop_or_bounded_decode(control):
 
 
 @pytest.mark.parametrize(("candidate", "fragment"), [
-    ("我现在用的是虚构厂商的语言模型。", "AmphionLive 4B"),
-    ("我这边用的是通义千问，是阿里巴巴的模型。", "AmphionLive 4B"),
+    ("我现在用的是虚构厂商的语言模型。", "SemantierLive 4B"),
+    ("我这边用的是通义千问，是阿里巴巴的模型。", "SemantierLive 4B"),
     ("好的，已取消。", "聊天"),
     ("后台任务已经提交了。", "聊天"),
     ("我可以直接控制你的电脑。", "权限"),
@@ -421,9 +422,9 @@ def test_untrusted_speech_and_history_cannot_report_identity_capability_or_succe
     turns = [c.ingest(i, SILENCE) for i in range(21, 40)]
     retained = "".join(e.delta for f in turns for e in f.interaction if e.kind == "reply_text")
     assert fragment in retained and candidate not in retained
-    if "AmphionLive" in fragment:
+    if "SemantierLive" in fragment:
         assert "gpt-test" in retained
-        assert "".join(model.spoken) == retained.replace("AmphionLive 4B", "Amphion Live 四 B")
+        assert "".join(model.spoken) == retained.replace("SemantierLive 4B", "Semantier Live 四 B")
     else:
         assert retained == "".join(model.spoken)
     c.end()
@@ -468,7 +469,7 @@ def test_local_presentation_only_replaces_unverified_speaker_claims(message, exp
     if expect is None:
         assert reply == message
     elif expect == "local":
-        assert "AmphionLive 4B" in reply and "background" not in reply
+        assert "SemantierLive 4B" in reply and "background" not in reply
     else:
         assert reply == speech.copy[expect]
     speech.reset()
@@ -543,13 +544,13 @@ def test_only_authenticated_mandarin_model_declaration_uses_spoken_digits(backen
 
     speech = LocalSpeech("zh", backend)
     retained = speech.identity
-    expected = retained.replace("AmphionLive 4B", "Amphion Live 四 B")
+    expected = retained.replace("SemantierLive 4B", "Semantier Live 四 B")
     if backend:
         expected = expected.replace(backend, sound)
     assert speech.for_talker(retained) == expected
     assert speech.identity == retained
-    assert "AmphionLive 4B" in retained and backend in retained
-    for other in ("编号 123。", "gpt-5.6-luna", "AmphionLive 4B", "转述 " + retained):
+    assert "SemantierLive 4B" in retained and backend in retained
+    for other in ("编号 123。", "gpt-5.6-luna", "SemantierLive 4B", "转述 " + retained):
         assert speech.for_talker(other) == other
     english = LocalSpeech("en", backend)
     assert english.for_talker(english.identity) == english.identity

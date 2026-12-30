@@ -66,6 +66,7 @@ class AcousticFlow:
 
     def __init__(self, device, control):
         weights = _flow_layers(device, json.loads(device.files["flow_layout"].read_bytes()))
+        device.mark("weights", "flow")
         self.short = device.graph("step128", weights)
         self.long = device.graph("step640", weights)
         self.graph = self.short
@@ -73,6 +74,7 @@ class AcousticFlow:
         self.device = device
         self.pages = []
         self._extend()
+        device.mark("cache", "flow")
         self.modulation = device.allocate([10, 2, 110, 1024])
         self.modulation.put(control["mods"])
         self.null = device.allocate([1, 1, 1024])
@@ -80,17 +82,16 @@ class AcousticFlow:
         self.rotation = {k: control[k] for k in ("sin", "cos")}
 
     def _extend(self):
-        # Retain the hot prefix on device. Each subsequent 180 MiB page lives in
-        # pinned RAM. Only valid history crosses PCIe, on the same CUDA stream.
+        # Keep even the first 180 MiB page in pinned RAM. Only valid KV
+        # positions cross PCIe and the graph still binds device buffers.
         if len(self.pages) >= 5:
             raise MemoryError("flow context exhausted")
-        allocate = self.device.pinned if self.pages else self.device.allocate
         if not self.pages and self.device.free() < 2560 * 1024**2:
             raise MemoryError("insufficient cache reserve")
-        self.pages.append([allocate([72, 16, 128, 64]) for _ in range(10)])
+        self.pages.append([self.device.pinned([72, 16, 128, 64]) for _ in range(10)])
 
     def release_tail(self):
-        """Keep the 128-position GPU prefix. Longer speech grows host state on demand."""
+        """Reuse one pinned page and release additional history on drain."""
         if len(self.pages) > 1:
             self.device.release_pinned(buf for page in self.pages[1:] for buf in page)
             del self.pages[1:]
@@ -181,6 +182,7 @@ class Talker:
         self.embedding = np.memmap(device.files["talker_embed"], "<u2", "r", shape=(151672, 1536))
         self.prompt = recipe["prefix"]
         bank = _bank(device, recipe["bank"])
+        device.mark("weights", "talker")
         self.initial = device.graph("initial", bank)
         self.initial.feed(pos=np.arange(7, dtype="i8")[None])
         self.decoder = device.graph("llm", bank)
@@ -196,6 +198,25 @@ class Talker:
         self.cancel()
         self._prime_silence()
         device.sync()
+
+    def condition(self, data: bytes | None) -> None:
+        """Replace the conditional half on the synthesis thread, between turns."""
+        if self.tokens or self.queue or self.streaming:
+            raise RuntimeError("speech in progress")
+        if data is not None and (not isinstance(data, bytes) or len(data) != 10 * 110 * 1024 * 2):
+            raise ValueError("invalid speaker tensor")
+        with np.load(self.device.files["speaker"], allow_pickle=False) as controls:
+            mods = controls["mods"]
+        if data is not None:
+            mods[:, 0] = np.frombuffer(data, dtype="<u2").reshape(10, 110, 1024)
+        self.cancel()
+        for prefix in self.flow.pages[0]:
+            prefix.zero()
+        for graph in (self.flow.short, self.flow.long):
+            graph.i["cache"].zero()
+            graph.i["mods"].zero()
+        self.flow.modulation.put(mods)
+        self.device.sync()
 
     def cancel(self):
         self.flow.release_tail()

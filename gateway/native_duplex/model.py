@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+from time import monotonic
 
 import numpy as np
 
@@ -13,8 +14,9 @@ from .engine import Conversation
 from .floor import PAD
 from .listening import Listener
 from .render import Rendering, WaveQueue
-from .speech import FRAME_BYTES
+from .speech import FAST_BYTES, FRAME_BYTES
 from .synthesis import Talker, Vocoder
+from .voices import condition
 
 
 def _tokenizers(files):
@@ -27,15 +29,25 @@ def _tokenizers(files):
     return load(str(files["thinker_tokenizer"])), load(str(files["talker_tokenizer"]))
 
 
+def _runtime_networks(inventory):
+    """Avoid dedicated replay allocations for infrequent prefill calls."""
+    return {
+        key: dict(item, capture=False) if key in ("batch", "initial") else item
+        for key, item in inventory.items()
+    }
+
+
 class Model:
     def __init__(self, sdk, files, networks):
-        device = self.device = Device(sdk, files, networks)
+        start = monotonic()
+        networks = _runtime_networks(networks)
+        device = self.device = Device(sdk, files, networks, start=start)
         ear = Listener(device)
         vad = VoiceDetector(device)
         language, voice = _tokenizers(files)
         thinker = Thinker(device, language)
         recipe = json.loads(files["recipe"].read_bytes())
-        wave = Device(sdk, files, networks)
+        wave = Device(sdk, files, networks, start=start, wave=True)
 
         def create_decoder():
             with np.load(files["speaker"], allow_pickle=False) as controls:
@@ -48,7 +60,7 @@ class Model:
             device.close()
             raise
         try:
-            audio = Device(sdk, files, networks)
+            audio = Device(sdk, files, networks, start=start)
             try:
                 talker = Rendering(lambda: Talker(audio, recipe, self.wave), audio.close)
             except BaseException:
@@ -58,10 +70,19 @@ class Model:
             self.wave.close()
             device.close()
             raise
+        self.streams = {"listen": device, "talk": audio, "wave": wave}
         self.conversation = Conversation(
             ear, vad, thinker, talker,
             lambda text: voice.encode(text, add_special_tokens=False).ids,
         )
+
+    def select_voice(self, name):
+        """The previous epoch has already drained on the rendering thread."""
+        if self.conversation.active:
+            raise RuntimeError("voice already active")
+        data = condition(self.root, name)
+        self.conversation.talker.initialize(lambda speaker: speaker.condition(data))
+        self.conversation.play_bytes = FAST_BYTES
 
     def warm(self):
         """Capture fixed CUDA graphs with internal silence. Never open an input or output."""
@@ -78,6 +99,7 @@ class Model:
             c.talker.initialize(self._warm_output)
         finally:
             c.end()
+        return {key: stream.finish_boot() for key, stream in self.streams.items()}
 
     @staticmethod
     def _warm_output(speaker):

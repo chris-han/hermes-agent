@@ -1,3 +1,5 @@
+import { LIVE_FIELDS } from './live-settings-contract'
+
 interface ConfigSubpageDefinition {
   id: string
   labelKey: string
@@ -72,12 +74,12 @@ const CONFIG_SUBPAGE_DEFINITIONS: Record<string, ConfigSubpageDefinition[]> = {
     {
       id: 'conversation',
       labelKey: 'voiceConversation',
-      fields: ['voice.voice_chat_mode', 'voice.max_recording_seconds', 'voice.client_direct'],
-      prefixes: ['voice.gpt_live.']
+      fields: ['voice.max_recording_seconds', 'voice.client_direct']
     },
     { id: 'transcription', labelKey: 'voiceTranscription', prefixes: ['stt.'] },
     { id: 'speech', labelKey: 'voiceSpeech', fields: ['voice.auto_tts'], prefixes: ['tts.'] }
   ],
+  live: [{ id: 'general', labelKey: 'appearanceGeneral', fields: [...LIVE_FIELDS] }],
   advanced: [
     { id: 'desktop', labelKey: 'advancedDesktop', prefixes: ['updates.'] },
     {

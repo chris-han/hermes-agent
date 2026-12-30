@@ -11,7 +11,6 @@ import type {ManagedDeviceEnrollment} from './managed-device-enrollment'
 import { nativeHostedRequestHash, observeHostedTurn, requireSameHostedTurn } from './native-hosted-turn'
 import { bindOriginalNativeWindow, type BindProtectedNativeOperation } from './native-protected-window'
 import type {PersonalCapabilitySync,PersonalPin,PersonalSnapshot} from './personal-capability-sync'
-import type { TenderWorkbenchOperationResult, TenderWorkbenchReadResult } from './semantier-tender-workbench-transport'
 import type { WorkspaceAuthApi } from './semantier-workspace-auth'
 import { registerWorkspaceAuthentication } from './semantier-workspace-auth-ipc'
 import { isOperationsDemoCommand, type OperationsDemoRequest, type TutorProgress } from './semantier-workspace-client'
@@ -49,10 +48,6 @@ export interface DesktopWorkspaceApi extends WorkspaceAuthApi {
   managedDeviceRevoke: (origin: string, scope: WorkspaceScope, deviceId: string) => Promise<{ device_id: string; status: 'revoked' }>
   identity: (origin: string) => Promise<WorkspaceIdentity>
   maDueDiligence: (origin: string, scope: WorkspaceScope, command: Record<string, unknown>) => Promise<unknown>
-  tenderReview: (origin: string, path: string, method?: string, body?: unknown) => Promise<unknown>
-  cancelTenderWorkbenchOperation: (requestId:string) => Promise<void>
-  tenderWorkbenchCreate: (origin:string,scope:WorkspaceScope,label:string,requestIdentity:string) => Promise<TenderWorkbenchReadResult>
-  tenderWorkbenchOperation: (origin:string,scope:WorkspaceScope,path:string,method:string,requestId:string,session?:string,body?:Record<string,unknown>) => Promise<TenderWorkbenchOperationResult>
   logout: (origin: string) => Promise<void>
   saveAccount: (origin: string, scope: WorkspaceScope, displayName: string) => Promise<WorkspaceIdentity>
   openWorkspace: (origin: string, scope: WorkspaceScope) => Promise<string>

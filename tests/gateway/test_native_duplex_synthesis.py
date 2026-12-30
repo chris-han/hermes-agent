@@ -102,3 +102,38 @@ def test_feedback_decode_is_deferred_to_next_patch_before_next_token():
     assert s.step() is None
     s.cancel()
     assert not s.tokens and s.index == 0
+
+
+def test_change_speaker_overwrites_the_one_modulation_and_resets_both_caches(tmp_path):
+    original = np.arange(10 * 2 * 110 * 1024, dtype="<u2").reshape(10, 2, 110, 1024)
+    path = tmp_path / "speaker.npz"
+    np.savez(path, mods=original)
+    events = []
+    def zeroes():
+        return SimpleNamespace(i={"cache": Tensor(12), "mods": Tensor(88)})
+    speaker = object.__new__(Talker)
+    speaker.device = SimpleNamespace(files={"speaker": path}, sync=lambda: events.append("sync"))
+    updates = []
+    target = SimpleNamespace(put=lambda x: updates.append(x.copy()))
+    speaker.flow = SimpleNamespace(modulation=target, short=zeroes(), long=zeroes(), pages=[[Tensor(7)]],
+                                   release_tail=lambda: events.append("retire"))
+    speaker.tokens, speaker.queue, speaker.streaming = (), deque(), False
+    speaker.condition(bytes(10 * 110 * 1024 * 2))
+    assert speaker.flow.modulation is target
+    assert speaker.flow.pages[0][0].value == 0
+    assert events == ["retire", "sync"]
+    for graph in (speaker.flow.short, speaker.flow.long):
+        assert all(buffer.value == 0 for buffer in graph.i.values())
+    assert not updates[0][:, 0].any()
+    np.testing.assert_array_equal(updates[0][:, 1], original[:, 1])
+    speaker.condition(None)
+    np.testing.assert_array_equal(updates[1], original)
+    with pytest.raises(ValueError):
+        speaker.condition(b"bad")
+    for key, value in (("tokens", (1, 2)), ("queue", deque([1])), ("streaming", True)):
+        previous = getattr(speaker, key)
+        setattr(speaker, key, value)
+        with pytest.raises(RuntimeError):
+            speaker.condition(None)
+        setattr(speaker, key, previous)
+    assert len(updates) == 2

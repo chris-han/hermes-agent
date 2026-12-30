@@ -55,7 +55,7 @@ export const GATEWAY_NOT_CONNECTED_MESSAGE = 'Hermes gateway is not connected'
 // the same `onRequest` registry as a request whose `respond` issues the RPC.
 const CANONICAL_PROMPT_EVENTS: Record<string, 'approval' | 'clarify'> = { 'approval.request': 'approval', 'clarify.request': 'clarify' }
 
-const ATTACH_REQUIRED = new Set(['prompt.submit', 'approval.respond', 'clarify.respond', 'session.interrupt', 'prompt.cancel', 'session.rewind'])
+const ATTACH_REQUIRED = new Set(['session.native_voice_records', 'prompt.submit', 'approval.respond', 'clarify.respond', 'session.interrupt', 'prompt.cancel', 'session.rewind'])
 // A branch is a CAS mutation on the PARENT: an un-attached parent (right-click on a sidebar row
 // that was never opened) has no cached revision, so attach it first to learn one. Move to project
 // (`session_key`) is the same CAS mutation on a sidebar row.
@@ -722,6 +722,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // Frames of an ambiguous (session, epoch) parked until its owner probes settle.
   private readonly parkedFrames = new Map<string, Array<() => void>>()
   private connectionGeneration = 0
+  private nativeVoiceHistoryCycle = 0
+  private nativeVoiceHistoryState?: ConnectionState
 
   override onRequest(handler: ServerRequestHandler): () => void {
     this.promptHandlers.add(handler)
@@ -1014,6 +1016,23 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return params
   }
 
+  /** Changes on every native transport state transition, even implicit redial. */
+  nativeVoiceHistoryEpoch(): string | null {
+    return this.canonical && !this.workspaceConnection && this.connectionState === 'open'
+      ? `${this.connectionGeneration}:${this.nativeVoiceHistoryCycle}` : null
+  }
+
+  /** Signed local AuthorityConnection only; never route this actor-private record through REST/Workspace. */
+  async nativeVoiceRecords(sessionId: string, profile: string, before: { ended_at: number; epoch: string } | null,
+    signal?: AbortSignal): Promise<unknown> {
+    const epoch = this.nativeVoiceHistoryEpoch()
+    if (epoch === null) { return null }
+    const result = await this.request('session.native_voice_records', { session_id: sessionId, profile, ...(before ? { before } : {}), limit: 50 },
+      DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, signal)
+    if (this.nativeVoiceHistoryEpoch() !== epoch) { throw new Error('Voice history connection changed') }
+    return result
+  }
+
   override async request<T>(method: string, params: Record<string, unknown> = {}, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
     if (this.workspaceConnection) { return this.requestWorkspace<T>(method, params, signal) }
 
@@ -1149,6 +1168,12 @@ export class HermesGateway extends JsonRpcGatewayClient {
         parsed.searchParams.delete('ticket')
 
         return new WebSocket(parsed.toString(), [CANONICAL_GATEWAY_PROTOCOL, `hermes-gateway-ticket.${ticket}`])
+      }
+    })
+    super.onState(state => {
+      if (state !== this.nativeVoiceHistoryState) {
+        this.nativeVoiceHistoryState = state
+        this.nativeVoiceHistoryCycle++
       }
     })
     this.onEvent(event => {

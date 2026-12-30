@@ -48,7 +48,7 @@ export type { PetMessageTone, PetSayOptions } from '@/store/pet-plugin-messages'
 
 /** A contribution as a plugin author writes it — provenance + id scoping are
  *  the host's job, so those fields are off-limits here. */
-export type PluginContribution = Omit<Contribution, 'source' | 'id'> & { id: string }
+export type PluginContribution = Omit<Contribution, 'source' | 'id' | 'applicationRevision'> & { id: string }
 
 /** Namespaced JSON persistence (the VS Code `globalState` analog). Keys live
  *  under `hermes.plugin.<id>.` — plugins can't read or clobber each other. */
@@ -367,7 +367,10 @@ export function createPluginContext(
   transport?: { current?: () => boolean; application?: { nativeOrigin?: string; revision: string; routes: string[]; operations: string[] }; scope: WorkspaceScope; authorize: () => Promise<boolean>; workspaceRoutePaths?: ReadonlySet<string> }
 ): PluginContext {
   const source = `plugin:${pluginId}`
-  const scope = (c: PluginContribution): Contribution => ({ ...c, id: `${pluginId}:${c.id}`, source })
+  const scope = (c: PluginContribution): Contribution => ({
+    ...c, id: `${pluginId}:${c.id}`, source,
+    applicationRevision: transport?.application?.revision
+  })
 
   const canRegister = (c: PluginContribution) => {
     if (transport?.application) {

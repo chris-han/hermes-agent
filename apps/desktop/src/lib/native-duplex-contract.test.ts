@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
+import { nativeModelLabel } from '@/i18n/native-voice'
+
 import {
   acceptNativeStatus,
+  acceptNativeTranscript,
   decodeVoicePacket,
+  NATIVE_MODEL_INVENTORY,
   nativeDial,
   NativeFrames,
   nativePreparations,
@@ -78,8 +82,37 @@ describe('native duplex boundaries', () => {
     header.setUint32(4, 17, true)
     header.setInt16(8, -4096, true)
     expect(decodeVoicePacket(frame, 4, 17)[0]).toBe(-0.125)
+    const fast = frame.slice(0, 8 + 6400 * 2)
+    expect(decodeVoicePacket(fast, 4, 17)).toHaveLength(6400)
+    expect(() => decodeVoicePacket(fast.slice(0, -2), 4, 17)).toThrow()
     expect(() => decodeVoicePacket(frame, 5, 17)).toThrow()
     expect(() => decodeVoicePacket(frame, 4, 18)).toThrow()
     expect(() => decodeVoicePacket(frame.slice(0, 11), 4, 17)).toThrow()
+  })
+})
+
+
+describe('native post-session wire', () => {
+  it('keeps known native model display distinct from readiness and different inventory', () => {
+    const native = { ready: false, reason: 'starting' as const, modelAvailability: 'unknown' as const,
+      preference: 'follow-ui' as const, language: null }
+
+    expect(nativeModelLabel('zh', native)).toContain('SemantierLive 4B')
+    expect(nativeModelLabel('zh', native)).toContain('尚未核验')
+    expect(nativeModelLabel('en', { ...native, model: NATIVE_MODEL_INVENTORY,
+      displayName: 'AmphionLive 4B' })).toContain('SemantierLive 4B')
+    expect(nativeModelLabel('en', { ...native, model: 'different' })).not.toContain('SemantierLive 4B')
+  })
+
+  it('requires real status and channel enum strings, not coercible JSON values', () => {
+    const receipt = {
+      epoch: 'a'.repeat(32), ended_at: 1, status: 'completed',
+      segments: [{ offset_ms: 0, channel: 'microphone', text: 'fixture', boundary_known: true }],
+      partial: false, retain_original: false
+    }
+
+    expect(acceptNativeTranscript(receipt)).toEqual(receipt)
+    expect(acceptNativeTranscript({ ...receipt, status: ['completed'] })).toBeUndefined()
+    expect(acceptNativeTranscript({ ...receipt, segments: [{ ...receipt.segments[0], channel: ['microphone'] }] })).toBeUndefined()
   })
 })

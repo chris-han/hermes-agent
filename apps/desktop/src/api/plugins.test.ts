@@ -51,46 +51,25 @@ describe('activeConnection connection timeout (#93454)', () => {
   })
 })
 
-describe('browser Tender plugin REST', () => {
+describe('browser plugin REST', () => {
   afterEach(() => {
     Reflect.deleteProperty(window, 'hermesDesktop')
     vi.unstubAllGlobals()
   })
 
-  it('dispatches managed-session through the signed Workspace host', async () => {
-    const identity = vi.fn().mockResolvedValue({
-      authenticated: true,
-      user: { user_id: workspaceScope.userId },
-      workspace: { id: workspaceScope.workspaceId },
-      organization_id: workspaceScope.organizationId
-    })
-
-    const uninstall = installRendererHost({
-      workspace: { identity } as never
-    } as never)
-
-    const upstream = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      expect(String(input)).toBe('/api/semantier-proxy/api/sessions?limit=500')
-      expect(init?.credentials).toBe('same-origin')
-
-      return Response.json({ sessions: [{ id: 'session-1', title: 'Tender QA' }] })
-    })
+  it('refuses the removed managed-session shortcut before consulting the active Workspace', async () => {
+    const identity = vi.fn()
+    const uninstall = installRendererHost({ workspace: { identity } as never } as never)
+    const upstream = vi.fn()
 
     vi.stubGlobal('fetch', upstream)
 
     try {
       await expect(pluginRest(
         'tender_journey', '/managed-session', {}, workspaceScope
-      )).resolves.toEqual({
-        scope: {
-          user_id: workspaceScope.userId,
-          organization_id: workspaceScope.organizationId,
-          workspace_id: workspaceScope.workspaceId
-        },
-        sessions: [{ key: 'session-1', title: 'Tender QA' }]
-      })
-      expect(identity).toHaveBeenCalledWith(window.location.origin)
-      expect(upstream).toHaveBeenCalledOnce()
+      )).rejects.toThrow('does not support this plugin operation')
+      expect(identity).not.toHaveBeenCalled()
+      expect(upstream).not.toHaveBeenCalled()
     } finally {
       uninstall()
     }

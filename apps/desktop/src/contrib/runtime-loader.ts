@@ -90,6 +90,7 @@ const IMPORT_TIMEOUT_MS = 10_000
 const SUPPORTED_PLUGIN_IMPORTS = new Set([
   '@hermes/plugin-sdk',
   'react',
+  'react-dom',
   'react/jsx-runtime',
   'react/jsx-dev-runtime'
 ])

@@ -1,4 +1,4 @@
-import type { NativeAvailability, NativePreparation, NativeReason } from '@/lib/native-duplex-contract'
+import { NATIVE_MODEL_DISPLAY, NATIVE_MODEL_INVENTORY, type NativeAvailability, type NativePreparation, type NativeReason } from '@/lib/native-duplex-contract'
 
 interface NativeCopy {
   engine: string
@@ -95,11 +95,18 @@ export function nativeCopy(locale: string): NativeCopy {
   return /^zh(?:[-_]|$)/i.test(locale) ? chinese : english
 }
 
+function modelDisplay(view: NativeAvailability, engine: string) {
+  // The configured native route has a display name even before supply is
+  // verified. An explicitly different inventory is never called the 4B model.
+  if (!view.model || view.model === NATIVE_MODEL_INVENTORY) { return NATIVE_MODEL_DISPLAY }
+  return view.displayName || engine
+}
+
 export function nativeLabel(locale: string, view: NativeAvailability & { canAttach?: boolean; warning?: 'microphone' | 'overload' }) {
   const c = nativeCopy(locale)
   const lang = view.language ? ' · ' + c[view.language] : ''
 
-  return c.engine + ' · ' + (view.canAttach ? c.newChat : c.reason[view.warning ?? view.reason]) + lang
+  return modelDisplay(view, c.engine) + ' · ' + (view.canAttach ? c.newChat : c.reason[view.warning ?? view.reason]) + lang
 }
 
 export function nativeModelLabel(locale: string, view: NativeAvailability & { warning?: 'microphone' | 'overload' }) {
@@ -108,5 +115,5 @@ export function nativeModelLabel(locale: string, view: NativeAvailability & { wa
   const model = view.modelAvailability === 'available' ? c.modelAvailable
     : view.modelAvailability === 'unavailable' ? c.modelUnavailable : c.modelUnknown
 
-  return c.engine + ' · ' + model + ' · ' + c.reason[view.warning ?? view.reason]
+  return modelDisplay(view, c.engine) + ' · ' + model + ' · ' + c.reason[view.warning ?? view.reason]
 }

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import py_compile
 import shutil
 import subprocess
 import sys
@@ -63,7 +64,8 @@ def test_staged_windows_symbols_never_follow_a_redirect_or_external_interpreter(
     assert (outside / "symbols.pdb").read_bytes() == b"private"
 
 
-def test_final_windows_product_rejects_lost_embedded_runtime_import_root(tmp_path):
+def test_final_windows_product_rejects_lost_embedded_runtime_import_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(native, "verify_live_voices", lambda repo: None)
     repo = tmp_path / "hermes-agent"
     site = tmp_path / "venv" / "Lib" / "site-packages"
     site.mkdir(parents=True)
@@ -73,26 +75,51 @@ def test_final_windows_product_rejects_lost_embedded_runtime_import_root(tmp_pat
         '[tool.hermes.windows-cpu-distribution]\nextras = ["probe"]\n',
         encoding="utf-8",
     )
-    for relative in (
-        "semantier-runtime/src/services/deterministic_rule_evaluator.py",
-        "plugins/tender_journey/dashboard/manifest.json",
-        "plugins/tender_journey/dashboard/plugin_api.py",
-    ):
+    from scripts.bundles.parent_composition import DESKTOP_SOURCES
+
+    parent = repo / "semantier-runtime"
+    records = [{"path": key, "sha256": hashlib.sha256(b"fixture").hexdigest()} for key in DESKTOP_SOURCES]
+    for relative in ("plugins/sensevoice_stt/provider.py", *("semantier-runtime/" + key for key in DESKTOP_SOURCES)):
         path = repo / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("fixture", encoding="utf-8")
+    (parent / "composition.json").write_text(json.dumps({"files": records}))
     binding = site / "hermes-agent.pth"
     correct = "../../../hermes-agent\n../../../hermes-agent/semantier-runtime/src\n"
     binding.write_text(correct, encoding="utf-8")
     native.verify_windows_embedded_runtime(repo, site, "win32-x64")
+    # Staging bakes source-adjacent bytecode. The MSIX filter strips it before signing.
+    cache = Path(py_compile.compile(str(parent / "src/runtime_paths.py"), doraise=True,
+                                    invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH))
+    native.verify_windows_embedded_runtime(repo, site, "win32-x64")
+    from scripts.bundles.parent_composition import verify, verify_desktop_sources
+    with pytest.raises(ValueError, match="inventory mismatch"):
+        verify_desktop_sources(parent, verify(parent))
+    unbound = cache.with_name(cache.name.replace("runtime_paths", "unbound"))
+    unbound.write_bytes(cache.read_bytes())
+    with pytest.raises(ValueError, match="inventory mismatch"):
+        native.verify_windows_embedded_runtime(repo, site, "win32-x64")
+    unbound.unlink()
     binding.write_text("../../../hermes-agent\n", encoding="utf-8")
     with pytest.raises(ValueError, match="lost the relative"):
         native.verify_windows_embedded_runtime(repo, site, "win32-x64")
     # Non-product targets retain their original source/assembly contract.
     native.verify_windows_embedded_runtime(repo, site, "linux-x64")
     binding.write_text(correct, encoding="utf-8")
-    (repo / "plugins/tender_journey/dashboard/plugin_api.py").unlink()
-    with pytest.raises(ValueError, match="missing embedded Tender input"):
+    for base in (repo, repo / "semantier-runtime/src"):
+        legacy = base / "plugins/tender_journey/dashboard/manifest.json"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text("fixture", encoding="utf-8")
+        with pytest.raises(ValueError, match="built-in application"):
+            native.verify_windows_embedded_runtime(repo, site, "win32-x64")
+        legacy.unlink()
+    rogue = parent / "src/services/other_domain.py"
+    rogue.write_bytes(b"fixture")
+    with pytest.raises(ValueError, match="inventory mismatch"):
+        native.verify_windows_embedded_runtime(repo, site, "win32-x64")
+    rogue.unlink()
+    (repo / "plugins/sensevoice_stt/provider.py").unlink()
+    with pytest.raises(ValueError, match="missing embedded Runtime input"):
         native.verify_windows_embedded_runtime(repo, site, "win32-x64")
 
 

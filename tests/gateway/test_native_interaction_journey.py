@@ -137,7 +137,7 @@ async def test_native_local_audio_while_hermes_work_is_pending(tmp_path, monkeyp
     # Next utterance closes at 44, local sentence at 45.
     model = SyntheticInteraction({21: TOOL_OPEN, 45: START, 46: END},
                                  "Native model task", "task" if valid_delegate else "cancel")
-    state = SimpleNamespace(epoch=None, conversation=Conversation(
+    state = SimpleNamespace(epoch=None, select_voice=_select_fixture_voice, conversation=Conversation(
         model, model, model, model, lambda _: [13, 14]))
     events, audio = [], []
     submitted = asyncio.Event()
@@ -343,11 +343,11 @@ async def test_cold_owner_recovers_unclosed_local_receipt_without_duplicate_or_p
         assert "Original local question" in route.history() and "Local answer" in route.history()
         assert other.history() == ""
         model = SyntheticInteraction({0: START, 1: END, 20: START, 21: END})
-        state = SimpleNamespace(epoch=None, conversation=Conversation(
+        state = SimpleNamespace(epoch=None, select_voice=_select_fixture_voice, conversation=Conversation(
             model, model, model, model, lambda _: [13, 14]))
         for target, epoch in ((route, "reopen"), (other, "different")):
             target.start(epoch, "en")
-            meta, _ = exchange_frame(state, dict(op="start", epoch=epoch,
+            meta, _ = exchange_frame(state, dict(op="start", voice="clara", epoch=epoch,
                                                   language="en", history=target.history()), b"")
             assert meta["epoch"] == epoch
             if epoch == "different":
@@ -385,9 +385,9 @@ async def test_cold_owner_recovers_unclosed_local_receipt_without_duplicate_or_p
 
 def test_private_channel_reports_span_without_copying_microphone_audio():
     model = SyntheticInteraction({})
-    state = SimpleNamespace(epoch=None, conversation=Conversation(
+    state = SimpleNamespace(epoch=None, select_voice=_select_fixture_voice, conversation=Conversation(
         model, model, model, model, lambda _: [13, 14]))
-    exchange_frame(state, dict(op="start", epoch="overlap", language="en", history=""), b"")
+    exchange_frame(state, dict(op="start", voice="clara", epoch="overlap", language="en", history=""), b"")
     try:
         for sequence in range(16):
             value = SPEECH if sequence < 3 else SILENCE
@@ -478,7 +478,7 @@ async def test_short_pad_clarification_uses_existing_admission_only(tmp_path, mo
 
     owner, _, ref = await _voice_owner(tmp_path, monkeypatch)
     model = SyntheticInteraction({21: TOOL_OPEN})
-    state = SimpleNamespace(epoch=None, conversation=Conversation(
+    state = SimpleNamespace(epoch=None, select_voice=_select_fixture_voice, conversation=Conversation(
         model, model, model, model, lambda _: [13, 14]))
     messages = []
     submitted = asyncio.Event()
@@ -566,3 +566,7 @@ async def test_short_pad_clarification_uses_existing_admission_only(tmp_path, mo
     finally:
         await stream.stop()
         owner.db.close()
+
+
+def _select_fixture_voice(voice):
+    assert voice == "clara"

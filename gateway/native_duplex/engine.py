@@ -9,7 +9,8 @@ from .floor import END, PAD, START, Floor, ForcedReply
 from .interaction import TOOL_OPEN, InteractionEvent, NativeDialogue
 from .preparation import ReplyPreparation
 from .presentation import LocalSpeech, repeats_playback
-from .speech import FRAME_BYTES, WAIT, SpeechQueue, ready_sentence, speech_chunks, trusted_text
+from .speech import FAST_BYTES, FRAME_BYTES, PLAY_BYTES, WAIT, SpeechQueue, next_patch, ready_sentence, speech_chunks, trusted_text
+from .tempo import compress
 
 
 # At 80 ms per frame, a new voice onset after three quiet seconds
@@ -40,6 +41,7 @@ class Conversation:
     """
 
     def __init__(self, listener, detector, thinker, talker, encode):
+        self.play_bytes = PLAY_BYTES
         self.listener = listener
         self.detector = detector
         self.thinker = thinker
@@ -80,7 +82,7 @@ class Conversation:
         self.audible = None
         self.playback_opening = self.overlap_opening = ""
         self.pending_at_onset = False
-        self.output = SpeechQueue()
+        self.output = SpeechQueue(self.play_bytes)
         self.active = True
 
     def end(self):
@@ -431,12 +433,12 @@ class Conversation:
             elif pcm is WAIT:
                 self.next_audio = sequence + 1
             else:
+                if self.play_bytes == FAST_BYTES:
+                    pcm = compress(pcm)
                 self.output.push(self.playing, self.index, pcm)
                 self.echo.rendered(pcm)
                 self.index += 1
-                # The precomputed second block can follow on the next input
-                # tick. Then resume the 160 ms native sample cadence.
-                self.next_audio = sequence + (1 if self.index == 1 else 2)
+                self.next_audio = sequence + next_patch(self.index, self.play_bytes)
         return Frame(complete, self.output.pop(), interrupted, finished, onset, echo, score,
                      direct_events, started, result_origin, short)
 

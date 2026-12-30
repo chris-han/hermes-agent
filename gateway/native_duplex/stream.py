@@ -4,13 +4,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import struct
+import time
 import uuid
 from dataclasses import dataclass
 from time import perf_counter_ns
 
 from .playback import Playback, ReceiptWriter
-from .speech import FRAME_BYTES, PLAY_BYTES
+from .speech import FAST_BYTES, FRAME_BYTES, PLAY_BYTES
 from .speech import task_text, trusted_text
+from .voices import DEFAULT
 
 _INPUT = struct.Struct("<I")
 _OUTPUT = struct.Struct("<II")
@@ -30,10 +32,16 @@ class VoiceStream:
     def __init__(self, ws, service, chat, client, scope):
         self.ws, self.service, self.chat = ws, service, chat
         self.client, self.scope = client, scope
+        self.voice = DEFAULT
         self.language = self.epoch = self.stamp = self.review = self.response = None
         self.delegation_counts = dict(proposals=0, delegateSubmitted=0, delegateRejected=0, delegateBusy=0)
         self.writer = ReceiptWriter(chat)
+        self.capture = None
+        self.capture_state = None
+        self.started_at = self.started_tick = None
+        self.ended_at = self.ended_tick = None
         self.terminal = self.playback = self.history_origin = None
+        self.play_bytes = None
         self.offer_after = self.control_hint = None
         self._settlement = asyncio.Lock()
         self.terminal_at = 0
@@ -99,6 +107,8 @@ class VoiceStream:
                 playback.drain_pending and msg["state"] == "drained"):
             return
         first = playback.observe(msg, sent=self.index, finished=self.finished)
+        if self.capture:
+            self.capture.presentation(playback)
         if first:
             await self.service.call(self.client, "presented", generation=generation)
         self._stage_history(close=playback.cut)
@@ -111,6 +121,9 @@ class VoiceStream:
                 self._stage_history(close=True)
             await self.writer.join()
         finally:
+            if self.capture:
+                self.capture.clear()
+                self.capture = None
             if self.epoch is not None:
                 logging.getLogger(__name__).info("Local voice delegation counts %s", self.delegation_counts)
             self.epoch = None
@@ -132,10 +145,20 @@ class VoiceStream:
         identity = {"persona": persona} if persona else {}
         if backend:
             identity["backend"] = backend
-        if not await self.service.start(self.client, epoch, language, history, **identity):
+        if self.voice is None:
+            raise PermissionError("no admitted Live voice")
+        if not await self.service.start(self.client, epoch, language, history, voice=self.voice, **identity):
             raise PermissionError("voice already in use")
         self.chat.start(epoch, language)
         self.epoch, self.language = epoch, language
+        # A config read only; no loading or availability check of any STT model
+        # can make native conversation startup depend on transcription.
+        self.started_at, self.started_tick = time.time(), perf_counter_ns()
+        from .post_route import capture_policy
+        self.capture_state = await asyncio.to_thread(capture_policy)
+        if self.capture_state == "capture":
+            from .post_transcription import PostCapture
+            self.capture = PostCapture(epoch)
         logging.getLogger(__name__).info("Native voice epoch ready duration_ms=%d", (perf_counter_ns() - started) // 1000000)
         await self.event("started", language=language)
 
@@ -152,6 +175,16 @@ class VoiceStream:
         if op == "voice.start" and not extra:
             return await self._start(language)
         self._require_live()
+        if op == "voice.end" and not extra:
+            self.ended_at, self.ended_tick = time.time(), perf_counter_ns()
+            capture, self.capture = self.capture, None
+            try:
+                await self.stop()
+            except BaseException:
+                if capture:
+                    capture.clear()
+                raise
+            return capture
         if extra == {"frame"}:
             if op == "voice.reviewCancel":
                 return await self._review_cancel(msg["frame"])
@@ -380,6 +413,8 @@ class VoiceStream:
         result, block = await self.service.call(self.client, "listen", packet[4:], frame=self.sequence)
         if result["frame"] != self.sequence:
             raise ValueError("foreign microphone response")
+        if self.capture:
+            self.capture.mic(self.sequence, packet[4:])
         self.sequence += 1
         if self.sequence == 1:
             logging.getLogger(__name__).info("Native voice first microphone frame processed")
@@ -415,7 +450,7 @@ class VoiceStream:
             self.stamp, self.history_origin = stamp, stamp[2]
         if result.get("short"):
             await self._offer_controls(result["frame"])
-        if len(block) != (PLAY_BYTES if "audio" in result else 0):
+        if "audio" not in result and block:
             raise ValueError("invalid native duplex packet length")
         if not await self._direct_interaction(result):
             return
@@ -497,7 +532,14 @@ class VoiceStream:
         return True
 
     async def _output(self, pair, block):
-        if not self.playing or pair != [self.generation, self.index] or len(block) != PLAY_BYTES:
+        if (not self.playing or pair != [self.generation, self.index] or not self.playback
+                or len(block) not in (PLAY_BYTES, FAST_BYTES) or self.play_bytes not in (None, len(block))):
             raise ValueError("unexpected native playback")
+        # The private worker validates the active rate. Never accept a rate
+        # switch on an open epoch, including between two replies.
+        self.play_bytes = len(block)
+        self.playback.patch_samples = self.play_bytes // 2
         await self.ws.send_bytes(_OUTPUT.pack(*pair) + block)
+        if self.capture:
+            self.capture.output(self.generation, self.index, self.sequence, block)
         self.index += 1

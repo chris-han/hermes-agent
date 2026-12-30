@@ -25281,6 +25281,276 @@
         "title": "Money",
         "type": "object"
       },
+      "NativeVoiceDisplayMetadata": {
+        "additionalProperties": false,
+        "properties": {
+          "native_voice_session": {
+            "$ref": "#/components/schemas/NativeVoiceSessionRecord"
+          }
+        },
+        "required": [
+          "native_voice_session"
+        ],
+        "title": "NativeVoiceDisplayMetadata",
+        "type": "object"
+      },
+      "NativeVoiceDisplayRecord": {
+        "additionalProperties": false,
+        "description": "Display-only record; never a physical message or model-context row.",
+        "properties": {
+          "record_id": {
+            "title": "Record Id",
+            "type": "string"
+          },
+          "role": {
+            "const": "system",
+            "title": "Role",
+            "type": "string"
+          },
+          "display_kind": {
+            "const": "native_voice_session",
+            "title": "Display Kind",
+            "type": "string"
+          },
+          "timestamp": {
+            "title": "Timestamp",
+            "type": "number"
+          },
+          "content": {
+            "default": "",
+            "title": "Content",
+            "type": "string"
+          },
+          "display_metadata": {
+            "$ref": "#/components/schemas/NativeVoiceDisplayMetadata"
+          }
+        },
+        "required": [
+          "record_id",
+          "role",
+          "display_kind",
+          "timestamp",
+          "display_metadata"
+        ],
+        "title": "NativeVoiceDisplayRecord",
+        "type": "object"
+      },
+      "NativeVoiceRecordCursor": {
+        "additionalProperties": false,
+        "description": "Newest-first immutable timestamp/epoch pagination anchor.",
+        "properties": {
+          "ended_at": {
+            "title": "Ended At",
+            "type": "number"
+          },
+          "epoch": {
+            "title": "Epoch",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ended_at",
+          "epoch"
+        ],
+        "title": "NativeVoiceRecordCursor",
+        "type": "object"
+      },
+      "NativeVoiceRecordSegment": {
+        "additionalProperties": false,
+        "properties": {
+          "offset_ms": {
+            "title": "Offset Ms",
+            "type": "integer"
+          },
+          "channel": {
+            "enum": [
+              "microphone",
+              "assistant_playback"
+            ],
+            "title": "Channel",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "boundary_known": {
+            "title": "Boundary Known",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "offset_ms",
+          "channel",
+          "text",
+          "boundary_known"
+        ],
+        "title": "NativeVoiceRecordSegment",
+        "type": "object"
+      },
+      "NativeVoiceRecordsParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "limit": {
+            "default": 20,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeVoiceRecordCursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "NativeVoiceRecordsParams",
+        "type": "object"
+      },
+      "NativeVoiceRecordsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/NativeVoiceDisplayRecord"
+            },
+            "title": "Records",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeVoiceRecordCursor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "session_id",
+          "records",
+          "next_cursor"
+        ],
+        "title": "NativeVoiceRecordsResult",
+        "type": "object"
+      },
+      "NativeVoiceSessionRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "epoch": {
+            "title": "Epoch",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Started At"
+          },
+          "ended_at": {
+            "title": "Ended At",
+            "type": "number"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Duration Ms"
+          },
+          "status": {
+            "enum": [
+              "completed",
+              "partial",
+              "unavailable",
+              "failed",
+              "cancelled",
+              "disabled",
+              "busy"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/NativeVoiceRecordSegment"
+            },
+            "title": "Segments",
+            "type": "array"
+          },
+          "partial": {
+            "title": "Partial",
+            "type": "boolean"
+          },
+          "retain_original": {
+            "const": false,
+            "title": "Retain Original",
+            "type": "boolean"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Provider"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          }
+        },
+        "required": [
+          "epoch",
+          "ended_at",
+          "status",
+          "segments",
+          "partial",
+          "retain_original"
+        ],
+        "title": "NativeVoiceSessionRecord",
+        "type": "object"
+      },
       "NoticePayload": {
         "additionalProperties": false,
         "description": "``tui_gateway/model_switch.py`` capability-refresh notice.",
@@ -48641,6 +48911,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/SessionMutateResult"
+        }
+      }
+    },
+    {
+      "name": "session.native_voice_records",
+      "summary": "Read one bounded newest-first page of the attached authenticated actor's native voice session receipts, independently of physical message history.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/NativeVoiceRecordsParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/NativeVoiceRecordsResult"
         }
       }
     },

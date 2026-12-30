@@ -4725,6 +4725,51 @@ export interface PromptResolveUnknownParams {
   admission_id: string
   execution_generation: number
 }
+export interface NativeVoiceRecordsParams {
+  session_id: string
+  limit?: number
+  before?: NativeVoiceRecordCursor | null
+}
+/** Newest-first immutable timestamp/epoch pagination anchor. */
+export interface NativeVoiceRecordCursor {
+  ended_at: number
+  epoch: string
+}
+export interface NativeVoiceRecordsResult {
+  session_id: string
+  records: NativeVoiceDisplayRecord[]
+  next_cursor: NativeVoiceRecordCursor | null
+}
+/** Display-only record; never a physical message or model-context row. */
+export interface NativeVoiceDisplayRecord {
+  record_id: string
+  role: 'system'
+  display_kind: 'native_voice_session'
+  timestamp: number
+  content?: string
+  display_metadata: NativeVoiceDisplayMetadata
+}
+export interface NativeVoiceDisplayMetadata {
+  native_voice_session: NativeVoiceSessionRecord
+}
+export interface NativeVoiceSessionRecord {
+  epoch: string
+  started_at?: number | null
+  ended_at: number
+  duration_ms?: number | null
+  status: 'completed' | 'partial' | 'unavailable' | 'failed' | 'cancelled' | 'disabled' | 'busy'
+  segments: NativeVoiceRecordSegment[]
+  partial: boolean
+  retain_original: false
+  provider?: string | null
+  model?: string | null
+}
+export interface NativeVoiceRecordSegment {
+  offset_ms: number
+  channel: 'microphone' | 'assistant_playback'
+  text: string
+  boundary_known: boolean
+}
 /** ``operation`` + ``payload`` are validated by ``hermes_state_mutations.validate_action``; ``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace/turn_budget. ``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite the session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``turn_budget`` (``{max_turns}``) sets an explicit positive finite next-turn cap. */
 export interface SessionMutateParams {
   session_id: string
@@ -6897,6 +6942,8 @@ export interface CanonicalRpcMethods {
   'session.list': { params: CanonicalListParams; result: CanonicalListResult }
   /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, turn_budget, workspace, compress, import). */
   'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
+  /** Read one bounded newest-first page of the attached authenticated actor's native voice session receipts, independently of physical message history. */
+  'session.native_voice_records': { params: NativeVoiceRecordsParams; result: NativeVoiceRecordsResult }
   /** Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners. */
   'session.prune': { params: SessionPruneParams; result: SessionPruneResult }
   'session.redirect': { params: CanonicalCorrectionParams; result: CanonicalCorrectionResult }
@@ -6950,6 +6997,7 @@ export const CANONICAL_RPC_METHODS = [
   'session.interrupt',
   'session.list',
   'session.mutate',
+  'session.native_voice_records',
   'session.prune',
   'session.redirect',
   'session.resume',

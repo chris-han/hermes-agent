@@ -2,6 +2,7 @@ import { REASONING_EFFORTS } from '@hermes/shared'
 
 import { LOCALE_VOICE_DEFAULTS } from '@/i18n/voice-defaults'
 import {
+  AudioLines,
   Box,
   Brain,
   Globe,
@@ -16,6 +17,8 @@ import {
   Wrench
 } from '@/lib/icons'
 import type { ThemeMode } from '@/themes/context'
+
+import { LIVE_FIELDS } from './live-settings-contract'
 
 // Single source of truth for built-in personality names lives in
 // lib/personalities (mirrors hermes_cli/personality.py BUILTIN_PERSONALITIES).
@@ -787,9 +790,6 @@ export const SECTIONS: DesktopConfigSection[] = [
     label: 'Voice',
     icon: Mic,
     keys: [
-      'voice.voice_chat_mode',
-      'voice.gpt_live.voice',
-      'voice.gpt_live.instructions',
       'tts.provider',
       'stt.enabled',
       'stt.echo_transcripts',
@@ -836,6 +836,12 @@ export const SECTIONS: DesktopConfigSection[] = [
       'voice.max_recording_seconds',
       'voice.client_direct'
     ]
+  },
+  {
+    id: 'live',
+    label: 'Live',
+    icon: AudioLines,
+    keys: [...LIVE_FIELDS]
   },
   {
     id: 'advanced',

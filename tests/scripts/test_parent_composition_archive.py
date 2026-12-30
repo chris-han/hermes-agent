@@ -128,6 +128,7 @@ def test_bad_composition_stops_the_isolated_launcher_before_pm_bootstrap(
 @pytest.mark.parametrize("provider", [b"ASSETS = {}\n", b"\xef\xbb\xbfASSETS = {}\n"], ids=["plain", "utf8-bom"])
 def test_native_source_composition_preserves_committed_resource_paths_and_bytes(tmp_path, isolated_git_defaults, provider):
     from scripts.build_hermes_windows import stage_parent_composition
+    from scripts.bundles.parent_composition import DESKTOP_SOURCES, verify_desktop_sources
 
     source = tmp_path / "Runtime source"
     agent = tmp_path / "Agent source"
@@ -139,9 +140,11 @@ def test_native_source_composition_preserves_committed_resource_paths_and_bytes(
         "bootstrap/industry_simulator/registry.py",
     }
     for key in [
-        *registry, "bootstrap/industry_simulator/excluded/plugin.py",
+        *registry, *DESKTOP_SOURCES, "bootstrap/industry_simulator/excluded/plugin.py",
         "bootstrap/industry_simulator/excluded/dataset_manifest.json",
-        "src/plugins/sensevoice_stt/provider.py", "src/prompts/chat/voice.json",
+        "src/plugins/tender_journey/__init__.py", "src/agents/webapi/session_routes.py",
+        "src/plugins/unrelated_new_domain/__init__.py", "src/agents/launcher.py",
+        "src/prompts/chat/unrelated-domain.json", "src/services/tender_delivery.py",
         "bootstrap/common_knowledge/a", "docs/workshop/materials/b", "pyproject.toml",
         *(licenses + name for name in ("FunASR-MODEL-LICENSE.txt", "export-LICENSE.txt",
                                        "SenseVoice-model-card.md", "license-provenance.json")),
@@ -153,13 +156,39 @@ def test_native_source_composition_preserves_committed_resource_paths_and_bytes(
     destination = stage_parent_composition(source, agent)
     metadata = verify(destination)
     assert metadata["parent_commit"] == revision
+    sources = {entry["path"] for entry in metadata["files"] if entry["path"].startswith("src/")}
+    assert sources == DESKTOP_SOURCES
+    assert {
+        "src/plugins/sensevoice_stt/provider.py", "src/prompts/chat/native-duplex-voice.json",
+        "src/agents/native_installed_registration.py", "src/services/deterministic_rule_evaluator.py",
+        "src/agents/operations/collection-definition-v2.json",
+        "src/agents/operations/metric-definition-v1.json", "src/agents/operations/metric-definition-v2.json",
+    } <= sources
+    assert "src/agents/sessiondb_dev_fs.py" not in sources
+    assert not (destination / "src/plugins/tender_journey").exists()
+    assert not (destination / "src/agents/webapi/session_routes.py").exists()
     assert {entry["path"] for entry in metadata["files"]
             if entry["path"].startswith("bootstrap/")} == registry | {"bootstrap/common_knowledge/a"}
     assert not (destination / "composition.json").read_bytes().count(b"\r")
-    for entry in metadata["files"]:
-        name = entry["path"]
-        assert "\\" not in name
-        staged = _git(agent, "show", ":semantier-runtime/" + name)
-        assert staged == (destination / name).read_bytes()
-        if name != "MODEL-NOTICE.txt":
-            assert staged == _git(source, "show", revision + ":" + name)
+    # Compare exact bytes in two Git calls, independent of the Git object format.
+    def assert_tree(repo, prefix, names):
+        with io.BytesIO(subprocess.check_output(
+            ["git", "cat-file", "--batch"], cwd=repo,
+            input=b"".join((prefix + name + "\n").encode() for name in names),
+        )) as blobs:
+            for name in names:
+                _, kind, size = blobs.readline().split()
+                assert kind == b"blob"
+                assert blobs.read(int(size)) == (destination / name).read_bytes()
+                assert blobs.read(1) == b"\n"
+            assert not blobs.read()
+
+    names = [entry["path"] for entry in metadata["files"]]
+    assert all("\\" not in name for name in names)
+    assert_tree(agent, ":semantier-runtime/", names)
+    assert_tree(source, revision + ":", [name for name in names if name != "MODEL-NOTICE.txt"])
+    rogue = destination / "src/plugins/unrelated_new_domain/__init__.py"
+    rogue.parent.mkdir()
+    rogue.write_bytes(provider)
+    with pytest.raises(ValueError, match="inventory mismatch"):
+        verify_desktop_sources(destination, metadata)

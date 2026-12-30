@@ -480,7 +480,7 @@ class DeterministicRuleEvaluator:
     ):
         """Compute a proposal, never authority, from one exact source rule.
 
-        Publication additionally requires the Tender verified binding/record owner.
+        Publication additionally requires the verified binding and record owner.
         The selected rule is returned from the complete, artifact-bound result set.
         """
         from services.ontology_rule_plan_compiler import OntologyRulePlanCompiler

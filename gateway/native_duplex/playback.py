@@ -24,18 +24,19 @@ class Playback:
     state: str = "unknown"
     cut: bool = False
     drain_pending: bool = False
+    patch_samples: int = PLAY_BYTES // 2
 
     def observe(self, msg, *, sent, finished):
         queued, played = msg["queuedSamples"], msg["playedSamples"]
         state, clock, audible = msg["state"], msg["deviceClock"], msg["audible"]
         if (type(queued) is not int or type(played) is not int or type(clock) is not bool
-                or not self.queued <= queued <= sent * (PLAY_BYTES // 2)
+                or not self.queued <= queued <= sent * self.patch_samples
                 or not self.played <= played <= queued
                 or type(audible) is not bool or (audible and played < 480)
                 or (self.audible and not audible)
                 or state not in ("playing", "drained", "interrupted")
                 or (state == "drained" and (not (finished or self.drain_pending)
-                                            or not queued or queued != sent * (PLAY_BYTES // 2)))):
+                                            or not queued or queued != sent * self.patch_samples))):
             raise ValueError("invalid native presentation feedback")
         if self.state in ("drained", "interrupted"):
             return False

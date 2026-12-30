@@ -31,10 +31,15 @@ def wiki_scope(boundary):
     return CoreFileScope.issue(ctx, boundary.session_id)
 
 
-def dispatch_native(name, args, **kwargs):
+def _current_native_boundary():
+    """Resolve the incumbent native turn; never derive authority from a payload."""
     from gateway.execution_boundary import current_execution_boundary
+    return current_execution_boundary()
+
+
+def dispatch_native(name, args, **kwargs):
     from agents.wiki_task_runtime import dispatch
-    return dispatch(wiki_scope(current_execution_boundary()), name, args, **kwargs)
+    return dispatch(wiki_scope(_current_native_boundary()), name, args, **kwargs)
 
 
 def register_wiki_tools():
@@ -58,6 +63,49 @@ def read_native_work_receipt(args, **kwargs):
     scope['workspace_slug'] = user.get('workspace_slug')
     context = background_identity_context(**scope)
     return json.dumps(read_receipt(context, args), ensure_ascii=False)
+
+
+def reserve_native_social_draft_effect(pin,expected_page,action="reserve_import",*,witness=None,draft_ref=None):
+    """Existing native business edge, not a model tool or new HTTP route."""
+    import hashlib
+    from contracts.workflow_execution import meeting_context_from_execution_boundary
+    from contracts.social_draft_receipt import exact_pin
+    from agents.governed_tool_context import resolve_authenticated_tool_context
+    from agents.social_managed_owner import require_selected_dev_draft_candidate
+    from agents.project_task_owner import require_project_task
+    from agents.corework_execution import workspace_execution_storage,scheduler_storage
+    from agents.task_process_boundary import scoped_runtime_credentials_protected
+    from services.core_work_service import CoreWorkService,canonical
+    bound=meeting_context_from_execution_boundary()
+    boundary=_current_native_boundary()
+    if boundary is None or not boundary.session_id or not isinstance(expected_page,dict):
+        raise PermissionError("SOCIAL_DRAFT_NATIVE_CONTEXT_REQUIRED")
+    if (expected_page.get("session_id")!=boundary.session_id or
+        not all(expected_page.get(k) is not None for k in ("session_id","profile_id","window_id","tab_id","guest_id","page_epoch"))):
+        raise PermissionError("SOCIAL_DRAFT_NATIVE_CONTEXT_REQUIRED")
+    # Project reads require the current server-issued session lease, not the
+    # background actor identity used for a persisted Work receipt. The
+    # existing explicit tool context's environment fallback has no lease and
+    # must not authorize an import, save or cold readback.
+    context=resolve_authenticated_tool_context()
+    if (context is None or not context.authenticated or context.membership_status!="active"
+        or not context.session_token_hash or type(context.session_issued_at) is not int
+        or (context.user_id,context.workspace_id,context.organization_id)!=
+           (bound.user_id,bound.workspace_id,bound.organization_id)
+        or Path(context.workspace_root).resolve()!=Path(bound.workspace_root).resolve()
+        or boundary.paths.hermes_home is None
+        or Path(context.hermes_home).resolve()!=Path(boundary.paths.hermes_home).resolve()):
+        raise PermissionError("SOCIAL_DRAFT_SIGNED_SESSION_REQUIRED")
+    require_selected_dev_draft_candidate()
+    selected=exact_pin(pin,boundary.session_id)
+    task=require_project_task(context,selected["project_id"],boundary.session_id,selected["project_binding_revision"])
+    if task.get("revision")!=selected["task_revision"]:
+        raise PermissionError("SOCIAL_DRAFT_TASK_REVISION_CHANGED")
+    target="sha256:"+hashlib.sha256(canonical(expected_page).encode()).hexdigest()
+    storage=scheduler_storage(context,workspace=True) if scoped_runtime_credentials_protected() else workspace_execution_storage(context)
+    with storage:
+        return CoreWorkService().social_draft_effect(context,pin=pin,session_ref=boundary.session_id,
+            action=action,target=target,witness=witness,draft_ref=draft_ref)
 
 
 def register_core_work_receipt_tool():

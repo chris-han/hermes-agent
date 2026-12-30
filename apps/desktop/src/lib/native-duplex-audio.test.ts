@@ -74,6 +74,36 @@ afterEach(() => {
 })
 
 describe('one native duplex input clock', () => {
+  it('schedules three accelerated blocks together and drops unpresented ones on a cut', async () => {
+    const r = rig()
+    await r.audio.open(r.collect, r.lost)
+    const speaker = r.contexts[1]
+    const fast = new Float32Array(6400).fill(.05)
+    speaker.currentTime = 1
+    r.audio.play(fast)
+    r.audio.play(fast)
+    expect(r.starts).toHaveLength(0)
+    expect(r.audio.stop(true)).toMatchObject({ queuedSamples: 12800, playedSamples: 0 })
+    r.audio.play(new Float32Array(6400))
+    r.audio.play(fast)
+    speaker.currentTime = 1.2
+    r.audio.play(fast)
+    expect(r.starts).toHaveLength(1)
+    expect(r.starts[0].buffer?.duration).toBeCloseTo(.4)
+    expect(r.starts[0].start).toHaveBeenCalledWith(1.2, 3520 / 48000)
+    const data = r.starts[0].buffer!.getChannelData(0)
+    expect(data[6399]).toBe(0)
+    expect(data[6400]).toBeCloseTo(.05)
+    expect(data[19199]).toBeCloseTo(.05)
+    r.audio.stop()
+    r.audio.play(fast)
+    r.audio.play(fast)
+    r.audio.drain(vi.fn())
+    expect(r.starts).toHaveLength(2)
+    expect(r.starts[1].buffer?.duration).toBeCloseTo(12800 / 48000)
+    r.audio.close()
+  })
+
   it('keeps up to 60 ms of the leading quiet without inserting silence or cutting speech', () => {
     const block = new Float32Array(7680)
     expect(playbackLead(block)).toBe(4800)

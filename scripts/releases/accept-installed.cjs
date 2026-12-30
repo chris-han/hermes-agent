@@ -69,6 +69,16 @@ async function installedWindow(pid) {
   return JSON.parse(stdout)
 }
 
+// The Acceptance bundle clears HERMES_HOME before desktop path resolution.
+// Pin both launch paths to the same private directory as a fresh installation.
+function acceptancePaths(output) {
+  const userdata = path.win32.join(output, 'userdata')
+  return {
+    HERMES_DESKTOP_USER_DATA_DIR: userdata,
+    HERMES_HOME: path.win32.join(userdata, 'hermes-home')
+  }
+}
+
 function verifyFacts(binding, native, app) {
   const local = name => path.win32.resolve(name).toLowerCase()
   assert.equal(local(native.path), local(binding.executable))
@@ -79,7 +89,7 @@ function verifyFacts(binding, native, app) {
   assert.equal(app.payload, 'bundled')
   assert.equal(app.commit, binding.sourceCommit)
   assert.equal(app.appVersion, binding.version)
-  assert.equal(local(app.hermesHome), local(path.win32.join(binding.output, 'hermes-home')))
+  assert.equal(local(app.hermesHome), local(acceptancePaths(binding.output).HERMES_HOME))
   return {
     packaged: true, version: app.appVersion, platform: app.platform, executable: native.path,
     commit: app.commit, packageVersion: native.version, windowVisible: native.windowVisible,
@@ -114,8 +124,7 @@ function launch(binding) {
   return spawn(binding.executable, ['--remote-debugging-pipe'], {
     cwd: path.dirname(binding.executable), stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'],
     env: {
-      ...env, HERMES_HOME: path.join(binding.output, 'hermes-home'),
-      HERMES_DESKTOP_USER_DATA_DIR: path.join(binding.output, 'userdata'),
+      ...env, ...acceptancePaths(binding.output),
       HERMES_DESKTOP_IGNORE_EXISTING: '1', HERMES_DESKTOP_SKIP_QUIT_CONFIRM: '1',
       HERMES_DESKTOP_SKIP_PROTOCOL_REGISTRATION: '1', HERMES_DESKTOP_CDP_PORT: 'off'
     }
@@ -208,4 +217,4 @@ if (require.main === module) {
   })
 }
 
-module.exports = { rendererTransport, verifyFacts, runPty, within, supervise }
+module.exports = { rendererTransport, verifyFacts, runPty, within, supervise, acceptancePaths }

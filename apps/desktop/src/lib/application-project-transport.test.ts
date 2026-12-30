@@ -22,3 +22,15 @@ it('requires matching immutable artifact receipts before exposing bytes', async 
   await expect(decode('GET', new Response('draft'))).rejects.toThrow()
   await expect(decode('GET', Response.json({cases: []}))).resolves.toEqual({cases: []})
 })
+
+it('retains hash-bearing JSON document bytes rather than parsing and reserializing them', async () => {
+  const raw = '{ "cases": [] }\n'
+  const bytes = new TextEncoder().encode(raw)
+  const hash = 'sha256:' + Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), b => b.toString(16).padStart(2, '0')).join('')
+  const headers = { 'content-type': 'application/json', 'x-content-sha256': hash }
+  const result = await decode('GET', new Response(raw, { headers })) as { bytes: ArrayBuffer; hash: string }
+  expect(result.hash).toBe(hash)
+  expect(new TextDecoder().decode(result.bytes)).toBe(raw)
+  await expect(decode('GET', new Response('{}', { headers }))).rejects.toThrow()
+  await expect(decode('GET', new Response(raw, { headers: { ...headers, 'x-content-sha256': '' } }))).rejects.toThrow()
+})

@@ -65,20 +65,12 @@ def test_installed_but_not_enabled_plugin_is_never_imported(client):
     assert client.get("/api/plugins/late-probe/ping").status_code == 404
 
 
-def test_desktop_source_dev_mounts_verified_tender_backend(client, monkeypatch):
-    from hermes_cli.config import load_config, save_config
+def test_desktop_source_dev_does_not_mount_a_domain_backend(client, monkeypatch):
+    from hermes_cli.web_server_dashboard import _discover_dashboard_plugins
 
     path = "/api/plugins/tender_journey/native-pack-verify"
     assert client.post(path, json={}).status_code == 404
-
     monkeypatch.setenv("HERMES_DESKTOP_DEV_SERVER", "http://127.0.0.1:5174")
     web_server._dashboard_plugins_cache = None
-    assert client.post(path, json={}).status_code == 422
-    rejected = client.post(path, json={"package": {}, "release_pin": {}})
-    assert rejected.status_code == 409
-    assert rejected.json()["detail"] == "NATIVE_TENDER_PACK_SCHEMA_INVALID"
-
-    cfg = load_config()
-    cfg.setdefault("plugins", {})["disabled"] = ["tender_journey"]
-    save_config(cfg)
+    assert all(p["name"] != "tender_journey" for p in _discover_dashboard_plugins())
     assert client.post(path, json={}).status_code == 404

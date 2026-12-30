@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-import hashlib
 import os
 import re
 import secrets
@@ -41,6 +40,13 @@ from agents.auth_db import (
     retain_snapshot,
     save_weixin_login_states,
 )
+from agents.identity_values import (
+    DEVELOPMENT_OWNER_LOGIN,
+    _default_t6_materialization_policy,
+    _normalize_optional_text,
+    _normalize_t6_materialization_policy,
+    _now_iso,
+)
 from agents.runtime_memory_boundary import sanitize_user_memory_profile
 from runtime_paths import (
     platform_runtime_root,
@@ -57,7 +63,6 @@ FEISHU_LINK_STATE_TTL_SECONDS = 600
 ORG_MEMBERSHIP_STATUSES = frozenset({"unassigned", "pending", "active", "suspended", "revoked"})
 ORG_MEMBER_ROLES = frozenset({"owner", "admin", "member", "governance_security_reviewer"})
 ORG_DATASET_TYPES = frozenset({"DEMO", "REAL", "DEVELOPMENT", "DEFAULT_REALISTIC_SAMPLE"})
-T6_MATERIALIZATION_MODES = frozenset({"AUTO", "APPROVAL"})
 
 _WRITE_LOCK = threading.RLock()
 _PASSWORD_HASHER = PasswordHasher(
@@ -166,10 +171,6 @@ def _write_json(path: Path, payload: Any) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
     tmp.replace(path)
-
-
-def _now_iso() -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
 def _legacy_auth_json_loader(kind: str) -> Any:
@@ -303,13 +304,6 @@ def _slug_login(raw: str) -> str:
     return value[:48] or "user"
 
 
-def _normalize_optional_text(value: str | None) -> str | None:
-    if value is None:
-        return None
-    normalized = value.strip()
-    return normalized or None
-
-
 def _slug_org_id(raw: str) -> str:
     value = "".join(ch.lower() if ch.isalnum() else "-" for ch in raw.strip())
     compact = "-".join(part for part in value.split("-") if part)
@@ -334,123 +328,6 @@ def _normalize_dataset_type(value: str | None) -> str | None:
         return None
     upper = normalized.upper()
     return upper if upper in ORG_DATASET_TYPES else None
-
-
-def _normalize_string_list(value: Any) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    normalized: list[str] = []
-    for item in value:
-        if not isinstance(item, str):
-            continue
-        trimmed = item.strip()
-        if not trimmed:
-            continue
-        normalized.append(trimmed)
-    deduped = sorted({item for item in normalized})
-    return deduped
-
-
-def _normalize_confidence_thresholds(value: Any) -> dict[str, float]:
-    if not isinstance(value, dict):
-        return {}
-    normalized: dict[str, float] = {}
-    for key, raw in value.items():
-        if not isinstance(key, str):
-            continue
-        threshold_key = key.strip()
-        if not threshold_key:
-            continue
-        try:
-            threshold_value = float(raw)
-        except (TypeError, ValueError):
-            continue
-        normalized[threshold_key] = threshold_value
-    return dict(sorted(normalized.items(), key=lambda item: item[0]))
-
-
-def _normalize_escalation_rules(value: Any) -> dict[str, Any]:
-    if not isinstance(value, dict):
-        return {}
-    normalized: dict[str, Any] = {}
-    for key, raw in value.items():
-        if not isinstance(key, str):
-            continue
-        rule_key = key.strip()
-        if not rule_key:
-            continue
-        normalized[rule_key] = raw
-    return dict(sorted(normalized.items(), key=lambda item: item[0]))
-
-
-def _default_t6_materialization_policy() -> dict[str, Any]:
-    return {
-        "default_mode": "AUTO",
-        "auto_allowed_claim_classes": [],
-        "approval_required_claim_classes": [],
-        "confidence_thresholds": {},
-        "escalation_rules": {},
-    }
-
-
-def _materialization_policy_hash(policy: dict[str, Any]) -> str:
-    canonical = json.dumps(policy, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
-def _normalize_t6_materialization_policy(
-    policy: dict[str, Any] | None,
-    *,
-    existing_policy: dict[str, Any] | None = None,
-    updated_at: str | None = None,
-) -> dict[str, Any]:
-    updates = policy if isinstance(policy, dict) else {}
-    base = dict(existing_policy) if isinstance(existing_policy, dict) else _default_t6_materialization_policy()
-    requested_mode = _normalize_optional_text(str(updates.get("default_mode") or ""))
-    if requested_mode is not None:
-        requested_mode = requested_mode.upper()
-    if requested_mode in {"AUTOAPPROVE", "AUTO_APPROVE"}:
-        requested_mode = "AUTO"
-    default_mode = (
-        requested_mode
-        if requested_mode in T6_MATERIALIZATION_MODES
-        else str(base.get("default_mode") or "AUTO")
-    )
-    if default_mode not in T6_MATERIALIZATION_MODES:
-        default_mode = "AUTO"
-
-    auto_allowed_claim_classes = (
-        _normalize_string_list(updates.get("auto_allowed_claim_classes"))
-        if "auto_allowed_claim_classes" in updates
-        else _normalize_string_list(base.get("auto_allowed_claim_classes"))
-    )
-    approval_required_claim_classes = (
-        _normalize_string_list(updates.get("approval_required_claim_classes"))
-        if "approval_required_claim_classes" in updates
-        else _normalize_string_list(base.get("approval_required_claim_classes"))
-    )
-    confidence_thresholds = (
-        _normalize_confidence_thresholds(updates.get("confidence_thresholds"))
-        if "confidence_thresholds" in updates
-        else _normalize_confidence_thresholds(base.get("confidence_thresholds"))
-    )
-    escalation_rules = (
-        _normalize_escalation_rules(updates.get("escalation_rules"))
-        if "escalation_rules" in updates
-        else _normalize_escalation_rules(base.get("escalation_rules"))
-    )
-
-    normalized_without_meta = {
-        "default_mode": default_mode,
-        "auto_allowed_claim_classes": auto_allowed_claim_classes,
-        "approval_required_claim_classes": approval_required_claim_classes,
-        "confidence_thresholds": confidence_thresholds,
-        "escalation_rules": escalation_rules,
-    }
-    normalized = dict(normalized_without_meta)
-    normalized["policy_version_hash"] = _materialization_policy_hash(normalized_without_meta)
-    normalized["updated_at"] = updated_at or _normalize_optional_text(str(base.get("updated_at") or "")) or _now_iso()
-    return normalized
 
 
 def _load_seeded_organization_profiles() -> tuple[dict[str, Any], ...]:
@@ -610,6 +487,10 @@ def _load_organization_events() -> list[dict[str, Any]]:
 
 
 def _append_organization_event(event: dict[str, Any]) -> None:
+    if is_postgresql():
+        _ensure_auth_store()
+        save_organization_events([event])
+        return
     events = _load_organization_events()
     events.append(event)
     _ensure_auth_store()
@@ -1612,18 +1493,84 @@ def join_organization(
         return users[user_id]
 
 
+class OrganizationSelectionConflict(ValueError):
+    """The authenticated Workspace scope changed before selection committed."""
+
+
+def _switch_fenced_personal_organization(*, user_id, workspace_id, source, target, actor_user_id):
+    from psycopg.errors import LockNotAvailable
+
+    from agents.auth_db_postgres import IdentityConflict, write_transaction
+
+    if actor_user_id != user_id or not workspace_id or not source:
+        raise PermissionError("signed Workspace scope required")
+    switch = (user_id, source, target) if source != target else None
+    try:
+        with _WRITE_LOCK, write_transaction(organization_switch=switch):
+            _ensure_auth_store()
+            users = load_users()
+            user = users.get(user_id)
+            if not isinstance(user, dict):
+                raise KeyError(user_id)
+            current = _resolve_current_membership(user)
+            if user.get("workspace_id") != workspace_id or current["organization_id"] != source:
+                raise OrganizationSelectionConflict("Organization context changed; refresh before switching")
+            if user.get("disabled") or user.get("status", "active") != "active" or current["membership_status"] != "active":
+                raise PermissionError("active Workspace membership required")
+            memberships = {m["organization_id"]: m for m in _organization_memberships(user)}
+            selected = memberships.get(target)
+            if not selected:
+                raise ValueError("membership not found")
+            if not switch:
+                return user
+            # No new organization or payer is admitted. The active nonpersonal
+            # membership is retained so the same signed user can select it again.
+            personal = f"personal-{user_id}"
+            personal_membership = memberships.get(personal) or {}
+            organizations = _load_organizations()
+            personal_organization = organizations.get(personal) or {}
+            if (personal not in (source, target) or source not in organizations or target not in organizations
+                or personal_organization.get("created_by") != user_id or personal_organization.get("kind") != "personal"
+                or selected["membership_status"] != "active"
+                or personal_membership.get("membership_status") != "active"
+                or personal_membership.get("member_role") != "owner"):
+                raise PermissionError("two existing active scopes including the user's personal organization required")
+            updated = _sync_user_membership_fields({
+                **user, "default_organization_id": target, "updated_at": _now_iso(),
+            })
+            # Selection updates derived context, not the raw membership set.
+            updated["organization_memberships"] = user["organization_memberships"]
+            users[user_id] = updated
+            save_users(users)
+            _record_organization_event(
+                organization_id=target, actor_user_id=user_id, subject_user_id=user_id,
+                event_type="organization_switched",
+            )
+            return updated
+    except LockNotAvailable as exc:
+        raise OrganizationSelectionConflict("Organization selection is busy; refresh before switching") from exc
+    except IdentityConflict as exc:
+        raise OrganizationSelectionConflict("Organization context changed; refresh before switching") from exc
+
+
 def switch_user_organization(
     *,
     user_id: str,
     organization_id: str,
     actor_user_id: str,
+    expected_organization_id: str | None = None,
+    expected_workspace_id: str | None = None,
 ) -> dict[str, Any]:
     normalized_org_id = _canonical_organization_id(organization_id)
     if normalized_org_id is None:
         raise ValueError("organization_id required")
     from storage.project_continuity_fence import project_fence_enabled
 
-    protected = project_fence_enabled()
+    if project_fence_enabled():
+        return _switch_fenced_personal_organization(
+            user_id=user_id, workspace_id=expected_workspace_id, source=expected_organization_id,
+            target=normalized_org_id, actor_user_id=actor_user_id,
+        )
     with _WRITE_LOCK, identity_write_transaction():
         users, correlations = _load_user_state()
         user = users.get(user_id)
@@ -1632,10 +1579,6 @@ def switch_user_organization(
         memberships = _organization_memberships(user)
         if not any(item["organization_id"] == normalized_org_id for item in memberships):
             raise ValueError("membership not found")
-        if protected:
-            if _resolve_current_membership(user)["organization_id"] != normalized_org_id:
-                raise ValueError("organization switch requires multiple project fence scopes")
-            return user
         user["default_organization_id"] = normalized_org_id
         user["updated_at"] = _now_iso()
         users[user_id] = _sync_user_membership_fields(user)
@@ -1845,6 +1788,12 @@ def _reject_reserved_password_login(login: str) -> None:
 
 
 def register_password_user(*, login_name: str, password: str, model_preference: str = "platform_recommended") -> dict[str, Any]:
+    """Ordinary public signup always creates a REAL personal organization."""
+    return _register_password_user(login_name=login_name, password=password, model_preference=model_preference)
+
+
+def _register_password_user(*, login_name: str, password: str, model_preference: str = "platform_recommended",
+                            development_owner: bool = False) -> dict[str, Any]:
     from agents.model_gateway.default_models import normalize_preference
     model_preference = normalize_preference(model_preference)
     login = login_name.strip().lower()
@@ -1853,6 +1802,11 @@ def register_password_user(*, login_name: str, password: str, model_preference: 
     if not 8 <= len(password.strip()) <= 256:
         raise ValueError("Password must contain 8–256 characters")
     _reject_reserved_password_login(login)
+    if development_owner:
+        if not is_postgresql() or login != DEVELOPMENT_OWNER_LOGIN:
+            raise ValueError("Private DEVELOPMENT owner requires the exact PostgreSQL bootstrap login")
+    elif login == DEVELOPMENT_OWNER_LOGIN:
+        raise ValueError("Reserved DEVELOPMENT test owner login")
     password_hash = hash_local_password(password.strip())
     with _WRITE_LOCK, identity_write_transaction():
         _ensure_auth_store()
@@ -1869,7 +1823,7 @@ def register_password_user(*, login_name: str, password: str, model_preference: 
         }
         if is_postgresql():
             from agents.auth_db_postgres import provision_personal_signup
-            provision_personal_signup(user)
+            provision_personal_signup(user, development_owner=development_owner)
         else:
             insert_password_user(user)
     # Protected Identity deployments with a separate Workspace filesystem must

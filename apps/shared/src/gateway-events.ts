@@ -9,8 +9,8 @@
  * `tests/tui_gateway/contracts/test_generated.py` fails when the committed file is stale, so a field the
  * backend stops sending fails `tsc` here instead of drifting.
  *
- * This module adds only what the wire does not carry: the client-local synthetic events the TUI
- * transport publishes into the same handler stream, and the `GatewayEvent` envelope.
+ * This module adds the client-local synthetic events, canonical AuthorityConnection event
+ * overlays outside the generated TUI backend contract, and the `GatewayEvent` envelope.
  */
 import type { BackendGatewayEventMap } from './gateway-contract.generated.js'
 
@@ -49,7 +49,19 @@ export interface ClientLocalGatewayEventMap {
   'session.replay_gap': { latest_seq?: number; replay_epoch?: string }
 }
 
-export interface GatewayEventMap extends BackendGatewayEventMap, ClientLocalGatewayEventMap {}
+/** Canonical AuthorityConnection notifications, not generated tui_gateway notifications. */
+export interface CanonicalGatewayEventMap {
+  /** Committed session mutation or display-only history invalidation. No native transcript body. */
+  'session.updated': {
+    session_id?: string
+    revision?: number
+    execution_generation?: number
+    history_changed?: boolean
+    native_voice_records_changed?: boolean
+  }
+}
+
+export interface GatewayEventMap extends BackendGatewayEventMap, ClientLocalGatewayEventMap, CanonicalGatewayEventMap {}
 
 export type GatewayEventName = keyof GatewayEventMap
 

@@ -44,7 +44,7 @@ export class DesktopAudio implements DuplexAudio {
   private completedAt = 0
   private readonly spans: { start: number; end: number }[] = []
   private next = 0
-  private initial?: { pcm: Float32Array; lead: number }
+  private initial?: { blocks: Float32Array[]; lead: number }
   private leadSamples = 0
   private closed = false
 
@@ -163,31 +163,38 @@ export class DesktopAudio implements DuplexAudio {
     const initial = this.initial
 
     if (initial) {
+      initial.blocks.push(pcm)
+      if (pcm.length === 6400 && initial.blocks.length < 3) { return }
       this.initial = undefined
-      this.schedule(ctx, initial.pcm, initial.lead, pcm)
+      this.schedule(ctx, initial.blocks, initial.lead)
 
       return
     }
 
-    // The native filter can emit a nearly silent first patch. Pair it with
-    // the single prefetched successor before moving the playback cursor.
+    // At 1.2× retain three blocks (400 ms before trimming) through the
+    // first listener and prompt transitions. A short reply drains early.
     const lead = this.next === 0 ? playbackLead(pcm) : 0
 
-    if (lead) {
-      this.initial = { pcm, lead }
+    if (lead || (this.next === 0 && pcm.length === 6400)) {
+      this.initial = { blocks: [pcm], lead }
 
       return
     }
 
-    this.schedule(ctx, pcm, 0)
+    this.schedule(ctx, [pcm], 0)
   }
 
-  private schedule(ctx: AudioContext, pcm: Float32Array, lead: number, second?: Float32Array) {
-    const buffer = ctx.createBuffer(1, pcm.length + (second?.length ?? 0), 48000)
+  private schedule(ctx: AudioContext, blocks: Float32Array[], lead: number) {
+    const length = blocks.reduce((total, block) => total + block.length, 0)
+    const buffer = ctx.createBuffer(1, length, 48000)
     const channel = buffer.getChannelData(0)
-    channel.set(pcm)
+    let index = 0
 
-    if (second) { channel.set(second, pcm.length) }
+    for (const block of blocks) {
+      channel.set(block, index)
+      index += block.length
+    }
+
     const source = ctx.createBufferSource()
     source.buffer = buffer
     source.connect(ctx.destination)
@@ -300,7 +307,7 @@ export class DesktopAudio implements DuplexAudio {
     const initial = this.initial
     this.initial = undefined
 
-    if (this.output && initial && !this.closed) { this.schedule(this.output, initial.pcm, initial.lead) }
+    if (this.output && initial && !this.closed) { this.schedule(this.output, initial.blocks, initial.lead) }
     this.done = done
     this.settle()
   }

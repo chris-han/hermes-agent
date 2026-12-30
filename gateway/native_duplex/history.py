@@ -2,12 +2,14 @@
 
 A local voice turn can finish while a Hermes task owns the transcript. Store a
 private, redacted receipt first, then project it exactly once at an idle owner
-boundary. A crash/reconnect retains receipts. No microphone audio is persisted.
+boundary. A crash/reconnect retains text receipts. No microphone audio is persisted.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import math
+import re
 import time
 
 from agent.redact import redact_sensitive_text
@@ -32,6 +34,7 @@ class DialogueHistory:
         self.prefix = "native_voice_turn:" + scope
         self.delivery = "native_voice_delivery:" + scope
         self.latest = "native_voice_last_delivery:" + scope
+        self.post_prefix = "native_voice_transcript:" + scope
 
     def _key(self, origin):
         return self.prefix + self.chat.epoch + ":" + str(origin)
@@ -51,6 +54,56 @@ class DialogueHistory:
         if not key.startswith(self.delivery):
             raise PermissionError("foreign native delivery")
         return self._playback_view(json.loads(db.get_meta(key)))
+
+    def save_transcript(self, epoch, ended_at, result, *, started_at=None, duration_ms=None,
+                        preserve_existing=False):
+        """Separate actor-owned receipt: never a Chat admission or a history rewrite."""
+        chat = self.chat
+        chat.verify()
+        if not isinstance(epoch, str) or not re.fullmatch(r"[0-9a-f]{32}", epoch):
+            raise ValueError("invalid native transcript epoch")
+        if type(ended_at) not in (int, float) or not math.isfinite(ended_at) or ended_at <= 0:
+            raise ValueError("invalid native transcript time")
+        if started_at is not None and (type(started_at) not in (int, float)
+                                      or not math.isfinite(started_at) or not 0 < started_at <= ended_at):
+            raise ValueError("invalid native transcript start")
+        if duration_ms is not None and (type(duration_ms) is not int or duration_ms < 0):
+            raise ValueError("invalid native transcript duration")
+        if preserve_existing and (result["status"] != "cancelled" or result["segments"]):
+            raise ValueError("only status-only cancellation may preserve an existing receipt")
+        segments = [dict(part, text=redact_sensitive_text(part["text"])) for part in result["segments"]]
+        value = dict(status=result["status"], partial=result["partial"], epoch=epoch,
+                     ended_at=ended_at, segments=segments, retain_original=False)
+        for name, item in (("started_at", started_at), ("duration_ms", duration_ms),
+                           ("provider", result.get("provider")), ("model", result.get("model"))):
+            if item is not None:
+                value[name] = item
+        from tui_gateway.contracts.canonical import NativeVoiceSessionRecord
+        NativeVoiceSessionRecord.model_validate(value, strict=True)
+        key = self.post_prefix + epoch
+        db = chat.owner.db
+
+        def write(conn):
+            chat.verify()
+            _epoch(conn, chat.term)
+            old = self._row(conn, key)
+            if old is not None:
+                if old != value and not preserve_existing:
+                    raise ValueError("conflicting native transcript receipt")
+                return False, old
+            db.set_meta(key, json.dumps(value, ensure_ascii=False), cursor=conn)
+            return True, value
+        events = chat.owner.sessions[chat.ref.session_id].event_stream
+        with events.lock:
+            changed, stored = db._execute_write(write)
+            if changed:
+                handle = chat.owner._handle(chat.ref)
+                events.publish(chat.ref.session_id, {
+                    "session_id": chat.ref.session_id, "revision": handle.revision,
+                    "execution_generation": handle.execution_generation,
+                    "native_voice_records_changed": True,
+                }, event_type="session.updated")
+        return stored
 
     def _playback_view(self, value):
         # Reconnecting while Chat owns the transcript can defer projection.

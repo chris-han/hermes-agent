@@ -115,6 +115,15 @@ class WindowsResources:
         ))
         if (major.value, minor.value) != (8, 9) or not self.uuid.startswith("GPU-"):
             raise ValueError("unqualified CUDA device")
+        _check(nv.nvmlDeviceGetName(self.device, buf, len(buf)))
+        model = buf.value.decode("ascii")
+        _check(nv.nvmlSystemGetDriverVersion(buf, len(buf)))
+        driver = buf.value.decode("ascii")
+        gpu = _Memory(version=(2 << 24) | c.sizeof(_Memory))
+        _check(nv.nvmlDeviceGetMemoryInfo_v2(self.device, c.byref(gpu)))
+        if not model or not driver or not gpu.total:
+            raise ValueError("missing GPU identity")
+        self.gpu_profile = model, driver, gpu.total >> 20
 
     def close(self):
         if self.initialized:
@@ -156,7 +165,7 @@ class WindowsResources:
         util = (w.DWORD * 2)()
         _check(self.nv.nvmlDeviceGetMemoryInfo_v2(self.device, c.byref(gpu)))
         _check(self.nv.nvmlDeviceGetUtilizationRates(self.device, util))
-        if gpu.total < gpu.free or gpu.free <= 0 or util[0] > 100:
+        if gpu.total >> 20 != self.gpu_profile[2] or not 0 < gpu.free <= gpu.total or util[0] > 100:
             raise OSError("invalid GPU metrics")
         rss = 0
         self._owned = ()

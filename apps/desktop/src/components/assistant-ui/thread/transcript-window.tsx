@@ -1,6 +1,7 @@
 import { createContext, type ReactNode, useContext, useMemo } from 'react'
 
 import type { ChatMessage } from '@/lib/chat-messages'
+import type { VoiceSessionRecord } from '@/lib/voice-session-record'
 
 export interface TranscriptWindowValue {
   /** Store holds older messages the runtime window has not materialized. */
@@ -11,6 +12,7 @@ export interface TranscriptWindowValue {
   returnToLatest?: () => void
   isHistorical?: boolean
   newerAvailable?: boolean
+  voiceHistory?: { records: readonly VoiceSessionRecord[]; hasOlderPhysical: boolean; hasOlder: boolean; loading: boolean; error: boolean; loadOlder: () => Promise<boolean> } | null
   /** Exactly the selected bounded source slice, not the full live store. */
   currentMessages?: readonly ChatMessage[]
   /** Pull a page, capturing the reader immediately before the prepend commits.
@@ -26,6 +28,7 @@ const DEFAULT_TRANSCRIPT_WINDOW: Required<TranscriptWindowValue> = {
   returnToLatest: () => {},
   isHistorical: false,
   newerAvailable: false,
+  voiceHistory: null,
   currentMessages: []
 }
 

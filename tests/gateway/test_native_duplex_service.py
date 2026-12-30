@@ -1,5 +1,6 @@
 """The owner loop grants one epoch. Passive followers cannot interleave or resume it."""
 import os
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -24,6 +25,10 @@ def service(tmp_path):
     runner = SimpleNamespace(_running=True, _draining=False, _desktop_service=None)
     service = VoiceService(runner, tmp_path)
     service.worker = Child()
+    from gateway.native_duplex.resources import Sample
+
+    service.sample_at = time.monotonic()
+    service.sample = Sample(11000, 40000, 10500, 0, 400000, 2, 4, 0)
     service.reason = "ready"
     service.model_availability = "available"
     return service
@@ -38,6 +43,7 @@ async def test_watchers_share_readiness_but_not_capture_or_release_rights(tmp_pa
     assert live.worker.calls == []
     assert await live.start(a, "one", "zh", "一", backend="team/selected")
     assert live.worker.calls[0][0]["backend"] == "team/selected"
+    assert live.worker.calls[0][0]["voice"] == "clara"
     assert live.status(b) == "busy"
     assert not await live.start(b, "two", "en", "")
     await live.end(b)
@@ -47,7 +53,8 @@ async def test_watchers_share_readiness_but_not_capture_or_release_rights(tmp_pa
     await live.end(a)
     assert [m["op"] for m, _ in live.worker.calls] == ["start", "end"]
     assert live.status(b) == "ready"
-    assert await live.start(b, "two", "en", "")
+    assert await live.start(b, "two", "en", "", voice="adrian")
+    assert live.worker.calls[-1][0]["voice"] == "adrian"
     with pytest.raises(PermissionError):
         await live.call(a, "abort")
     assert live.worker.calls[-1][0]["epoch"] == "two"
@@ -195,8 +202,10 @@ async def test_trace_covers_guard_warmup_and_natural_worker_stop(monkeypatch, tm
     monkeypatch.setattr(module.ModelLock, "acquire", lambda self: True)
 
     class Resource:
+        gpu_profile = ("NVIDIA GeForce RTX 4080 Laptop GPU", "616.92", 12282)
+
         def sample(self, worker):
-            return Sample(13000, 30000, 2600 if worker else 10700, 10, 50000, 3, 5, 2100 if worker else 0)
+            return Sample(13000, 30000, 1400 if worker else 9337, 10, 50000, 3, 5, 2100 if worker else 0)
 
         def owned_dedicated(self):
             return 8050
@@ -294,3 +303,26 @@ async def test_slow_4b_warmup_has_a_finite_deadline_and_cannot_rearm_itself(tmp_
             await live._check_boot(pending, BOOT_SECONDS, BOOT_SECONDS)
     finally:
         pending.cancel()
+
+
+@pytest.mark.asyncio
+async def test_stalled_sampler_cannot_grant_or_retain_a_ready_lease(monkeypatch, tmp_path):
+    from gateway.native_duplex import service as module
+    from gateway.native_duplex.resources import Sample
+
+    live = service(tmp_path)
+    client = object()
+    live.watchers.add(client)
+    sample = Sample(11000, 40000, 10500, 0, 400000, 2, 4, 0)
+    live.sample = sample
+    live.sample_at = module.time.monotonic() - 3
+    assert live.status(client) != "ready"
+    assert not await live.start(client, "stale", "zh", "")
+    assert not live.worker.calls
+    telemetry = SimpleNamespace(sample=lambda identity: sample, gpu_profile=None)
+    assert await live._observe(telemetry, live.worker, module.time.monotonic() - 3) == "pressure"
+    assert live.status(client) != "ready"
+    assert await live._observe(telemetry, live.worker, module.time.monotonic()) == ""
+    assert live.status(client) == "ready"
+    live.sample_at = module.time.monotonic() + 1
+    assert live.status(client) != "ready"

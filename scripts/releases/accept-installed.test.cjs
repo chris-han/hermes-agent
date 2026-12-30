@@ -2,7 +2,7 @@ const assert = require('node:assert/strict')
 const { PassThrough } = require('node:stream')
 const test = require('node:test')
 const { EventEmitter } = require('node:events')
-const { rendererTransport, verifyFacts, runPty, within, supervise } = require('./accept-installed.cjs')
+const { rendererTransport, verifyFacts, runPty, within, supervise, acceptancePaths } = require('./accept-installed.cjs')
 
 test('private renderer pipe frames fragmented UTF-8 and closes on invalid input', () => {
   const writer = new PassThrough()
@@ -26,6 +26,19 @@ test('private renderer pipe frames fragmented UTF-8 and closes on invalid input'
   assert.ok(reader.destroyed && writer.destroyed)
 })
 
+test('installed rehearsal and packaged desktop agree on a single private home', async () => {
+  const { resolveDesktopHermesHome } = await import('../../apps/desktop/electron/data-paths.mjs')
+  const env = acceptancePaths('D:\\isolated\\attempt')
+  assert.equal(env.HERMES_DESKTOP_USER_DATA_DIR, 'D:\\isolated\\attempt\\userdata')
+  assert.equal(env.HERMES_HOME, 'D:\\isolated\\attempt\\userdata\\hermes-home')
+  const { applyBundleEnvironment } = await import('../../apps/desktop/scripts/bundle-env.mjs')
+  const bundled = applyBundleEnvironment(env, { HERMES_HOME: null, HERMES_DATA_DIR_SUFFIX: '-semantier-acceptance' })
+  for (const effective of [env, bundled]) {
+    const home = resolveDesktopHermesHome({ home: 'C:\\elsewhere', env: effective, platform: 'win32' })
+    assert.equal(home, env.HERMES_HOME)
+  }
+})
+
 test('only the installed, visible, isolated bundle at the bound revision qualifies', () => {
   const binding = {
     version: '0.0.123', sourceCommit: 'a'.repeat(40),
@@ -37,7 +50,7 @@ test('only the installed, visible, isolated bundle at the bound revision qualifi
   }
   const app = {
     platform: 'win32', payload: 'bundled', appVersion: binding.version, commit: binding.sourceCommit,
-    hermesHome: 'D:\\run\\hermes-home'
+    hermesHome: 'D:\\run\\userdata\\hermes-home'
   }
   assert.equal(verifyFacts(binding, native, app).version, binding.version)
   for (const delta of [{ path: 'C:\\user.exe' }, { registered: 'C:\\other.exe' },
@@ -45,7 +58,9 @@ test('only the installed, visible, isolated bundle at the bound revision qualifi
     assert.throws(() => verifyFacts(binding, { ...native, ...delta }, app))
   }
   for (const delta of [{ platform: 'linux' }, { payload: 'light' }, { appVersion: '0.0.124' },
-    { commit: 'b'.repeat(40) }, { hermesHome: 'D:\\user' }]) {
+    { commit: 'b'.repeat(40) }, { hermesHome: 'D:\\user' },
+    { hermesHome: 'D:\\run\\hermes-home' }, { hermesHome: 'D:\\run\\userdata' },
+    { hermesHome: 'D:\\other\\userdata\\hermes-home' }]) {
     assert.throws(() => verifyFacts(binding, native, { ...app, ...delta }))
   }
 })

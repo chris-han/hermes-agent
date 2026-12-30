@@ -1,1 +1,0 @@
-Another offered time: {start_time} – {end_time} ({timezone}).

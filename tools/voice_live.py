@@ -149,7 +149,8 @@ def resolve_gpt_live_status() -> dict[str, Any]:
     input_mode = voice_input_mode(voice)
     if mode == LOCAL_DUPLEX_MODE:
         # Live readiness comes only from an attached, current native Chat.
-        return {"mode": mode, "inputMode": input_mode, "available": False, "model": "AmphionLive", "voice": "",
+        from gateway.native_duplex.assets import MODEL_LABEL
+        return {"mode": mode, "inputMode": input_mode, "available": False, "model": MODEL_LABEL, "voice": "",
                 "reason": "native_handshake", "preference": voice.get("local_duplex_language", "follow-ui")}
     live = _live_section(voice)
     api_key, _base = _resolve_credentials(live)

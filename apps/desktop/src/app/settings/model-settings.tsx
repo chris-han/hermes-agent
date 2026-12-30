@@ -65,6 +65,7 @@ import { ListRow, ListRowSkeleton, Pill, SectionHeading, SectionHeadingSkeleton 
 import { SearchableSelect } from './searchable-select'
 import { modelSearchSource } from './settings-search'
 import { dismissStaleAux, readStaleAuxDismissal, staleAuxFingerprint } from './stale-aux-dismissal'
+import { type TranscriptionChoice, TranscriptionModelRow } from './transcription-model-row'
 
 // Skeleton mirror of the Model settings DOM so the page keeps its shape while
 // the provider/model catalog loads, instead of collapsing to a centered
@@ -308,6 +309,30 @@ interface ModelSettingsProps {
    *  Request-shaped on purpose — the API helpers treat `null` as "deliberately
    *  target the primary/default backend", so this prop never carries null. */
   scopeProfile?: string
+}
+
+function profileDefaults(config: Record<string, unknown>) {
+  // Hand-written `reasoning_effort: false`/`off` reaches us as boolean false
+  // ("false" once stringified) — show it as Off, not an empty select.
+  const rawEffort = String(getNested(config, 'agent.reasoning_effort') ?? '')
+    .trim()
+    .toLowerCase()
+
+  const effortValue = rawEffort === 'false' || rawEffort === 'disabled' ? 'none' : rawEffort || DEFAULT_REASONING_EFFORT
+
+  // One profile-default speed: Standard, Fast (Priority) or Ultrafast. Ultrafast
+  // only shows as a choice on models that offer it.
+  const tier = composerServiceTier(getNested(config, 'agent.service_tier'))
+  const fastOn = tier === 'priority'
+  const speedValue: SpeedTier = fastOn ? 'fast' : tier === 'ultrafast' ? 'ultrafast' : 'normal'
+
+  return { effortValue, fastOn, speedValue }
+}
+
+function transcriptionPatch(value: TranscriptionChoice) {
+  return typeof value === 'boolean'
+    ? { stt: { post_session: value } }
+    : { stt: { provider: value.provider, [value.provider]: { model: value.model } } }
 }
 
 export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: ModelSettingsProps) {
@@ -736,19 +761,7 @@ export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: Mod
   const fastSupported = mainCaps?.fast ?? false
   const ultrafastSupported = mainCaps?.ultrafast ?? false
 
-  // Hand-written `reasoning_effort: false`/`off` reaches us as boolean false
-  // ("false" once stringified) — show it as Off, not an empty select.
-  const rawEffort = String(getNested(config ?? {}, 'agent.reasoning_effort') ?? '')
-    .trim()
-    .toLowerCase()
-
-  const effortValue = rawEffort === 'false' || rawEffort === 'disabled' ? 'none' : rawEffort || DEFAULT_REASONING_EFFORT
-
-  // One profile-default speed: Standard, Fast (Priority) or Ultrafast. Ultrafast
-  // only shows as a choice on models that offer it.
-  const tier = composerServiceTier(getNested(config ?? {}, 'agent.service_tier'))
-  const fastOn = tier === 'priority'
-  const speedValue: SpeedTier = fastOn ? 'fast' : tier === 'ultrafast' ? 'ultrafast' : 'normal'
+  const { effortValue, fastOn, speedValue } = profileDefaults(config ?? {})
 
   // Persist a single agent.* default as a sparse patch (PUT /api/config
   // deep-merges onto disk). Never send the whole cached record: it is a
@@ -774,6 +787,24 @@ export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: Mod
     },
     [config, m.defaultsFailed, scopeProfile, setConfig, writeScope]
   )
+
+  const writeTranscriptionConfig = useCallback(async (value: TranscriptionChoice) => {
+    const epoch = profileEpoch.current
+    const patch = transcriptionPatch(value)
+    setApplying(true)
+    try {
+      await saveHermesConfig(patch, writeScope ?? scopeProfile)
+      const fresh = await getAuxiliaryModels(scopeProfile)
+      if (profileEpoch.current === epoch) {
+        setAuxiliary(fresh)
+        void invalidateHermesConfig(scopeProfile)
+      }
+    } catch (err) {
+      if (profileEpoch.current === epoch) { notifyError(err, m.defaultsFailed) }
+    } finally {
+      if (profileEpoch.current === epoch) { setApplying(false) }
+    }
+  }, [m.defaultsFailed, scopeProfile, writeScope])
 
   // Paste an API key for the selected `api_key` provider, persist it, then
   // refresh so the now-authenticated provider's models populate. Auto-selects
@@ -1339,6 +1370,8 @@ export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: Mod
             </div>
           )}
           <div className="grid gap-1">
+            <TranscriptionModelRow disabled={applying} onChange={value => void writeTranscriptionConfig(value)}
+              route={auxiliary?.transcription} />
             {auxRows.map(meta => {
               const copy = m.tasks[meta.key] ?? { label: meta.label ?? meta.key, hint: meta.hint ?? meta.key }
               const current = auxiliary?.tasks.find(entry => entry.task === meta.key)

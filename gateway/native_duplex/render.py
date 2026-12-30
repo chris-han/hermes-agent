@@ -1,6 +1,7 @@
-"""One Talker on its own ordered CUDA stream, advanced at most one patch ahead."""
+"""One Talker on its own ordered CUDA stream, with bounded lookahead."""
 from __future__ import annotations
 
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
 
@@ -63,7 +64,7 @@ class Rendering:
     def __init__(self, create, release):
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="native-synthesis")
         self._release = release
-        self._first = self._pending = None
+        self._pending = deque()
         self._retiring = None
         self._streaming = False
         self._append_jobs = []
@@ -75,7 +76,7 @@ class Rendering:
             raise
 
     def initialize(self, setup):
-        if self._pending is not None:
+        if self._pending:
             raise RuntimeError("cannot initialize while speaking")
         self.synchronize()
         self._pool.submit(setup, self._voice).result()
@@ -87,25 +88,23 @@ class Rendering:
         return data, self._voice.last_timings
 
     def start(self, chunks):
-        if self._pending is not None or self._streaming:
+        if self._pending or self._streaming:
             raise RuntimeError("native reply in progress")
         self.synchronize()
-        # The first block is held at the result-insertion fence. Start its
-        # single successor as soon as possible on the same CUDA stream.
-        self._first = self._pool.submit(self._produce, chunks)
-        self._pending = self._pool.submit(self._following, self._first)
+        self._pending.append(self._pool.submit(self._produce, chunks))
+        self._fill()
 
     def _begin_stream(self, chunks):
         self._voice.start_stream(chunks)
         return self._produce()
 
     def start_stream(self, chunks):
-        if self._pending is not None or self._streaming:
+        if self._pending or self._streaming:
             raise RuntimeError("native reply in progress")
         self.synchronize()
         self._streaming = True
-        self._first = self._pool.submit(self._begin_stream, chunks)
-        self._pending = self._pool.submit(self._following, self._first)
+        self._pending.append(self._pool.submit(self._begin_stream, chunks))
+        self._fill()
 
     def append_stream(self, chunks, *, final=False):
         if not self._streaming:
@@ -116,9 +115,18 @@ class Rendering:
         while self._append_jobs and (wait or self._append_jobs[0].done()):
             self._append_jobs.pop(0).result()
 
-    def _following(self, first):
-        if first.result()[0] is None:
-            return None, ()
+    def _fill(self):
+        # Four unconsumed blocks cover a prompt change without letting a
+        # long answer delay interruption. Only this one thread runs CUDA.
+        while len(self._pending) < 4:
+            previous = self._pending[-1] if self._pending else None
+            self._pending.append(self._pool.submit(self._following, previous))
+
+    def _following(self, previous):
+        if previous is not None:
+            data, _ = previous.result()
+            if data is None or data is WAIT:
+                return data, ()
         return self._produce()
 
     @staticmethod
@@ -130,27 +138,19 @@ class Rendering:
         return pcm, (*stages, latency)
 
     def step(self):
-        if self._first is not None:
-            first, self._first = self._first, None
-            block, self.last_timings = self._read(first)
-            if block is None:
-                self._read(self._pending)
-                self._pending = None
-                self._streaming = False
-            self._check_appends()
-            return block
-        current = self._pending
-        if current is None:
+        if not self._pending:
             if not self._streaming:
                 raise RuntimeError("inactive native reply")
-            current = self._pool.submit(self._produce)
-        self._pending = None
-        block, self.last_timings = self._read(current)
+            self._fill()
+        block, self.last_timings = self._read(self._pending.popleft())
         self._check_appends()
-        if block is None:
-            self._streaming = False
-        elif block is not WAIT:
-            self._pending = self._pool.submit(self._produce)
+        if block is None or block is WAIT:
+            # Successors propagated the same sentinel without stepping.
+            self._pending.clear()
+            if block is None:
+                self._streaming = False
+        else:
+            self._fill()
         return block
 
     def _discard(self, appends, *outstanding):
@@ -165,25 +165,20 @@ class Rendering:
             self._voice.cancel()
 
     def cancel(self):
-        first, current = self._first, self._pending
-        self._first = self._pending = None
+        outstanding, self._pending = self._pending, deque()
         appends, self._append_jobs = self._append_jobs, []
-        if current is not None or self._streaming or appends:
+        if outstanding or self._streaming or appends:
             self._streaming = False
-            if current is not None:
-                current.cancel()
-            if first is not None:
-                first.cancel()
-            self._retiring = self._pool.submit(self._discard, appends, first, current)
+            for job in reversed(outstanding):
+                job.cancel()
+            self._retiring = self._pool.submit(self._discard, appends, *outstanding)
 
     def synchronize(self):
         if self._retiring is not None:
             retired, self._retiring = self._retiring, None
             retired.result()
-        if self._first is not None:
-            self._read(self._first)
-        if self._pending is not None:
-            self._read(self._pending)
+        for job in self._pending:
+            self._read(job)
         self._check_appends(wait=True)
 
     def _close(self):

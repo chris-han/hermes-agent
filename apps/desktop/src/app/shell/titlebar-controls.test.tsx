@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useSidebarNavigation } from '@/app/chat/sidebar/use-sidebar-navigation'
 import { PALETTE_AREA, usePaletteContributions } from '@/app/command-palette/contrib'
 import { createBrowserWorkspaceHost } from '@/browser-workspace-host'
+import { createPluginContext } from '@/contrib/plugin'
 import { registry } from '@/contrib/registry'
 import { I18nProvider } from '@/i18n'
 import { AsimovIconContext } from '@/lib/icons'
@@ -127,17 +128,18 @@ describe('TitlebarControls fixed clusters', () => {
     })
     const disposeNav = registry.registerMany([
       { area: SIDEBAR_NAV_AREA, id: 'asset-nav', data: { path: '/knowledge-assets', label: 'My Assets' } },
-      { area: SIDEBAR_NAV_AREA, id: 'canonical-tender-nav', data: { path: '/tender-case-review', label: 'Tender Law' } },
-      { area: SIDEBAR_NAV_AREA, id: 'tender-nav', source: 'plugin:tender_journey', data: { path: '/tender-law-review', label: 'Tender Law Review' } },
-      { area: SIDEBAR_NAV_AREA, id: 'browser-inventory:tender_journey', source: 'browser:tender_journey', data: { path: '/tender-law-review', label: 'Tender Review loading' } },
-      { area: ROUTES_AREA, id: 'historical-tender-route', data: { path: '/tender-law-review' }, render: () => null }
     ])
 
+    const application = createPluginContext('tender-example', undefined, {
+      scope: { userId: 'u', organizationId: 'o', workspaceId: 'w' }, authorize: async () => true,
+      application: { routes: ['/tender-case-review'], revision: 'fixture-generation', operations: [] }
+    })
+    const disposeApp = application.register({ area: SIDEBAR_NAV_AREA, id: 'canonical-tender-nav', data: { path: '/tender-case-review', label: 'Tender Law' } })
     try {
       const nav = renderHook(() => useSidebarNavigation('advanced'))
       expect(nav.result.current.map(item => item.route)).not.toContain('/tender-law-review')
       expect(nav.result.current.filter(item => item.route === '/tender-case-review')).toHaveLength(1)
-      expect(registry.getArea(ROUTES_AREA).some(entry => entry.id === 'historical-tender-route')).toBe(true)
+      expect(registry.getArea(ROUTES_AREA).some(entry => entry.id === 'historical-tender-route')).toBe(false)
       renderControls('/tender-case-review', { asimov: true })
       expect(screen.getByRole('button', { name: 'Applications' }).getAttribute('aria-current')).toBe('page')
       fireEvent.pointerDown(screen.getByRole('button', { name: 'Knowledge' }), { button: 0, pointerType: 'mouse' })
@@ -149,26 +151,52 @@ describe('TitlebarControls fixed clusters', () => {
       menu = await screen.findByRole('menu')
       expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Tender Law'])
     } finally {
+      disposeApp()
       disposeNav()
       uninstallHost()
     }
   })
 
-  it('retires only the stale legacy Tender command even if an old plugin is loaded', () => {
+  it('shows an installed arbitrary application only while its exact contribution is registered', async () => {
     const uninstallHost = installRendererHost(createBrowserWorkspaceHost())
-    const run = vi.fn()
-    const dispose = registry.registerMany([
-      { area: PALETTE_AREA, id: 'tender-open', source: 'plugin:tender_journey', data: { id: 'tender-law-review.open', label: 'Open Tender Law Review', run } },
-      { area: PALETTE_AREA, id: 'knowledge-open', data: { id: 'knowledge.open', label: 'Open Knowledge', run } }
-    ])
+    const exact = createPluginContext('fixture-application', undefined, {
+      scope: { userId: 'u', organizationId: 'o', workspaceId: 'w' }, authorize: async () => true,
+      application: { routes: ['/fixture-tool'], revision: 'fixture-generation', operations: [] }
+    })
+    let dispose = () => {}
     try {
+      renderControls('/fixture-tool', { asimov: true })
+      expect(screen.queryByRole('button', { name: 'Applications' })).toBeNull()
+      act(() => {
+        dispose = exact.register({ area: SIDEBAR_NAV_AREA, id: 'tool', data: { path: '/fixture-tool', label: 'Fixture tool' } })
+      })
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'Applications' }), { button: 0, pointerType: 'mouse' })
+      const menu = await screen.findByRole('menu')
+      expect(within(menu).getByRole('menuitem', { name: 'Fixture tool' })).toBeTruthy()
+      fireEvent.keyDown(menu, { key: 'Escape' })
+      act(() => dispose())
+      expect(screen.queryByRole('button', { name: 'Applications' })).toBeNull()
+    } finally {
+      dispose()
+      uninstallHost()
+    }
+  })
+
+  it('rejects undeclared command contributions for every exact application', () => {
+    const exact = createPluginContext('fixture-application', undefined, {
+      scope: { userId: 'u', organizationId: 'o', workspaceId: 'w' }, authorize: async () => true,
+      application: { routes: ['/fixture-tool'], revision: 'fixture-generation', operations: [] }
+    })
+    const run = vi.fn()
+    const dispose = registry.register({ area: PALETTE_AREA, id: 'knowledge-open', data: { id: 'knowledge.open', label: 'Open Knowledge', run } })
+    try {
+      expect(() => exact.register({ area: PALETTE_AREA, id: 'undeclared', data: { id: 'fixture.open', label: 'Open Fixture', run } })).toThrow(/Undeclared/)
       const { result } = renderHook(() => usePaletteContributions())
-      expect(result.current.map(item => item.id)).not.toContain('tender-law-review.open')
+      expect(result.current.map(item => item.id)).not.toContain('fixture.open')
       expect(result.current.map(item => item.id)).toContain('knowledge.open')
       expect(run).not.toHaveBeenCalled()
     } finally {
       dispose()
-      uninstallHost()
     }
   })
 

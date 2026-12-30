@@ -22,6 +22,7 @@ import { usePaneLifecycle, usePaneVisible } from '@/components/pane-shell/pane-v
 import { useI18n } from '@/i18n'
 import { messagePaintWeight } from '@/lib/render-weight'
 import { cn } from '@/lib/utils'
+import { placeVoiceSessionRecords } from '@/lib/voice-session-record'
 import {
   COMPOSER_CLEARANCE_SLOT,
   getThreadScrollPosition,
@@ -46,12 +47,15 @@ import { isSecondaryWindow } from '@/store/windows'
 import { MessageRenderBoundary } from '../message-render-boundary'
 import { PendingApprovalStack } from '../tool/approval'
 
+import { NativeVoiceSpeaking } from './native-voice-speaking'
 import { responseMessageRole, ResponseMessages } from './response-group'
 import { holdSessionSwitching } from './session-switching'
 import { resolveShowEarlierAction, shouldAutoShowEarlier, useTranscriptWindow } from './transcript-window'
 import { useMessagesBelow } from './use-messages-below'
 import { useStickyPromptClip } from './use-sticky-prompt-clip'
 import { useTimelineReveal } from './use-timeline-reveal'
+import { VoiceHistoryControls } from './voice-history-controls'
+import { VoiceSessionRecordRow } from './voice-session-record'
 
 type ThreadMessageComponents = ComponentProps<typeof ThreadPrimitive.MessageByIndex>['components']
 
@@ -465,6 +469,62 @@ const TurnRow = memo(function TurnRow({ components, group, resetKey, virtualized
   )
 })
 
+function HistoryControls({ showPhysical, showEarlier }: { showPhysical: boolean; showEarlier: () => void }) {
+  const { t } = useI18n()
+
+  return <>
+    {showPhysical && (
+      <button
+        className="mx-auto mb-(--conversation-turn-gap) rounded-full border border-border/65 bg-(--composer-fill) px-3 py-1 text-xs text-muted-foreground hover:text-foreground"
+        onClick={showEarlier}
+        type="button"
+      >
+        {t.assistant.thread.showEarlier}
+      </button>
+    )}
+    <VoiceHistoryControls />
+  </>
+}
+
+function showPlaceholder(groups: MessageGroup[], placeholder: ReactNode, records = 0) {
+  return groups.length === 0 && Boolean(placeholder) && records === 0
+}
+
+function useVoiceCanvas(visibleGroups: MessageGroup[], rows: ReactNode[], hiddenCount: number) {
+  const { voiceHistory, isHistorical } = useTranscriptWindow()
+  const timeSignature = useAuiState(s => s.thread.messages.map(message => {
+    const time = message.metadata?.custom?.timelineTimestamp
+    return typeof time === 'number' && Number.isFinite(time) && time > 0 ? time : ''
+  }).join(','))
+
+  // Place independent voice history only after physical DOM budgeting. Branches,
+  // edits and sticky prompts keep their original AssistantRuntime indices.
+  const visibleVoiceRows = useMemo(() => {
+    const times = timeSignature.split(',').map(value => value ? Number(value) : undefined)
+    const anchors = visibleGroups.map(group => {
+      const indices = group.kind === 'turn' ? group.indices : [group.index]
+      const values = indices.map(index => times[index]).filter((value): value is number => value !== undefined)
+      return { id: group.id, first: values.length ? Math.min(...values) : undefined,
+        last: values.length ? Math.max(...values) : undefined }
+    })
+    return placeVoiceSessionRecords(anchors, voiceHistory?.records ?? [], Boolean(isHistorical),
+      hiddenCount > 0 || Boolean(voiceHistory?.hasOlderPhysical))
+  }, [timeSignature, visibleGroups, voiceHistory?.records, voiceHistory?.hasOlderPhysical, isHistorical, hiddenCount])
+  return useMemo(() => [
+    ...visibleGroups.flatMap((group, index) => [
+      ...(visibleVoiceRows.before.get(group.id) ?? []).map(record =>
+        <VoiceSessionRecordRow key={`native_voice_session:${record.epoch}`} record={record} />),
+      rows[index]
+    ]),
+    ...visibleVoiceRows.after.map(record =>
+      <VoiceSessionRecordRow key={`native_voice_session:${record.epoch}`} record={record} />)
+  ], [visibleGroups, visibleVoiceRows, rows])
+}
+
+function canShowSpeaking(visible: boolean, historical: boolean | undefined, loading: boolean) {
+  return visible && !historical && !loading
+}
+
 const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   clampToComposer,
   components,
@@ -491,12 +551,12 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     s.thread.messages.map(message => messagePaintWeight(message.content)).join(',')
   )
 
-  const { t } = useI18n()
   // Row structure is memoized on the STRUCTURAL signature only, so streaming
   // part-appends can't churn group identity (that would defeat the rows memo
   // below on every tick). Weights are folded in separately for the budget.
   const groups = useMemo(() => buildGroups(structuralSignature), [structuralSignature])
-  const renderEmpty = groups.length === 0 && Boolean(emptyPlaceholder)
+  const { voiceHistory } = useTranscriptWindow()
+  const renderEmpty = showPlaceholder(groups, emptyPlaceholder, voiceHistory?.records.length)
 
   // use-stick-to-bottom owns scrollTop (single writer): follow while locked,
   // escape on user scroll-up, re-lock at bottom. Snap instantly, not spring — a
@@ -1559,6 +1619,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     [visibleGroups, components, structuralSignature, tailStart]
   )
 
+  const canvasRows = useVoiceCanvas(visibleGroups, rows, hiddenCount)
+
   useMessagesBelow({ contentRef, scrollRef, isAtBottom, paneVisible, rows, sessionKey, sessionId: scrollSessionId })
   useStickyPromptClip({ contentRef, scrollRef, paneVisible, rows })
 
@@ -1597,22 +1659,15 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           data-slot="aui_thread-content"
           ref={contentRef as React.RefCallback<HTMLDivElement>}
         >
-          {!renderEmpty && (hiddenCount > 0 || olderAvailable) && (
-            <button
-              className="mx-auto mb-(--conversation-turn-gap) rounded-full border border-border/65 bg-(--composer-fill) px-3 py-1 text-xs text-muted-foreground hover:text-foreground"
-              onClick={showEarlier}
-              type="button"
-            >
-              {t.assistant.thread.showEarlier}
-            </button>
-          )}
+          <HistoryControls showEarlier={showEarlier} showPhysical={!renderEmpty && (hiddenCount > 0 || olderAvailable)} />
           {renderEmpty ? (
             <div className="grid flex-1 grid-rows-[minmax(0,1fr)_auto] gap-(--conversation-turn-gap)">
               {emptyPlaceholder}
             </div>
           ) : (
-            rows
+            canvasRows
           )}
+          <NativeVoiceSpeaking enabled={canShowSpeaking(paneVisible, isHistorical, sessionLoading)} />
           <PendingApprovalStack />
           {!renderEmpty && loadingIndicator}
           {!renderEmpty && clampToComposer && (

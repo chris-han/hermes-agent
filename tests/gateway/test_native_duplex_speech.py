@@ -76,3 +76,15 @@ def test_mandarin_numeric_pronunciation_is_limited_to_unambiguous_phrases(value,
 
     assert rendered("zh") == spoken
     assert rendered("en") == value
+
+
+def test_dense_replies_keep_clause_boundaries_and_numeric_precision():
+    for text in (
+        "我们先确认采样频率，温度不能超过三十五度，如果设备停止，要尽快检查并记录时间。",
+        "先测量第一组数据，下一组为12.345千克，然后再比较各批次的出货日期。",
+        "Check the two logs, then read 17.25 kg, and report the result.",
+    ):
+        parts = [c.text for c in speech_chunks(text, lambda s: list(range(len(s))))]
+        assert "".join(parts) == text
+        assert all(len(part) <= 22 for part in parts)
+        assert all(part.rstrip().endswith(("，", ",")) for part in parts[:-1])

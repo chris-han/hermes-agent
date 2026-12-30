@@ -20,6 +20,7 @@ import { enUninstallSection } from './en_uninstall_section'
 import { enUpdateChannel } from './en_update_channel'
 import { semantierBillingCopy } from './semantier-billing'
 import { feedbackEnglish } from './semantier-feedback'
+import { settingsSections } from './settings-sections'
 import type { Translations } from './types'
 
 export const en: Translations = {
@@ -960,16 +961,7 @@ export const en: Translations = {
       completionSoundDesc: 'Plays when an agent turn finishes. Pick a preset and preview it here.',
       completionSoundPreview: 'Preview'
     },
-    sections: {
-      model: 'Model',
-      chat: 'Chat',
-      appearance: 'Appearance',
-      workspace: 'Workspace',
-      safety: 'Safety',
-      memory: 'Memory & Context',
-      voice: 'Voice',
-      advanced: 'Advanced'
-    },
+    sections: settingsSections.en,
     searchPlaceholder: {
       about: 'About Semantier Agent',
       config: 'Search settings...',

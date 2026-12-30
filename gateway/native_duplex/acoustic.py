@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .floor import VoiceBlock
-from .speech import FRAME_BYTES, PLAY_BYTES
+from .speech import FAST_BYTES, FRAME_BYTES, PLAY_BYTES
 
 
 class VoiceDetector:
@@ -69,13 +69,18 @@ class EchoGuard:
     def __init__(self):
         self.reference = np.empty(0, np.float32)
         self.filtered = np.empty(0, np.float32)
-        self.speaker = b""
+        self.speaker = self.remainder = b""
         self.age = self.tick = self.rendered_samples = 0
         self.path = None
 
     def rendered(self, output: bytes):
-        if len(output) != PLAY_BYTES:
+        if len(output) not in (PLAY_BYTES, FAST_BYTES):
             raise ValueError("invalid playback reference")
+        # 6400 samples are not divisible by three. Preserve the decimator
+        # phase so speaker references and the 16 kHz near-end clock agree.
+        output = self.remainder + output
+        end = len(output) // 6 * 6
+        output, self.remainder = output[:end], output[end:]
         pcm = np.frombuffer(output, "<i2").astype(np.float32) / 32768
         reference = pcm.reshape(-1, 3).mean(axis=1)
         filtered = np.convolve(pcm, self._lowpass, "same")[::3]
@@ -102,7 +107,7 @@ class EchoGuard:
         self.tick += 1
         if self.age == 13:
             self.reference = self.filtered = np.empty(0, np.float32)
-            self.speaker = b""
+            self.speaker = self.remainder = b""
             self.path = None
         energy = float(samples @ samples)
         if len(self.reference) < samples.size or energy < samples.size * .01 ** 2:

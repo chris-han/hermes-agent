@@ -102,8 +102,13 @@ class NativeProcess:
                     if re.fullmatch(rb"[A-Za-z]+ [A-Za-z0-9_.-]+\.py [0-9]+", row):
                         logging.getLogger(__name__).warning("Voice bootstrap failed in %s", row.decode())
             raise
-        if block or answer != {"op": "ready", **expected}:
+        from .warmup_evidence import validate_stages
+
+        stages = validate_stages(answer.pop("stages", None))
+        if (block or answer != {"op": "ready", **expected} or set(stages) != {"listen", "talk", "wave"}
+                or any(rows[-1]["stage"] != "ready" for rows in stages.values())):
             raise ValueError("incorrect voice runtime")
+        return stages
 
     def close(self):
         """The Gateway never looks up a child by PID in order to stop it."""

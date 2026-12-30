@@ -65,9 +65,10 @@ def payload_tree(tmp_path: Path):
         ignore=shutil.ignore_patterns("__pycache__", "site-packages", "test", "idlelib", "tkinter", "turtledemo", "config-*"),
     )
 
-    # Exercise the real bootstrap before the fixture entry point.
+    # Exercise the real bootstrap, including the payload's PM resolver.
+    shutil.copytree(_REPO / "pm", repo / "pm", dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
     for relative in ("hermes_bootstrap.py", "hermes_constants.py", "hermes_cli/__init__.py",
-                     "pm/environments.py", "pm/filesystem.py", "hermes_cli/runtime_state.py",
+                     "hermes_cli/runtime_state.py", "hermes_cli/_launchers.py",
                      "hermes_cli/_early_recovery.py", "hermes_cli/_parser.py",
                      # prepare_launch returns early for a fixture repo (no .git), but the bootstrap
                      # imports these two before it can tell.
@@ -89,6 +90,28 @@ def payload_tree(tmp_path: Path):
         json.dumps({"schema": 1, "repo": "repo", "venv": "venv", "store": "tools"}), encoding="utf-8")
 
     return {"bin": bin_dir, "root": tmp_path / "stage", "tmp": tmp_path, "site": site, "repo": repo}
+
+
+def test_mint_keeps_prepared_tools_immutable(payload_tree, monkeypatch):
+    """The second finish must verify the same store, including bytecode."""
+    from scripts.build.launchers import write_launchers
+
+    root = payload_tree["root"]
+    tools = root / "tools"
+    # The locked Windows Python bundles pip, which vendors the launcher writer.
+    bundled = Path(sys.base_prefix) / "Lib/site-packages"
+    package = "pip" if (bundled / "pip").exists() else "distlib"
+    if package == "distlib":
+        import distlib
+        bundled = Path(distlib.__file__).parent.parent
+    shutil.copytree(bundled / package, tools / "py-1/Lib/site-packages" / package,
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    monkeypatch.delenv("PYTHONPYCACHEPREFIX", raising=False)
+    assert not list(tools.rglob("*.pyc"))
+    write_launchers(root, {"probe": "hermes_cli.main:main"}, python="tools/py-1/python.exe",
+                    repo="repo", site="venv/Lib/site-packages", target="win32-x64")
+    assert not list(tools.rglob("*.pyc"))
 
 
 def _mint(bin_dir: Path, wrapper: Path, specs) -> list[str]:

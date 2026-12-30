@@ -41,6 +41,67 @@ try {
   $Msix=Join-Path $Output 'unsigned.msix';[IO.File]::WriteAllText($Msix,'fixture rebuilt unsigned bytes')
   $ExpectedInputSha256=Hash $Msix
   $request=Join-Path $Output 'channel-request.json';$prepared=Join-Path $Output 'desktop-job\prepared.json'
+  # Exercise the original pre-reservation failure before introducing a build event.
+  $paths=(Get-Command Initialize-ReleasePaths).Definition
+  Require ($paths.Contains('workspaceGitlink')) 'Initial source binding lacks the Workspace gitlink'
+  $calls=(Get-Command Build-CommitPackage).ScriptBlock.Ast.FindAll({
+    param($n)$n -is [Management.Automation.Language.CommandAst]
+  },$true)
+  $early=$calls|Where-Object {$_.GetCommandName() -eq 'Assert-LocalPreparationHistory'}
+  $prepare=$calls|Where-Object {$_.GetCommandName() -eq 'Initialize-LocalBuildSource'}
+  $reserve=$calls|Where-Object {$_.GetCommandName() -eq 'Join-Path' -and $_.Extent.Text.Contains('next-windows-build-version.ps1')}
+  Require ($early -and $prepare -and $reserve -and $early.Extent.StartOffset -lt $prepare.Extent.StartOffset -and
+    $early.Extent.StartOffset -lt $reserve.Extent.StartOffset) 'Historical evidence is checked too late'
+  $wpre=$calls|Where-Object {$_.GetCommandName() -eq 'Initialize-PinnedWorkspaceRenderer'}
+  $pty=$calls|Where-Object {$_.GetCommandName() -eq 'Run' -and $_.Extent.Text.Contains('accept-installed.test.cjs')}
+  $hostInputs=$calls|Where-Object {$_.GetCommandName() -eq 'Run' -and $_.Extent.Text.Contains('windows_host.py') -and $_.Extent.Text.Contains('--inputs')}
+  foreach($check in @($pty,$hostInputs)){
+      Require ($check -and $wpre -and $check.Extent.StartOffset -gt $wpre.Extent.StartOffset -and
+          $check.Extent.StartOffset -lt $reserve.Extent.StartOffset) 'Full package inputs or installed PTY test missed pre-reservation checks'
+  }
+  $final=(Get-Command Assert-MsixPinnedWorkspaceRenderer).Definition
+  Require ($final.Contains('windows_host.py') -and $final.Contains('--package')) 'No final Windows host package check'
+  $earlyReceipt=[ordered]@{result='FAIL';commit=$Commit;binding=$script:SourceBinding;signing='NOT_RUN';installation='NOT_RUN';
+    publication='NOT_RUN';error='fixture before reservation'}
+  $earlyPath=Join-Path $Output 'result.json'
+  $earlyJson=[Environment]::NewLine+($earlyReceipt|ConvertTo-Json -Depth 8)+[Environment]::NewLine
+  $incomplete=$earlyJson|ConvertFrom-Json
+  $incomplete.binding.PSObject.Properties.Remove('workspaceGitlink')
+  [IO.File]::WriteAllText($earlyPath,($incomplete|ConvertTo-Json -Depth 8),$utf8)
+  $missingHash=Hash $earlyPath
+  Reject {Assert-LocalPreparationHistory} '*workspaceGitlink*'
+  Require ((Hash $earlyPath) -ceq $missingHash -and !(Test-Path $statusLog)) 'Incomplete historical receipt was rewritten'
+  [IO.File]::WriteAllText($earlyPath,$earlyJson,$utf8)
+  $earlyHash=Hash $earlyPath
+  Assert-LocalPreparationHistory
+  Require (!(Test-Path $statusLog)) 'Preflight wrote a release checkpoint'
+  Assert-LocalPreparationHistory -Archive
+  $firstJournal=[IO.File]::ReadAllBytes($statusLog)
+  $recorded=Get-Content -LiteralPath $statusLog -Raw|ConvertFrom-Json
+  Require ($recorded.type -ceq 'local-previous-receipt' -and $recorded.receiptSha256 -ceq $earlyHash -and
+    $recorded.receiptBase64 -ceq [Convert]::ToBase64String($utf8.GetBytes($earlyJson))) 'Exact pre-reservation receipt lost'
+  Assert-LocalPreparationHistory -Archive
+  Require ((Hash $earlyPath) -ceq $earlyHash -and [IO.File]::ReadAllBytes($statusLog).Length -eq $firstJournal.Length) 'Duplicate archive changed evidence'
+  $recorded.receiptBase64=[Convert]::ToBase64String($utf8.GetBytes('{}'))
+  [IO.File]::WriteAllText($statusLog,($recorded|ConvertTo-Json -Compress),$utf8)
+  Reject {Assert-LocalPreparationHistory -Archive} '*history*'
+  [IO.File]::WriteAllBytes($statusLog,$firstJournal)
+  [IO.File]::AppendAllText($statusLog,'{"type":"local-previous-receipt","receiptSha256":',$utf8)
+  Reject {Assert-LocalPreparationHistory} '*history*'
+  [IO.File]::WriteAllBytes($statusLog,$firstJournal)
+  $stale=$earlyJson|ConvertFrom-Json
+  $stale.binding.workspaceGitlink='1'*40
+  [IO.File]::WriteAllText($earlyPath,($stale|ConvertTo-Json -Depth 8),$utf8)
+  Reject {Assert-LocalPreparationHistory} '*workspaceGitlink*'
+  [IO.File]::WriteAllText($earlyPath,$earlyJson,$utf8)
+  $staleBytes=$utf8.GetBytes(($stale|ConvertTo-Json -Depth 8))
+  $recorded.receiptBase64=[Convert]::ToBase64String($staleBytes)
+  $recorded.receiptSha256=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($staleBytes)).ToLowerInvariant()
+  [IO.File]::WriteAllText($statusLog,($recorded|ConvertTo-Json -Compress),$utf8)
+  Reject {Assert-LocalPreparationHistory} '*workspaceGitlink*'
+  [IO.File]::WriteAllBytes($statusLog,$firstJournal)
+  Require (!(Test-Path $VersionState) -and !(Test-Path $request)) 'History checks allocated a release'
+  'LOCAL_EARLY_SOURCE_BINDING_AND_RECEIPT_HISTORY_PASS'
   $requestData=[ordered]@{commit=$Commit;controllerCommit=$Commit;version='0.0.219';windowsVersion=$Version;
     buildId=$Version;sequence=219;publicBase=$PublicBase;channel='semantier-acceptance';repository='chris-han/hermes-agent';
     semantierScope='semantier-windows-x64/v1';schema=1}
@@ -56,6 +117,7 @@ try {
     publication='NOT_RUN';error='fixture ENOSPC';sourceCleanup=@{status='PRESERVED'}}
   $failurePath=Join-Path $Output 'result.json';$priorJson=$prior|ConvertTo-Json -Depth 8
   [IO.File]::WriteAllText($failurePath,$priorJson,$utf8)
+  Assert-LocalPreparationHistory
   $failureHash=Hash $failurePath
   Write-RunEvent @{type='build';build=$built}
   $prefix=[IO.File]::ReadAllBytes($statusLog);$prefixHash=Hash $statusLog

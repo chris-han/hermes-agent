@@ -4,7 +4,7 @@ $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($path,[ref]$null,[ref]$errors)
 if($errors){throw ($errors | Out-String)}
 # Exercise the actual final archive predicate without building or signing a package.
-foreach($name in @('Read-ZipText','Assert-MsixTenderRuntimeClosure')){
+foreach($name in @('Read-ZipText','Assert-MsixRuntimeClosure')){
   $definition=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
   if(!$definition){throw "Missing final MSIX validator: $name"}
   . ([scriptblock]::Create($definition.Extent.Text))
@@ -18,15 +18,26 @@ try {
     $entries=[ordered]@{
       'venv/Lib/site-packages/hermes-agent.pth'="../../../hermes-agent`n../../../hermes-agent/semantier-runtime/src`n";
       'hermes-agent/semantier-runtime/src/services/deterministic_rule_evaluator.py'='fixture';
-      'hermes-agent/plugins/tender_journey/dashboard/manifest.json'='fixture';
-      'hermes-agent/plugins/tender_journey/dashboard/plugin_api.py'='fixture'
+      'hermes-agent/plugins/sensevoice_stt/provider.py'='fixture'
     }
     foreach($key in $entries.Keys){
       $writer=[IO.StreamWriter]::new($zip.CreateEntry($base+$key).Open())
       try{$writer.Write($entries[$key])}finally{$writer.Dispose()}
     }
   } finally {$zip.Dispose()}
-  Assert-MsixTenderRuntimeClosure $payloadFixture
+  Assert-MsixRuntimeClosure $payloadFixture
+  foreach($owner in @('hermes-agent/','hermes-agent/semantier-runtime/src/')){
+    $zip=[IO.Compression.ZipFile]::Open($payloadFixture,'Update')
+    try{
+      $legacy=$base+$owner+'plugins/tender_journey/dashboard/manifest.json'
+      $null=$zip.CreateEntry($legacy)
+    }finally{$zip.Dispose()}
+    $rejected=$false
+    try{Assert-MsixRuntimeClosure $payloadFixture}catch{$rejected=$_.Exception.Message -like '*built-in application*'}
+    if(!$rejected){throw "Bundled domain app accepted in $owner"}
+    $zip=[IO.Compression.ZipFile]::Open($payloadFixture,'Update')
+    try{$zip.GetEntry($legacy).Delete()}finally{$zip.Dispose()}
+  }
   # The actual v173 failure: final assembly replaced the two-root binding.
   $zip=[IO.Compression.ZipFile]::Open($payloadFixture,'Update')
   try {
@@ -36,7 +47,7 @@ try {
     try{$writer.Write("../../../hermes-agent`n")}finally{$writer.Dispose()}
   } finally {$zip.Dispose()}
   $rejected=$false
-  try{Assert-MsixTenderRuntimeClosure $payloadFixture}catch{$rejected=$_.Exception.Message -like '*relative import roots*'}
+  try{Assert-MsixRuntimeClosure $payloadFixture}catch{$rejected=$_.Exception.Message -like '*relative import roots*'}
   if(!$rejected){throw 'Final MSIX one-root binding accepted'}
 } finally {Remove-Item -LiteralPath $payloadFixture -Force}
 'FINAL_MSIX_RUNTIME_IMPORT_CLOSURE_PASS'

@@ -1,0 +1,68 @@
+import { useState } from 'react'
+
+import { SCAFFOLD_LABEL_CLASS, SCAFFOLD_META_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
+import { useI18n } from '@/i18n'
+import type { VoiceSessionRecord } from '@/lib/voice-session-record'
+
+import { DirectAgentAvatar } from './agent-avatar'
+
+function durationLabel(seconds: number) {
+  const whole = Math.floor(seconds)
+
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
+}
+
+function transcriptStatus(record: VoiceSessionRecord, zh: boolean) {
+
+  return record.status === 'disabled' ? (zh ? '本次未启用转写' : 'Transcription disabled')
+    : record.status === 'busy' ? (zh ? '本地转写繁忙，本次未转写' : 'Local transcription was busy')
+    : record.status === 'unavailable' ? (zh ? '本地转写不可用' : 'Local transcription unavailable')
+    : record.status === 'cancelled' ? (zh ? '转写已取消' : 'Transcription cancelled')
+      : record.status === 'failed' ? (zh ? '转写失败' : 'Transcription failed')
+        : record.partial || record.status === 'partial' ? (zh ? '部分转写' : 'Partial transcription')
+          : zh ? '转写完成' : 'Transcription complete'
+}
+
+export function VoiceSessionRecordRow({ record }: { record: VoiceSessionRecord }) {
+  const [open, setOpen] = useState(false)
+  const { locale } = useI18n()
+  const zh = /^zh(?:[-_]|$)/i.test(locale)
+  const status = transcriptStatus(record, zh)
+
+  const seconds = record.duration_ms !== undefined ? record.duration_ms / 1000
+    : record.started_at !== undefined ? record.ended_at - record.started_at : undefined
+
+  const end = new Date(record.ended_at * 1000)
+  const timeLabel = new Intl.DateTimeFormat(zh ? 'zh-CN' : 'en', { hour: '2-digit', minute: '2-digit' }).format(end)
+
+  return (
+    <div className="flex w-full min-w-0 flex-col self-start py-1 pl-(--message-text-indent)" data-slot="native-voice-session">
+      <div data-conversation-scaffold="">
+        <ScaffoldRow onToggle={() => setOpen(value => !value)} open={open}
+          trailing={<time className={SCAFFOLD_META_CLASS} dateTime={end.toISOString()}>{timeLabel}</time>}>
+          <span className={SCAFFOLD_LABEL_CLASS}>{zh ? '语音会话' : 'Voice session'}</span>
+          {seconds !== undefined && <span className={SCAFFOLD_META_CLASS}>· {durationLabel(seconds)}</span>}
+          <span className={SCAFFOLD_META_CLASS}>· {status}</span>
+        </ScaffoldRow>
+      </div>
+      {open && <div className="mt-2 min-w-0 space-y-2" data-slot="native-voice-session-expanded">
+        <p className="text-xs text-muted-foreground">{zh ? '独立转写，未保留原始录音' : 'Independent transcript · Original audio was not saved'}</p>
+        {record.segments.length === 0 && <p className="text-xs text-muted-foreground">{zh ? '没有可显示的语音片段' : 'No transcript segments available'}</p>}
+        <ol className="grid gap-3">
+          {record.segments.map((part, index) => (
+            <li className="min-w-0 whitespace-pre-wrap wrap-anywhere" key={`${part.offset_ms}-${part.channel}-${index}`}>
+              {part.channel === 'assistant_playback' && <DirectAgentAvatar />}
+              <span className="block text-xs text-muted-foreground">
+                ~{durationLabel(part.offset_ms / 1000)} · {part.channel === 'microphone'
+                  ? (zh ? '用户麦克风输入' : 'User microphone input')
+                  : (zh ? '助手播放音频' : 'Assistant playback audio')}
+                {!part.boundary_known && (zh ? ' · 边界未确认' : ' · boundary unconfirmed')}
+              </span>
+              <span className="text-foreground">{part.text}</span>
+            </li>
+          ))}
+        </ol>
+      </div>}
+    </div>
+  )
+}

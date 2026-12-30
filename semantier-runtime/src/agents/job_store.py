@@ -569,7 +569,7 @@ def append_managed_reference(*, context, work_id, request_id, ref, expected_vers
         return item
 
 
-def list_managed_work(*, context, limit, cursor, origin_chat=None):
+def list_managed_work(*, context, limit, cursor, origin_chat=None, profile_work=False):
     """Bounded keyset query, optionally limited to results for one source Chat."""
     if not hosted.enabled():
         raise RuntimeError('managed work requires PostgreSQL')
@@ -582,6 +582,8 @@ def list_managed_work(*, context, limit, cursor, origin_chat=None):
             AND payload_json::jsonb #>> '{input,kind}'=%s
             AND payload_json::jsonb #>> '{input,origin_session_ref}'=%s"""
         args.extend((OPERATIONS_CHAT, origin_chat))
+    if profile_work:
+        query += " AND jsonb_typeof(payload_json::jsonb #> '{schedule,winman_reminder}')='object'"
     query += " ORDER BY job_id LIMIT %s"
     args.append(limit + 1)
     with _connect() as c:
@@ -646,6 +648,37 @@ def reserve_managed_execution(*, context, work_id, run_id, claim, skill=None, mo
         return True
 
 
+def retain_platform_occurrence_reservation(conn, *, context, work_id, expected_input,
+                                           prior, claim, run_id, attempt):
+    """Existing Work/checkpoint transaction; only a replay-safe typed occurrence."""
+    from contracts.platform_data_pipeline import validate_work
+
+    validate_work(expected_input)
+    scope = (context.user_id, context.workspace_id, context.organization_id, work_id)
+    row = conn.execute("""SELECT payload_json FROM semantier_jobs
+        WHERE user_id=%s AND workspace_id=%s AND organization_id=%s AND job_id=%s FOR UPDATE""", scope).fetchone()
+    if row is None:
+        raise KeyError(work_id)
+    data = json.loads(row["payload_json"])
+    if (data.get("kind") != "managed_work.v1" or data.get("input") != expected_input
+            or data.get("execution_reservation") != prior or data.get("result_hash")
+            or data.get("responsibility_id") != claim.responsibility_id
+            or (prior and prior.get("lease_epoch", 0) >= claim.lease_epoch)):
+        raise PermissionError("platform occurrence reservation changed")
+    history = list((prior or {}).get("platform_prior_attempts") or [])
+    if prior:
+        history.append({key: prior[key] for key in ("run_id", "lease_epoch", "state", "reserved_at")})
+    data["execution_reservation"] = {
+        "run_id": run_id, "responsibility_id": claim.responsibility_id,
+        "lease_epoch": claim.lease_epoch, "checkpoint_version": claim.checkpoint_version,
+        "state": "reserved", "reserved_at": utc_now_iso(),
+        "platform_attempt": attempt, "platform_prior_attempts": history[-10:],
+    }
+    conn.execute("""UPDATE semantier_jobs SET payload_json=%s,updated_at=%s
+        WHERE user_id=%s AND workspace_id=%s AND organization_id=%s AND job_id=%s""",
+        (json.dumps(data, sort_keys=True), utc_now_iso(), *scope))
+
+
 @contextmanager
 def _managed_native_receipt_row(*, context, work_id, expected_input, run_id, claim, live_required, claim_error="native work claim unavailable or expired",
                                 identity_error="native work execution identity mismatch"):
@@ -687,6 +720,23 @@ def _retain_native_receipt_state(conn, data, reservation, scope, *, key, prior, 
         conn.execute("""UPDATE semantier_jobs SET payload_json=%s,updated_at=%s
             WHERE user_id=%s AND workspace_id=%s AND organization_id=%s AND job_id=%s""",
             (json.dumps(data, sort_keys=True), utc_now_iso(), *scope))
+
+
+def retain_managed_social_draft_effect(*, context, work_id, expected_input, run_id, claim,
+                                       action, target, witness=None, draft_ref=None):
+    """Preserve the incumbent native Word owner, using the same generic row fence."""
+    from contracts.social_draft_receipt import transition
+
+    with _managed_native_receipt_row(
+        context=context, work_id=work_id, expected_input=expected_input, run_id=run_id, claim=claim,
+        live_required=action in {"reserve_import", "reserve_save", "attest_prefilled"},
+        claim_error="social draft work claim unavailable or expired",
+        identity_error="social draft execution identity mismatch",
+    ) as (conn, data, reservation, scope):
+        prior = reservation.get("social_draft")
+        state, result = transition(prior, action, target, witness, draft_ref)
+        _retain_native_receipt_state(conn, data, reservation, scope, key="social_draft", prior=prior, state=state, error_label="social draft work")
+        return {**result, "work_ref": work_id, "receipt": state}
 
 
 def _checked_native_transition(contract, old, *, starts, receipt_only, action, target, witness, reference):
@@ -792,6 +842,7 @@ def retain_managed_protected_native_receipt(*, context, active, work_id, title, 
             value["hosted_handoff"] = handoff
         value["reconcile_only"] = True
     return value
+
 
 
 def consume_hosted_native_work_handoff(*, context, active, work_id, title, expected_input,
@@ -1363,6 +1414,7 @@ def scheduled_work_rows(*, context=None, phases=None, pending_actions=False, una
     if kind not in {"managed_work.v1", "managed_schedule.v1"}: raise ValueError("unsupported schedule kind")
     query="SELECT * FROM semantier_jobs WHERE payload_json::jsonb->>'kind'=%s AND payload_json::jsonb ? 'schedule'"
     args=[kind]
+    query += " AND COALESCE(payload_json::jsonb->'input'->>'kind','')<>'platform_public_data_refresh.v1'"
     owner = scheduler_owner()
     if operations_result_checks:
         if not owner or kind != "managed_work.v1":
@@ -1418,6 +1470,21 @@ def scheduled_work_rows(*, context=None, phases=None, pending_actions=False, una
         query+=" AND payload_json::jsonb->'schedule'->>'paused'='false' AND EXISTS (SELECT 1 FROM semantier_timer_occurrences t WHERE t.timer_id=payload_json::jsonb->'schedule'->>'timer_id' AND t.provider_ref IS NULL AND t.state='SCHEDULED')"
     query+=' ORDER BY updated_at,job_id LIMIT %s';args.append(limit)
     with _connect() as c: return [dict(row) for row in c.execute(query,args).fetchall()]
+
+
+def platform_series_history(*, context, series_id, after_ordinal=0, limit=50):
+    """Page original single-series occurrence rows, including pruned root refs."""
+    if type(limit) is not int or not 1 <= limit <= 100 or type(after_ordinal) is not int or after_ordinal < 0:
+        raise ValueError("bounded platform history page required")
+    with _connect() as conn:
+        return [dict(row) for row in conn.execute("""SELECT * FROM semantier_jobs
+            WHERE user_id=%s AND workspace_id=%s AND organization_id=%s
+              AND payload_json::jsonb#>>'{input,kind}'='platform_public_data_refresh.v1'
+              AND payload_json::jsonb#>>'{schedule,series_id}'=%s
+              AND (payload_json::jsonb#>>'{schedule,platform_occurrence_ordinal}')::bigint>%s
+            ORDER BY (payload_json::jsonb#>>'{schedule,platform_occurrence_ordinal}')::bigint
+            LIMIT %s""", (context.user_id, context.workspace_id, context.organization_id,
+                          series_id, after_ordinal, limit)).fetchall()]
 
 
 def create_conversation_record(*, context, conversation_id, title):

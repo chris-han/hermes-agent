@@ -26,15 +26,16 @@ def main(pipe):
 
     files = {k: root / rel for k, rel in catalog["files"].items()}
     model = Model(sdk, files, catalog["networks"])
+    model.root = root
     model.epoch = None
     try:
-        model.warm()
+        stages = model.warm()
         for name in ("numpy", "onnxruntime"):
             if not Path(sys.modules[name].__file__).resolve().is_relative_to(runtime):
                 raise RuntimeError("unqualified import")
         if "torch" in sys.modules:
             raise RuntimeError("unqualified voice backend")
-        send(pipe, {"op": "ready", "model": MODEL_ID, "pid": os.getpid()})
+        send(pipe, {"op": "ready", "model": MODEL_ID, "pid": os.getpid(), "stages": stages})
         while True:
             message, block = receive(sys.stdin.buffer)
             if message == {"op": "shutdown"} and not block:

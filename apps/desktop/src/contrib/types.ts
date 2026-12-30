@@ -29,6 +29,8 @@ export interface Contribution {
   area: string
   /** Provenance; defaults to `'core'` when omitted. */
   source?: ContributionSource
+  /** Host-projected exact installed application generation; never plugin-authored. */
+  applicationRevision?: string
   /** Human label (pane tab / header). Optional for bar items. */
   title?: string
   /** Ascending sort key within the area; ties keep insertion order. */

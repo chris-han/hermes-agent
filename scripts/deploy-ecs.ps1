@@ -119,6 +119,7 @@ param(
   [string]$ToolingQualification = '',
   [string]$ToolingContinuation = '',
   [string]$BuildCache = 'D:\repo\deliverables\cache\desktop-inputs',
+  [string]$LocalBuildWorkRoot = '', # Explicit alternate local Prod work root
   [string]$BuildPython = '',
   [string]$AcceptanceNodeModules = '',
   [string]$ElectronDist = '',
@@ -128,6 +129,16 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+if($PSBoundParameters.ContainsKey('LocalBuildWorkRoot')){
+  if(!$LocalBuildWorkRoot -or !$PSBoundParameters.ContainsKey('Output') -or !$PSBoundParameters.ContainsKey('BuildMode') -or
+     !$LocalOnly -or $BuildMode -cne 'Prod' -or $Commit -cnotmatch '^[a-f0-9]{40}$' -or
+     $BuildOnly -or $DesktopOnly -or $SetupOnly -or $UpdateSetup -or $LocalSetup -or $PreflightOnly -or
+     $Latest -or $ResumeSigned -or $NativePublishOnly -or $NativeUpdateFrom -or $FirstChannel1Head -or $ForwardOnly -or
+     $SkipLocalInstall -or $RetireRollbackBuild -or $RetireRollbackSha256 -or $SupersededBuildOutput -or
+     $PSBoundParameters.ContainsKey('Msix')){
+    throw 'LocalBuildWorkRoot requires explicit LocalOnly Prod exact commit and Output; no publication, setup or superseded inputs.'
+  }
+}
 $script:ossSession=$null
 $ExpressLocalUpdate=!$PSBoundParameters.ContainsKey('BuildMode')
 if($LocalProfileBackup -and ($ExpressLocalUpdate -or !$LocalOnly -or $BuildMode -cne 'Prod' -or $BuildOnly -or
@@ -162,6 +173,7 @@ $script:releaseEnvironment = @{}
 $script:sourceLease = $null
 $script:retainedLease = $null
 $script:sourceOwner = $null
+$script:preserveResult = $false
 $script:sourceRecreated = $false
 $script:nativePreflight=$null
 $script:SourceBinding=$null
@@ -510,11 +522,20 @@ function Initialize-ReleasePaths {
     $runtimeGitArgs=@('-C',$RuntimeRoot)
     $runtimeHead=& git.exe @runtimeGitArgs rev-parse HEAD
     if($LASTEXITCODE -ne 0){throw 'Cannot inspect Runtime HEAD.'}
-    $link=& git.exe @runtimeGitArgs ls-tree HEAD hermes-agent
+    $link=& git.exe @runtimeGitArgs ls-tree $runtimeHead -- hermes-agent
     if($LASTEXITCODE -ne 0 -or $link -notmatch '^160000 commit ([a-f0-9]{40})\s'){throw 'Cannot inspect recorded Hermes gitlink.'}
     $script:SourceBinding.runtimeHead=[string]$runtimeHead;$script:SourceBinding.hermesGitlink=$Matches[1]
     if($ExpectedRuntimeCommit -and $runtimeHead -cne $ExpectedRuntimeCommit){
       throw 'Windows Runtime HEAD differs from the approved release commit.'
+    }
+    # Bind the committed Workspace expectation before any failure can be recorded.
+    # Initialize-PinnedWorkspaceRenderer independently qualifies actual checkout bytes.
+    if($Commit){
+      $workspaceLink=& git.exe @runtimeGitArgs ls-tree $runtimeHead -- hermes-workspace
+      if($LASTEXITCODE -ne 0 -or $workspaceLink -cnotmatch '^160000 commit ([a-f0-9]{40})\s+hermes-workspace$'){
+        throw 'Runtime release has no pinned Workspace renderer source.'
+      }
+      $script:SourceBinding['workspaceGitlink']=$Matches[1]
     }
     Assert-ApplicationToolingBinding
   }
@@ -811,16 +832,12 @@ function Assert-LocalPreparationSourceBinding($Previous) {
     throw 'Local preparation failure does not bind the exact Agent commit.'
   }
 }
-function Preserve-LocalBuildPreparationFailure($Previous,$Built) {
-  if(!(Test-LocalCommitRecoveryMode) -or !$Previous -or !$Previous.PSObject.Properties['result'] -or
-    $Previous.result -cnotin @('FAIL','STOP') -or
-    !($Previous.PSObject.Properties['commit'] -or $Previous.PSObject.Properties['signing'] -or
-      $Previous.PSObject.Properties['installation'])){return $false}
+function Assert-LocalPreparationReceipt($Previous) {
   # An apparent preparation receipt must never fall through to legacy signed import on mismatch.
-  foreach($name in @('commit','signing','installation','publication','error')){
+  foreach($name in @('commit','signing','installation','publication','error','result')){
     if(!$Previous.PSObject.Properties[$name]){throw "Local preparation failure receipt missing $name."}
   }
-  if($Previous.commit -cne $Commit -or $Commit -cne $SourceCommit -or !$Previous.error -or
+  if($Previous.commit -cne $Commit -or $Previous.result -cnotin @('FAIL','STOP') -or !$Previous.error -or
     $Previous.signing -cne 'NOT_RUN' -or $Previous.installation -cne 'NOT_RUN' -or $Previous.publication -cne 'NOT_RUN'){
     throw 'Local preparation failure is not an exact pre-signing failure.'
   }
@@ -828,6 +845,58 @@ function Preserve-LocalBuildPreparationFailure($Previous,$Built) {
     if($Previous.PSObject.Properties[$name]){throw 'Local preparation failure contains ambiguous release artifact fields.'}
   }
   Assert-LocalPreparationSourceBinding $Previous
+}
+function Assert-LocalPreparationHistory([switch]$Archive) {
+  if(!(Test-LocalCommitRecoveryMode)){return}
+  $path=Get-DeploymentPath $Output 'result.json'
+  Assert-NoReparseAncestor $path
+  Assert-NoReparseAncestor $script:statusLog
+  $seen=@{}
+  if(Test-Path -LiteralPath $script:statusLog -PathType Leaf){
+    $reader=[IO.StreamReader]::new($script:statusLog)
+    try {
+      while($null -ne ($line=$reader.ReadLine())){
+        if($line -notmatch '"type"\s*:\s*"local-previous-receipt"'){continue}
+        try {
+          $event=$line|ConvertFrom-Json -ErrorAction Stop
+          $bytes=[Convert]::FromBase64String($event.receiptBase64)
+          $digest=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+          if($event.type -cne 'local-previous-receipt' -or $event.receiptSha256 -cne $digest -or
+             $event.receiptBase64 -cne [Convert]::ToBase64String($bytes) -or $seen.ContainsKey($digest)){throw 'Invalid archive entry'}
+          $previous=[Text.UTF8Encoding]::new($false,$true).GetString($bytes) | ConvertFrom-Json -ErrorAction Stop
+        } catch {throw 'Local preparation history contains a corrupt or duplicate receipt.'}
+        Assert-LocalPreparationReceipt $previous
+        $seen[$digest]=$true
+      }
+    } finally {$reader.Dispose()}
+  }
+  if(!(Test-Path -LiteralPath $path -PathType Leaf)){
+    if($seen.Count){throw 'Local preparation history is missing the latest receipt.'}
+    return
+  }
+  $raw=[IO.File]::ReadAllBytes($path)
+  $prior=[Text.UTF8Encoding]::new($false,$true).GetString($raw) | ConvertFrom-Json -ErrorAction Stop
+  # Existing signed/installation receipts have their own continuation and proof.
+  if(!$prior.PSObject.Properties['result']){throw 'Local preparation history receipt has no result.'}
+  if($prior.result -cnotin @('FAIL','STOP') -or $prior.PSObject.Properties['plan']){return}
+  Assert-LocalPreparationReceipt $prior
+  if(!$Archive){return}
+  if(!$script:sourceLease){throw 'Local preparation archive requires the source lease.'}
+  $hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($raw)).ToLowerInvariant()
+  if((Hash $path) -cne $hash){throw 'Local preparation history changed during archival.'}
+  if(!$seen.ContainsKey($hash)){
+    Write-RunEvent @{type='local-previous-receipt';at=[DateTime]::UtcNow.ToString('o');
+      receiptSha256=$hash;receiptBase64=[Convert]::ToBase64String($raw)}
+  }
+}
+function Preserve-LocalBuildPreparationFailure($Previous,$Built) {
+  if(!(Test-LocalCommitRecoveryMode) -or !$Previous -or !$Previous.PSObject.Properties['result'] -or
+    $Previous.result -cnotin @('FAIL','STOP') -or
+    !($Previous.PSObject.Properties['commit'] -or $Previous.PSObject.Properties['signing'] -or
+      $Previous.PSObject.Properties['installation'])){return $false}
+  if($Commit -cne $SourceCommit){throw 'Local preparation failure source differs.'}
+  Assert-LocalPreparationReceipt $Previous
+  Assert-LocalPreparationHistory
   if(!$script:sourceLease){throw 'Local preparation failure recovery requires the existing exclusive source lease.'}
   foreach($path in @((Get-DeploymentPath $Output 'SemantierAgent.msix'),(Get-DeploymentPath $Output 'SemantierAgent.msix.sha256'))){
     Assert-NoReparseAncestor $path
@@ -1012,11 +1081,26 @@ function Open-RetainedSource($Owner) {
   }
   Write-RunEvent @{type='source-transfer';previous=$from;commit=$Owner.commit;source=$source;at=[DateTime]::UtcNow.ToString('o')}
 }
+function Get-CommitBuildWorkRoot {
+  # Default remains the canonical D: root; alternate roots are existing,
+  # dedicated local work directories. Existing retained source locks and
+  # owner.json still bind the exact checkout, run and cache.
+  $configured=Get-Variable -Name LocalBuildWorkRoot -Scope Script -ErrorAction SilentlyContinue
+  if(!$configured -or !$configured.Value){return [IO.Path]::GetFullPath('D:\repo\deliverables\work')}
+  $root=Assert-LocalWindowsPath ([string]$configured.Value)
+  if(!(Test-Path -LiteralPath $root -PathType Container) -or
+     (Split-Path -Leaf $root.TrimEnd('\','/')) -ine 'work' -or
+     $root.TrimEnd('\','/') -ieq [IO.Path]::GetPathRoot($root).TrimEnd('\','/')){
+    throw 'Alternate LocalBuildWorkRoot requires an existing dedicated work directory on a fixed local drive.'
+  }
+  Assert-NoReparseAncestor $root
+  return (Resolve-Path -LiteralPath $root -ErrorAction Stop).ProviderPath.TrimEnd('\','/')
+}
 function Set-RunBuildSource([switch]$Reuse) {
   $run=Assert-LocalWindowsPath $Output
-  $work=[IO.Path]::GetFullPath('D:\repo\deliverables\work')
+  $work=Get-CommitBuildWorkRoot
   if([IO.Path]::GetDirectoryName($run) -ine $work -or !(Test-DeploymentDirectoryName $run)){
-    throw 'Commit builds require an approved release directory directly under D:\repo\deliverables\work.'
+    throw "Commit builds require an approved release directory directly under $work."
   }
   $expected=if($Reuse){Get-RetainedSourcePath $run}else{Join-Path $run 'source'}
   if($BuildSource -and [IO.Path]::GetFullPath($BuildSource) -ine $expected){throw 'BuildSource differs from the selected source layout.'}
@@ -1467,7 +1551,7 @@ function Remove-FailedPreparationFiles([string]$Run,[string]$Revision,[switch]$U
   # Reclaim only ignored generated files of an unpublished failed preparation.
   # Never remove source, registration, cache links, signed bytes or checkpoints.
   $Run=[IO.Path]::GetFullPath($Run)
-  if([IO.Path]::GetDirectoryName($Run) -ine 'D:\repo\deliverables\work' -or
+  if([IO.Path]::GetDirectoryName($Run) -ine (Get-CommitBuildWorkRoot) -or
      !(Test-DeploymentDirectoryName $Run) -or
      $Revision -cnotmatch '^[a-f0-9]{40}$'){throw 'Explicit failed run and revision required'}
   Assert-NoReparseAncestor $Run
@@ -2757,6 +2841,9 @@ function Initialize-PinnedWorkspaceRenderer([string]$Source) {
     throw 'Runtime release has no pinned Workspace renderer source.'
   }
   $expected=$Matches[1]
+  if(!$script:SourceBinding.Contains('workspaceGitlink') -or $expected -cne $script:SourceBinding.workspaceGitlink){
+    throw 'The pinned Workspace gitlink differs from the initial Runtime source binding.'
+  }
   $head=& git.exe -C $workspace rev-parse HEAD
   if($LASTEXITCODE -ne 0 -or $head -cne $expected){
     throw 'Initialize the exact Runtime-pinned Workspace checkout before packaging Desktop.'
@@ -2781,7 +2868,6 @@ function Initialize-PinnedWorkspaceRenderer([string]$Source) {
       [IO.Path]::GetFullPath([string]$link.Target).TrimEnd('\') -ine $target){
     throw 'Desktop build Workspace sibling is not the exact Runtime-pinned checkout; preserve and inspect it.'
   }
-  $script:SourceBinding['workspaceGitlink']=$expected
 }
 function Assert-MsixPinnedWorkspaceRenderer([string]$Path) {
   if(!$RuntimeRoot){return}
@@ -2797,8 +2883,11 @@ function Assert-MsixPinnedWorkspaceRenderer([string]$Path) {
       throw 'Final MSIX lost its Workspace Operations or Office/PDF renderer; refuse the standalone fallback for a Runtime release.'
     }
   } finally {$archive.Dispose()}
+  if($BuildMode -eq 'Prod'){
+    Run $BuildPython @('-I','-B','-S',(Join-Path $PSScriptRoot 'releases/windows_host.py'),'--package',$Path)
+  }
 }
-function Assert-MsixTenderRuntimeClosure([string]$Path) {
+function Assert-MsixRuntimeClosure([string]$Path) {
   # Validate the actual final unsigned package, including on same-run resume.
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   $archive=[IO.Compression.ZipFile]::OpenRead($Path)
@@ -2808,9 +2897,14 @@ function Assert-MsixTenderRuntimeClosure([string]$Path) {
     if(($roots -join "`n") -cne "../../../hermes-agent`n../../../hermes-agent/semantier-runtime/src"){
       throw 'Final MSIX lost the sealed Agent/embedded Runtime relative import roots.'
     }
-    foreach($name in @('hermes-agent/semantier-runtime/src/services/deterministic_rule_evaluator.py','hermes-agent/plugins/tender_journey/dashboard/manifest.json','hermes-agent/plugins/tender_journey/dashboard/plugin_api.py')){
+    foreach($entry in $archive.Entries){
+      if($entry.FullName.Replace('\','/') -match '(?:^|/)plugins/tender_journey(?:/|$)'){
+        throw "Final MSIX contains a built-in application: $($entry.FullName)"
+      }
+    }
+    foreach($name in @('hermes-agent/semantier-runtime/src/services/deterministic_rule_evaluator.py','hermes-agent/plugins/sensevoice_stt/provider.py')){
       $entry=$archive.GetEntry($payload+$name)
-      if(!$entry -or $entry.Length -le 0){throw "Final MSIX embedded Tender payload missing: $name"}
+      if(!$entry -or $entry.Length -le 0){throw "Final MSIX embedded Runtime payload missing: $name"}
     }
   } finally {$archive.Dispose()}
 }
@@ -2896,6 +2990,7 @@ function Build-CommitPackage {
   if($NewRun -and $script:explicitOutput -and (Test-Path -LiteralPath $Output)){throw '-NewRun requires a fresh -Output directory.'}
   Initialize-DeploymentDirectory $Output
   $script:statusLog=Get-DeploymentPath $Output 'checkpoints.jsonl'
+  Assert-LocalPreparationHistory
   $record=Read-CommitBuild $script:statusLog
   if($record -and ($record.commit -cne $Commit -or $record.publicBase -cne $PublicBase -or $record.cache -cne $BuildCache -or $record.source -cne $BuildSource)){
     throw 'Saved build configuration differs. Use -NewRun or a fresh -Output.'
@@ -2928,6 +3023,12 @@ function Build-CommitPackage {
   $null=Assert-LocalWindowsPath $source
   Initialize-LocalBuildSource $source $Commit
   Initialize-PinnedWorkspaceRenderer $source
+  if($RuntimeRoot -and $BuildMode -eq 'Prod' -and !$WhatIfPreference){
+    Run $Node @('--test',(Join-Path $source 'scripts/releases/accept-installed.test.cjs'))
+    if(!$record -or $record.stage -ne 'built'){
+      Run $BuildPython @('-I','-B','-S',(Join-Path $source 'scripts/releases/windows_host.py'),'--inputs',(Join-Path $BuildCache 'python/runtime/semantier-live-assets'))
+    }
+  }
   if($script:nativePreflight){Write-RunEvent @{type='native-preflight';preflight=$script:nativePreflight;at=[DateTime]::UtcNow.ToString('o')}}
   Reset-StalePreparation (Get-DeploymentPath $Output 'desktop-job\prepared.json')
   if(!$record){
@@ -2956,7 +3057,7 @@ function Build-CommitPackage {
   if($record.stage -eq 'built'){
     if($BuildMode -eq 'Prod' -and (Hash $record.msix) -cne $record.sha256){throw 'Checkpoint unsigned MSIX integrity mismatch.'}
     Assert-MsixWithoutUvCache $record.msix
-    Assert-MsixTenderRuntimeClosure $record.msix
+    Assert-MsixRuntimeClosure $record.msix
     Assert-MsixPinnedWorkspaceRenderer $record.msix
     if($electronIdentity){Initialize-CommitInputs $record $electronIdentity}
     elseif(!$BuildOnly -and !$AcceptanceNodeModules -and !$ExpressLocalUpdate){Initialize-CommitInputs $record}
@@ -3019,7 +3120,7 @@ function Build-CommitPackage {
   if($stamp.commit -cne $Commit -or $stamp.dirty -or $stamp.channelBuild.buildId -cne $request.buildId){throw 'New MSIX source/build stamp mismatch.'}
   }
   Assert-MsixWithoutUvCache $packages[0].FullName
-  Assert-MsixTenderRuntimeClosure $packages[0].FullName
+  Assert-MsixRuntimeClosure $packages[0].FullName
   Assert-MsixPinnedWorkspaceRenderer $packages[0].FullName
   Copy-Item -LiteralPath $packages[0].FullName -Destination $record.msix
   $record.sha256=Hash $record.msix;$record.stage='built'
@@ -3716,6 +3817,9 @@ try {
     Initialize-DeploymentDirectory $Output
     $failurePath=Get-DeploymentPath $Output 'result.json'
     if(Test-Path -LiteralPath $failurePath){
+      # Never modify or backfill an invalid receipt, even in the cleanup path.
+      $script:preserveResult=$true
+      Assert-LocalPreparationHistory -Archive
       $failure=Get-Content -LiteralPath $failurePath -Raw | ConvertFrom-Json
     } else {
       $failure=[pscustomobject]@{commit=$Commit;binding=$script:SourceBinding;signing='NOT_RUN';installation='NOT_RUN';publication='NOT_RUN'}
@@ -3724,6 +3828,7 @@ try {
     $failure | Add-Member -NotePropertyName error -NotePropertyValue $_.Exception.Message -Force
     if($script:nativePreflight){$failure | Add-Member -NotePropertyName nativePreflight -NotePropertyValue $script:nativePreflight -Force}
     Save-Json $failure $failurePath
+    $script:preserveResult=$false
   }
   throw
 } finally {
@@ -3733,7 +3838,7 @@ try {
       $cleanup=Remove-OwnedBuildSource
       Write-RunEvent @{type='source-cleanup';source=$BuildSource;result=$cleanup;at=[DateTime]::UtcNow.ToString('o')}
       $resultPath=Get-DeploymentPath $Output 'result.json'
-      if(Test-Path -LiteralPath $resultPath){
+      if(!$script:preserveResult -and (Test-Path -LiteralPath $resultPath)){
         $result=Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
         $result | Add-Member -NotePropertyName sourceCleanup -NotePropertyValue $cleanup -Force
         Save-Json $result $resultPath

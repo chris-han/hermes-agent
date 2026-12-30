@@ -101,6 +101,11 @@ writeFileSync(join(dir,'index.js'), 'module.exports = {};');
   Initialize-PinnedWorkspaceRenderer $source
   Require ($script:calls.Count -eq 0 -and !(Test-Path $sibling)) 'WhatIf mutated source or dependencies'
   $WhatIfPreference=$false
+  $script:SourceBinding['workspaceGitlink']='0'*40
+  $staleRejected=$false
+  try {Initialize-PinnedWorkspaceRenderer $source} catch {$staleRejected=$_.Exception.Message -like '*pinned Workspace*'}
+  Require ($staleRejected -and !(Test-Path $sibling)) 'Stale Workspace pin accepted'
+  $script:SourceBinding.workspaceGitlink=$workspaceSha
   Initialize-PinnedWorkspaceRenderer $source
   $Commit=$agentSha;$PublicBase='https://example.invalid';$BuildMode='Prod'
   $request=Join-Path $root 'channel-request.json';$prepared=Join-Path $root 'prepared.json'

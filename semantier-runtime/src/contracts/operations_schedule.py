@@ -10,9 +10,20 @@ OPERATIONS_DEV_ATTACH = 'attach-operations-development'
 OPERATIONS_DEV_RESULT_CHECK = 'attach-operations-result-check'
 OPERATIONS_CHAT = 'operations_chat_delegation.v1'
 RESULT_CHECK = 'verify_retained_work_result.v1'
+ACCEPTED_RESULT_CHECK = 'verify_accepted_work_result.v1'
 _CHAT_WORK = re.compile(r'chat-delegation-[a-f0-9]{40}')
 _SCOPE_REF = re.compile(r'[A-Za-z0-9_-]{1,128}')
 _WORK_REF = re.compile(r'[A-Za-z0-9_.:-]{1,128}')
+
+
+@dataclass(frozen=True)
+class OwnerAssuranceBasis:
+    """Declared goal consequences and latest safe resolution, never scheduling priority."""
+
+    goal_ref: str
+    importance: str
+    impact_reason: str
+    latest_safe_resolution_at: datetime
 
 
 @dataclass(frozen=True)
@@ -23,6 +34,8 @@ class OperationsResultCheck:
     minimum_checkpoint: int
     not_before: datetime
     deadline: datetime
+    operation: str = RESULT_CHECK
+    assurance: OwnerAssuranceBasis | None = None
 
 
 def operations_chat_task(work_id, work, *, planned=False):
@@ -39,10 +52,28 @@ def operations_result_check(work_id, work):
     if not operations_chat_task(work_id, work, planned=True) or work['handoff_mode'] not in ('manual', 'smart'):
         raise ValueError('exact Chat Work and explicit plan required')
     plan = work['plan']
+    required = {'operation', 'source_work', 'minimum_checkpoint', 'not_before', 'deadline'}
     if (not isinstance(plan, dict)
-            or set(plan) != {'operation', 'source_work', 'minimum_checkpoint', 'not_before', 'deadline'}
-            or plan['operation'] != RESULT_CHECK):
+            or set(plan) not in (required, required | {'assurance'})
+            or plan['operation'] not in (RESULT_CHECK, ACCEPTED_RESULT_CHECK)):
         raise ValueError('supported typed result-check plan required')
+    assurance = None
+    if 'assurance' in plan:
+        # Only a manually admitted exact dependent goal may declare impact.
+        # No SMART inference, generic retained-result payload or unrelated goal.
+        raw = plan['assurance']
+        if (plan['operation'] != ACCEPTED_RESULT_CHECK or work['handoff_mode'] != 'manual'
+                or not isinstance(raw, dict)
+                or set(raw) != {'goal_ref', 'importance', 'impact_reason', 'latest_safe_resolution_at'}
+                or raw['goal_ref'] != work_id or raw['importance'] not in ('high', 'low')
+                or not isinstance(raw['impact_reason'], str)
+                or not raw['impact_reason'].strip() or len(raw['impact_reason']) > 240
+                or re.search(r'[\x00-\x1f\x7f]', raw['impact_reason'])
+                or not isinstance(raw['latest_safe_resolution_at'], str)
+                or len(raw['latest_safe_resolution_at']) > 40):
+            raise ValueError('exact owner-declared goal impact and safe-resolution time required')
+        assurance = OwnerAssuranceBasis(work_id, raw['importance'], raw['impact_reason'],
+                                        instant(raw['latest_safe_resolution_at']))
     source, revision = plan['source_work'], plan['minimum_checkpoint']
     if (not isinstance(source, str) or _WORK_REF.fullmatch(source) is None or source == work_id
             or type(revision) is not int or not 0 <= revision <= 0x7fffffff):
@@ -52,7 +83,7 @@ def operations_result_check(work_id, work):
     due, deadline = instant(plan['not_before']), instant(plan['deadline'])
     if due >= deadline:
         raise ValueError('the task requires a real scheduling window')
-    return OperationsResultCheck(source, revision, due, deadline)
+    return OperationsResultCheck(source, revision, due, deadline, plan['operation'], assurance)
 
 
 

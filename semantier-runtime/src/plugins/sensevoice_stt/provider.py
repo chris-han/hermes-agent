@@ -137,6 +137,32 @@ class SenseVoiceProvider(TranscriptionProvider):
             raise ValueError('SenseVoice audio conversion did not produce mono16kHz')
         return np.frombuffer(converted.stdout, dtype='<f4')
 
+    @property
+    def local_pcm_capable(self) -> bool:
+        return True
+
+    def transcribe_pcm(self, pcm: bytearray, *, model=None, language=None):
+        # The existing verified CPU recognizer can consume samples directly.
+        # No temporary recording, command process, or network route is involved.
+        try:
+            if (model not in (None, '', 'sensevoice-small-int8') or type(pcm) is not bytearray
+                    or not 0 < len(pcm) <= 16000 * 15 * 2 or len(pcm) % 2):
+                raise ValueError('Invalid or oversized local PCM or SenseVoice model')
+            import numpy as np
+            samples = np.frombuffer(pcm, dtype='<i2').astype(np.float32) / 32768.0
+            try:
+                with self._lock:
+                    rec = self._recognizer()
+                    stream = rec.create_stream()
+                    stream.accept_waveform(16000, samples)
+                    rec.decode_stream(stream)
+                    return {'success': True, 'transcript': stream.result.text, 'provider': self.name}
+            finally:
+                samples.fill(0)
+        except (OSError, RuntimeError, ValueError, ImportError, MemoryError):
+            return {'success': False, 'transcript': '', 'provider': self.name,
+                    'error': 'Local PCM recognition failed'}
+
     def transcribe(self, file_path, *, model=None, language=None, **extra):
         started = time.perf_counter()
         try:

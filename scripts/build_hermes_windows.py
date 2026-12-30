@@ -143,8 +143,10 @@ def stage_parent_composition(parent: Path, hermes: Path) -> Path:
 
     # Gateway identity imports the profile registry even when no demo profiles
     # are installed. Package the import chain without the simulation datasets.
+    from scripts.bundles.parent_composition import DESKTOP_SOURCES, verify_desktop_sources
+
     paths = [
-        'src', 'bootstrap/common_knowledge', 'docs/workshop/materials', 'pyproject.toml',
+        *sorted(DESKTOP_SOURCES), 'bootstrap/common_knowledge', 'docs/workshop/materials', 'pyproject.toml',
         'bootstrap/__init__.py', 'bootstrap/industry_simulator/__init__.py',
         'bootstrap/industry_simulator/registry.py',
     ]
@@ -190,6 +192,7 @@ def stage_parent_composition(parent: Path, hermes: Path) -> Path:
     run(git, '-C', str(hermes), 'add', '-f', '--', 'semantier-runtime')
     from scripts.bundles.parent_composition import verify as verify_parent_composition
     verified = verify_parent_composition(destination)
+    verify_desktop_sources(destination, verified)
     if verified['parent_commit'] != commit:
         raise ValueError('generated parent composition source commit mismatch')
     return destination

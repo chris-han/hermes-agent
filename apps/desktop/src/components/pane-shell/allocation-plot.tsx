@@ -1,4 +1,4 @@
-/** Tender and other allocation views supply exact basis points and a governed slice. */
+/** Allocation views supply exact basis points and a governed slice. */
 export function AllocationPlot({ vertices, x, y, baseline, label }: {
   vertices: readonly (readonly number[])[] | null | undefined
   baseline?: readonly [number, number]

@@ -198,6 +198,35 @@ def verify_offline_cache(root: Path, python: Path, env: dict) -> None:
                           sealed=True, offline=True, explicit=True, timeout=20 * 60)
 
 
+def _live_voice_files():
+    from scripts.releases.live_voice_assets import inputs
+
+    for _, filename, pin in inputs(offline=False):
+        yield filename, pin
+
+
+def stage_live_voices(repo: Path, source: Path) -> None:
+    """Only one speaker and small, same-model clips belong in the MSIX."""
+    from gateway.native_duplex.voices import _verified
+
+    target = repo / "semantier-runtime/assets/live-voices"
+    target.mkdir(parents=True)
+    for name, pin in _live_voice_files():
+        (target / name).write_bytes(_verified(source / name, *pin))
+    verify_live_voices(repo)
+
+
+def verify_live_voices(repo: Path) -> None:
+    from gateway.native_duplex.voices import _verified
+
+    target = repo / "semantier-runtime/assets/live-voices"
+    expected = dict(_live_voice_files())
+    if not target.is_dir() or {f.name for f in target.iterdir()} != set(expected):
+        raise ValueError("unexpected Live assets in the Windows product")
+    for name, pin in expected.items():
+        _verified(target / name, *pin)
+
+
 def stage_distribution_assets(repo: Path, cache: Path) -> None:
     """Verify and stage the parent composition's selected product assets."""
     import hashlib
@@ -207,18 +236,15 @@ def stage_distribution_assets(repo: Path, cache: Path) -> None:
     if distribution_extras(repo, target=current_target()) is None:
         return
     parent = repo / "semantier-runtime"
-    from scripts.bundles.parent_composition import verify
+    from scripts.bundles.parent_composition import verify, verify_desktop_sources
     manifest = verify(parent)
+    verify_desktop_sources(parent, manifest)
     # Product-owned implementation stays in the parent composition. Only the
     # staged distribution exposes it through Hermes' bundled backend owner;
     # copying into user plugins would require a separate user activation.
     bound_inputs = {entry["path"] for entry in manifest["files"]}
     plugin_files = {
         "sensevoice_stt": ("__init__.py", "provider.py", "plugin.yaml"),
-        # The native review UI and transport are distinct from the hosted agent toolset.
-        "tender_journey": (
-            "dashboard/manifest.json", "dashboard/plugin_api.py", "desktop/plugin.js",
-        ),
     }
     for plugin, files in plugin_files.items():
         destination_plugin = repo / "plugins" / plugin
@@ -245,6 +271,7 @@ def stage_distribution_assets(repo: Path, cache: Path) -> None:
         if path.stat().st_size != entry["bytes"]:
             raise ValueError("pinned model size mismatch: " + entry["name"])
         shutil.copyfile(path, destination / entry["name"])
+    stage_live_voices(repo, cache.parent / "semantier-live-assets")
 
 
 def stage_pm_runtime(root: Path, python: Path, repo: Path, *, offline: bool = False,
@@ -570,11 +597,19 @@ def verify_windows_embedded_runtime(repo: Path, site: Path, target: str) -> None
         raise ValueError("final Windows payload lost the relative Agent/embedded Runtime import roots")
     for path in (
         runtime / "services" / "deterministic_rule_evaluator.py",
-        repo / "plugins" / "tender_journey" / "dashboard" / "manifest.json",
-        repo / "plugins" / "tender_journey" / "dashboard" / "plugin_api.py",
+        repo / "plugins" / "sensevoice_stt" / "provider.py",
     ):
         if not path.is_file() or not path.stat().st_size:
-            raise ValueError("final Windows payload missing embedded Tender input: " + str(path.relative_to(repo)))
+            raise ValueError("final Windows payload missing embedded Runtime input: " + str(path.relative_to(repo)))
+    verify_live_voices(repo)
+    for base in (repo, runtime):
+        legacy = base / "plugins" / "tender_journey"
+        if legacy.exists() and (not legacy.is_dir() or any(p.is_file() for p in legacy.rglob("*"))):
+            raise ValueError("final Windows payload includes a built-in application: " + str(legacy.relative_to(repo)))
+
+    from scripts.bundles.parent_composition import verify, verify_desktop_sources
+
+    verify_desktop_sources(runtime.parent, verify(runtime.parent), baked=True)
 
 
 def finish_native(prepared: Path, frontends: dict[str, Path], *, verify: bool = True) -> int:

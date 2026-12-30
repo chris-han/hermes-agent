@@ -12,6 +12,7 @@ async function setup() {
   vi.useFakeTimers()
   const commands: unknown[] = []
   const state: NativeView[] = []
+  const finalized = vi.fn()
 
   const socket = {
     bufferedAmount: 0,
@@ -31,7 +32,7 @@ async function setup() {
 
   const live = new LocalVoice({
     ...route, locale: 'zh-CN', changed: view => state.push({ ...view }), dial: async () => socket,
-    beforeMicOpen: async () => {}, audio: () => device
+    beforeMicOpen: async () => {}, audio: () => device, finalized
   })
 
   await live.watch()
@@ -48,7 +49,7 @@ async function setup() {
     reason: 'ready', ready: true, inputHz: 16000, outputHz: 48000
   }
 
-  return { live, device, socket, post, status, state, commands }
+  return { live, device, socket, post, status, state, commands, finalized }
 }
 
 afterEach(() => {
@@ -57,6 +58,33 @@ afterEach(() => {
 })
 
 describe('local voice device lease', () => {
+  it('completes explicit End from scoped status only; never reads a latest transcript body', async () => {
+    const { live, post, status, finalized, state } = await setup()
+    post(status)
+    live.start()
+    post({ type: 'voice.started', language: 'zh' })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(live.end()).toBe(true)
+    expect(state.at(-1)?.transcriptionState).toBe('pending')
+    post({ type: 'voice.ended', reason: 'user', transcriptionState: 'pending' })
+    expect(finalized).not.toHaveBeenCalled()
+    post({ type: 'voice.transcriptionComplete', status: 'completed' })
+    expect(finalized).toHaveBeenCalledTimes(1)
+    expect(finalized).toHaveBeenCalledWith(undefined)
+  })
+
+  it.each(['busy', 'disabled', 'unavailable'])('reports the exact immediate End status %s', async transcriptionState => {
+    const { live, post, status, finalized, device } = await setup()
+    post(status)
+    live.start()
+    post({ type: 'voice.started', language: 'zh' })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(live.end()).toBe(true)
+    post({ type: 'voice.ended', reason: 'user', transcriptionState })
+    expect(finalized).toHaveBeenCalledWith(transcriptionState)
+    expect(device.close).toHaveBeenCalledOnce()
+  })
+
   it('stays passive on readiness and on recovery, waits for user and server, closes on revocation', async () => {
     const { live, device, post, status, commands, socket, state } = await setup()
     expect(live.start()).toBe(false)
@@ -105,6 +133,7 @@ describe('local voice device lease', () => {
     post({ type: 'voice.delegateSubmitted' })
     expect(state.at(-1)?.notice).toBe('delegateSubmitted')
     expect(state.at(-1)?.phase).toBe('speaking')
+    expect(state.at(-1)?.playbackConfirmed).toBe(false)
     post({ type: 'voice.delegateRejected' })
     expect(state.at(-1)?.notice).toBe('delegateRejected')
     expect(device.close).not.toHaveBeenCalled()
@@ -178,9 +207,11 @@ describe('local voice device lease', () => {
     device.progress.mockReturnValue({ queuedSamples: 7680, playedSamples: 480, deviceClock: true, audible: false })
     await vi.advanceTimersByTimeAsync(80)
     expect(commands.at(-1)).toMatchObject({ type: 'voice.presentation', state: 'playing', playedSamples: 480, audible: false })
+    expect(state.at(-1)?.playbackConfirmed).toBe(false)
     device.progress.mockReturnValue({ queuedSamples: 7680, playedSamples: 960, deviceClock: true, audible: true })
     await vi.advanceTimersByTimeAsync(40)
     expect(commands.at(-1)).toMatchObject({ type: 'voice.presentation', state: 'playing', playedSamples: 960, audible: true })
+    expect(state.at(-1)?.playbackConfirmed).toBe(true)
     await vi.advanceTimersByTimeAsync(350)
     expect(commands.length).toBe(before + 2)
     post({ type: 'voice.finished', generation: 1 })

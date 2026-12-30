@@ -1,5 +1,6 @@
 """The authenticated socket is a device transport, never an action or speech-text API."""
 import asyncio
+import json
 import struct
 from types import SimpleNamespace
 
@@ -24,6 +25,7 @@ class Owner:
         self.calls = []
         self.frames = {}
         self.sent = []
+        self.dialogue_history = SimpleNamespace()
 
     def verify(self):
         if self.state == "revoked":
@@ -35,7 +37,8 @@ class Owner:
     def status(self, key):
         return self.state
 
-    async def start(self, *args):
+    async def start(self, *args, voice):
+        assert voice == "clara"
         self.calls.append(("start", args))
         return True
 
@@ -274,6 +277,8 @@ async def test_voice_status_keeps_model_supply_separate_from_start_eligibility(t
     config = tmp_path / "config.yaml"
     config.write_text("{}", encoding="utf-8")
     monkeypatch.setattr("hermes_cli.config.get_config_path", lambda: config)
+    host.root = tmp_path
+    monkeypatch.setattr("gateway.native_duplex.session.selection_ready", lambda _: "clara")
     monkeypatch.setattr("gateway.native_duplex.session._settings", lambda: "follow-ui")
     gate = Availability(stream, "zh", "current")
     host.state = "pressure"
@@ -614,4 +619,153 @@ async def test_spoken_change_of_mind_waits_for_pending_task_review(outcome):
         assert sum(op == "delegate" for op, _ in host.calls) == 1
         assert not any(op == "abort" for op, _ in host.calls)
     finally:
+        await stream.stop()
+
+
+@pytest.mark.asyncio
+async def test_explicit_end_releases_live_before_independent_receipt(monkeypatch):
+    from gateway.native_duplex.post_route import PostRoute
+    from gateway.native_duplex.session import Availability
+
+    host, stream = create(proposal=False)
+    monkeypatch.setattr("gateway.native_duplex.post_route.capture_policy", lambda: "capture")
+    calls, receipts = [], []
+
+    class Provider:
+        name = "fixture"
+        def transcribe_pcm(self, pcm, *, model, language):
+            assert host.epoch is None and host.calls[-1][0] == "end"
+            calls.append(len(pcm))
+            return {"success": True, "transcript": "fixture text"}
+
+    monkeypatch.setattr("gateway.native_duplex.post_route.configured",
+                        lambda: ({}, PostRoute(Provider(), "fixture-model", None)))
+
+    async def tracked_write(owner, write):
+        return write()
+
+    monkeypatch.setattr("gateway.session_runtime_workers.tracked_write", tracked_write)
+    host.owner = host
+    host.dialogue_history.save_transcript = lambda epoch, timestamp, result, **timing: (
+        receipts.append(result) or dict(result, epoch=epoch, ended_at=timestamp, retain_original=False))
+    await stream.control(command("start"), "zh")
+    await stream.audio(struct.pack("<I", 0) + struct.pack("<h", 3) * (FRAME_BYTES // 2))
+    gate = Availability(stream, "zh", "current")
+    gate.next = float("inf")
+    messages = iter([{"type": "websocket.receive", "text": json.dumps(command("end"))}])
+
+    async def receive():
+        message = next(messages, None)
+        if message:
+            return message
+        await asyncio.Event().wait()
+
+    host.receive = receive
+    await asyncio.wait_for(gate.serve(), 2)
+    assert len(calls) == len(receipts) == 1 and not host.requests
+    assert any(m.get("type") == "voice.ended" and m.get("transcriptionState") == "pending"
+               for m in host.sent if isinstance(m, dict))
+    assert host.sent[-1]["type"] == "voice.transcriptionComplete"
+    assert host.sent[-1]["status"] == "completed" and "transcript" not in host.sent[-1]
+    assert receipts[0]["segments"][0]["channel"] == "microphone"
+    assert host._post_capture is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy,expected", [("disabled", "disabled"), ("unavailable", "unavailable"), ("capture", "busy")])
+async def test_explicit_end_status_only_receipt(monkeypatch, policy, expected):
+    from gateway.native_duplex.session import Availability
+    host, stream = create(proposal=False)
+    monkeypatch.setattr("gateway.native_duplex.post_route.capture_policy", lambda: policy)
+    async def tracked_write(owner, write):
+        return write()
+    monkeypatch.setattr("gateway.session_runtime_workers.tracked_write", tracked_write)
+    host.owner = host
+    receipts = []
+    host.dialogue_history.save_transcript = lambda epoch, timestamp, result, **timing: receipts.append((epoch, timestamp, result, timing))
+    await stream.control(command("start"), "zh")
+    if policy == "capture":
+        host._post_capture = object()
+    gate = Availability(stream, "zh", "current")
+    await gate.handle({"text": json.dumps(command("end"))})
+    assert host.epoch is None and gate.post_task is None
+    epoch, timestamp, result, timing = receipts[0]
+    assert len(epoch) == 32 and timestamp >= timing["started_at"] and timing["duration_ms"] >= 0
+    assert result["status"] == expected and result["segments"] == []
+    assert result["partial"] is (expected == "unavailable")
+    assert host.sent[-1]["type"] == "voice.ended" and host.sent[-1]["transcriptionState"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clock_regressed", [False, True])
+async def test_native_end_timing_precedes_slow_stop_and_omits_regressed_wall_start(monkeypatch, clock_regressed):
+    from gateway.native_duplex.session import Availability
+    host, stream = create(proposal=False)
+    wall = [100.0]
+    ticks = [1_000_000_000]
+    monkeypatch.setattr("gateway.native_duplex.stream.time", SimpleNamespace(time=lambda: wall[0]))
+    monkeypatch.setattr("gateway.native_duplex.stream.perf_counter_ns", lambda: ticks[0])
+    monkeypatch.setattr("gateway.native_duplex.post_route.capture_policy", lambda: "disabled")
+    async def tracked_write(owner, write):
+        return write()
+    monkeypatch.setattr("gateway.session_runtime_workers.tracked_write", tracked_write)
+    host.owner = host
+    receipts = []
+    host.dialogue_history.save_transcript = lambda epoch, timestamp, result, **timing: receipts.append((timestamp, timing))
+    await stream.control(command("start"), "zh")
+    wall[0] = 90.0 if clock_regressed else 102.0
+    ticks[0] = 3_000_000_000
+    stop = stream.stop
+    async def slow_stop():
+        wall[0] = 200.0
+        ticks[0] = 100_000_000_000
+        await stop()
+    stream.stop = slow_stop
+    gate = Availability(stream, "zh", "current")
+    await gate.handle({"text": json.dumps(command("end"))})
+    timestamp, timing = receipts[0]
+    assert timestamp == (90.0 if clock_regressed else 102.0)
+    assert timing["started_at"] == (None if clock_regressed else 100.0)
+    assert timing["duration_ms"] == 2000
+    assert host.epoch is None and host.sent[-1]["type"] == "voice.ended"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["lost_after_end", "revoked_after_end", "pre_end_disconnect"])
+async def test_native_explicit_end_cancelled_receipt_requires_current_scope(monkeypatch, scenario):
+    from gateway.native_duplex.session import Availability
+    host, stream = create(proposal=False)
+    monkeypatch.setattr("gateway.native_duplex.post_route.capture_policy", lambda: "capture")
+    async def tracked_write(owner, write):
+        return write()
+    monkeypatch.setattr("gateway.session_runtime_workers.tracked_write", tracked_write)
+    host.owner = host
+    receipts = []
+    host.dialogue_history.save_transcript = lambda epoch, timestamp, result, **timing: receipts.append((epoch, result, timing))
+    await stream.control(command("start"), "zh")
+    gate = Availability(stream, "zh", "current")
+    gate.next = float("inf")
+    async def pending_finalizer(*args):
+        await asyncio.Event().wait()
+    gate.transcribe = pending_finalizer
+    receive_count = 0
+    async def receive():
+        nonlocal receive_count
+        receive_count += 1
+        if scenario != "pre_end_disconnect" and receive_count == 1:
+            return {"type": "websocket.receive", "text": json.dumps(command("end"))}
+        if scenario == "revoked_after_end":
+            host.state = "revoked"
+        return {"type": "websocket.disconnect"}
+    host.receive = receive
+    await asyncio.wait_for(gate.serve(), 2)
+    if scenario == "lost_after_end":
+        assert host.epoch is None and len(receipts) == 1
+        _, result, timing = receipts[0]
+        assert result == {"status": "cancelled", "segments": [], "partial": True}
+        assert timing["preserve_existing"] is True
+    else:
+        assert not receipts
+    # A disconnected pre-End stream is subsequently stopped by _serve finally.
+    if scenario == "pre_end_disconnect":
         await stream.stop()

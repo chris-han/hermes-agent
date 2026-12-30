@@ -202,11 +202,11 @@ export function applicationOwnerPath(id: string, path: string, method: string, b
   return applicationOperation(id, path, method, body) ? '/api/semantier-proxy' + path : null
 }
 
-/** Immutable non-JSON artifacts can cross the native IPC only with verified bytes. */
+/** Immutable artifacts, including JSON documents, cross native IPC only with verified bytes. */
 export async function decodeApplicationResponse(method: string, response: Response): Promise<unknown> {
   const contentType = response.headers.get('content-type')?.split(';')[0] || ''
-  if (contentType === 'application/json' || contentType.endsWith('+json')) {return response.json()}
   const hash = response.headers.get('x-content-sha256') || ''
+  if (!response.headers.has('x-content-sha256') && (contentType === 'application/json' || contentType.endsWith('+json'))) {return response.json()}
   if (!/^sha256:[a-f0-9]{64}$/.test(hash)) {throw Error('Application artifact hash missing')}
   if (method === 'HEAD') {return {hash}}
   if (method !== 'GET' || !/^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/i.test(contentType)) {throw Error('Application artifact unavailable')}

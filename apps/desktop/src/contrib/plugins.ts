@@ -19,9 +19,6 @@ import { pluginActive, publishPlugin } from './plugins-store'
 import { watchRuntimePlugins } from './runtime-loader'
 
 const modules = import.meta.glob<{ default: HermesPlugin }>('../plugins/*/plugin.{js,ts,tsx}', { eager: true })
-const nativeTender = import.meta.glob<{ default: HermesPlugin }>(
-  '../../../../semantier-runtime/src/plugins/tender_journey/desktop/plugin.js'
-)
 
 // One-shot init guard. Contributions themselves register by id (re-registering
 // is idempotent), but the disk-door watcher setup below (watchRuntimePlugins)
@@ -40,20 +37,9 @@ export function discoverBundledPlugins(): void {
     registerBundledPlugin(path, mod)
   }
 
-  // Browser discovery obtains Tender from the signed Runtime publication.
-  const nativeBundledReady = typeof window.hermesDesktop !== 'undefined'
-    ? Promise.all(
-        Object.entries(nativeTender).map(([path, load]) =>
-          load().then(
-            mod => registerBundledPlugin(path, mod),
-            error => console.error(`[plugins] ${path} failed to load`, error)
-          )
-        )
-      )
-    : undefined
   // The SELF-MAINTAINING disk door (fs-watched hot reloads, slow folder
   // reconciliation) — the runtime loader pipeline's real, shipping consumer.
-  watchRuntimePlugins(nativeBundledReady)
+  watchRuntimePlugins()
 }
 
 function registerBundledPlugin(path: string, mod: { default: HermesPlugin }): void {

@@ -20,7 +20,6 @@ import { appIdentity, nativeManifestTemplate, storeManifestTemplate, channelBuil
 
 const require = createRequire(import.meta.url)
 const {
-  light,
   store,
   displayName,
   appNamePascal,
@@ -87,8 +86,7 @@ export function stageReleaseManifest(desktop, tag) {
   return generated
 }
 
-function writeMsixExtensions() {
-  const desktop = path.join(import.meta.dirname, '..')
+export function writeMsixExtensions(desktop = path.join(import.meta.dirname, '..')) {
   const output = path.join('build', 'msix-extensions.xml')
   const file = path.join(desktop, output)
   const manifest = path.join(desktop, 'build', 'agent-payload', 'manifest.json')
@@ -104,39 +102,11 @@ function writeMsixExtensions() {
     fs.writeFileSync(path.join(desktop, 'build/msix-manifest.xml'),
       template.replace('</Applications>', `${applications}\n  </Applications>`))
   }
-  // The uap3:AppExtension fragment that registers the app as a Windows
-  // Copilot hardware key provider. The press activates hermes://copilot-key/start.
-  //
-  // Content rules (violations are an opaque makeappx 0x80080204):
-  //   * xmlns:uap3 rides on the fragment root — the stock manifest template
-  //     declares no uap3 prefix. A/B-verified fine.
-  //   * children of uap3:Properties are UNPREFIXED (xs:any content, per
-  //     Microsoft's copilot-key-state sample).
-  //   * Id caps at 39 chars (opaque makeappx maxLength violation otherwise) —
-  //     it only discriminates within the package, so it stays a fixed short
-  //     literal and DisplayName carries the variant name.
-  const copilot = light
-    ? ''
-    : `<uap3:Extension
-    xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
-    Category="windows.appExtension">
-  <uap3:AppExtension
-      Name="com.microsoft.windows.copilotkeyprovider"
-      Id="CopilotKeyProvider"
-      DisplayName="${xmlAttribute(displayName)}"
-      Description="Launch ${xmlAttribute(displayName)} with the Copilot key"
-      PublicFolder="Public">
-    <uap3:Properties>
-      <SingleTap>hermes://copilot-key/start?state=Tap</SingleTap>
-      <PressAndHoldStart>hermes://copilot-key/start?state=Down</PressAndHoldStart>
-      <PressAndHoldStop>hermes://copilot-key/stop?state=Up</PressAndHoldStop>
-    </uap3:Properties>
-  </uap3:AppExtension>
-</uap3:Extension>
-${aliases}`
-
+  // Do not advertise Windows 11-only Copilot hardware-key registration in
+  // the standard full bundle. Keep genuine CLI launch aliases; nonstable and
+  // channel aliases use separate applications as before.
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.writeFileSync(file, copilot)
+  fs.writeFileSync(file, aliases)
 }
 
 // The manifest fragments above are string templates; a display name or a

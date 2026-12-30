@@ -78,6 +78,64 @@ canonical_method("prompt.resolve_unknown", params=PromptResolveUnknownParams, re
 # ── session ───────────────────────────────────────────────────────────────────────────────────
 
 
+class NativeVoiceRecordCursor(Result):
+    """Newest-first immutable timestamp/epoch pagination anchor."""
+    ended_at: float
+    epoch: str
+
+
+class NativeVoiceRecordsParams(Params):
+    session_id: str
+    limit: int = 20
+    before: NativeVoiceRecordCursor | None = None
+
+
+class NativeVoiceRecordSegment(Result):
+    offset_ms: int
+    channel: Literal["microphone", "assistant_playback"]
+    text: str
+    boundary_known: bool
+
+
+class NativeVoiceSessionRecord(Result):
+    epoch: str
+    started_at: float | None = None
+    ended_at: float
+    duration_ms: int | None = None
+    status: Literal["completed", "partial", "unavailable", "failed", "cancelled", "disabled", "busy"]
+    segments: list[NativeVoiceRecordSegment]
+    partial: bool
+    retain_original: Literal[False]
+    provider: str | None = None
+    model: str | None = None
+
+
+class NativeVoiceDisplayMetadata(Result):
+    native_voice_session: NativeVoiceSessionRecord
+
+
+class NativeVoiceDisplayRecord(Result):
+    """Display-only record; never a physical message or model-context row."""
+    record_id: str
+    role: Literal["system"]
+    display_kind: Literal["native_voice_session"]
+    timestamp: float
+    content: str = ""
+    display_metadata: NativeVoiceDisplayMetadata
+
+
+class NativeVoiceRecordsResult(Result):
+    session_id: str
+    records: list[NativeVoiceDisplayRecord]
+    next_cursor: NativeVoiceRecordCursor | None
+
+
+canonical_method("session.native_voice_records", params=NativeVoiceRecordsParams, result=NativeVoiceRecordsResult,
+                 doc="Read one bounded newest-first page of the attached authenticated actor's "
+                     "native voice session receipts, independently of physical message history.")
+
+
+
 class SessionMutateParams(Params):
     """``operation`` + ``payload`` are validated by ``hermes_state_mutations.validate_action``;
     ``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace/turn_budget.

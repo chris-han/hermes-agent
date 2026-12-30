@@ -55,7 +55,7 @@ import { useTheme } from '@/themes'
 
 import { asimovTitlebarCssHeight } from '../../../electron/window-controls'
 import { OPERATIONS_DESTINATIONS, operationsDestination, operationsLabel } from '../operations/navigation'
-import { appViewForPath, CAPABILITIES_ROUTE, hidesFixedTitlebarClusters, isOverlayView, MESSAGING_ROUTE, NATIVE_OPERATIONS_ROUTE, navigateToWorkspacePage, NEW_CHAT_ROUTE, PROFILES_ROUTE, routePathname, SETTINGS_ROUTE, WEBHOOKS_ROUTE } from '../routes'
+import { appViewForPath, CAPABILITIES_ROUTE, hidesFixedTitlebarClusters, isOverlayView, MESSAGING_ROUTE, NATIVE_OPERATIONS_ROUTE, navigateToWorkspacePage, NEW_CHAT_ROUTE, PROFILES_ROUTE, routePathname, SETTINGS_ROUTE, SIDEBAR_NAV_AREA, WEBHOOKS_ROUTE } from '../routes'
 
 import { AsimovProjectSelector } from './asimov-project-selector'
 import { HostedProjectSelector } from './hosted-project-selector'
@@ -658,6 +658,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const { pathname, search } = useLocation()
   const navigate = useNavigate()
   const items = useSidebarNavigation(useStore($interfaceMode))
+  const applicationNav = useContributions(SIDEBAR_NAV_AREA)
   const operations = registeredOperationsWorkbench()
 
   const cockpitChatPath = operations?.cockpitChatPath
@@ -725,7 +726,8 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
     pathOf(item) !== previewPath && pathOf(item) !== cockpitChatPath && !hiddenPaths.has(pathOf(item)) && !capabilityPaths.has(pathOf(item)) && ![MESSAGING_ROUTE, PROFILES_ROUTE].includes(pathOf(item))
   )
 
-  const applications = getRendererHost()?.workspaceNavigation?.applicationPaths ?? ['/tender-case-review']
+  const applications = getRendererHost()?.workspaceNavigation?.applicationPaths ?? []
+  const installedApplicationIds = new Set(applicationNav.filter(item => Boolean(item.applicationRevision)).map(item => item.id))
 
   const groups = [
     {
@@ -737,7 +739,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
       ? [
           { label: navigationCopy.navigationKnowledge, items: otherDestinations.filter(item => knowledgePaths.has(pathOf(item))) },
           { label: navigationCopy.navigationApplications, items: otherDestinations.filter(item =>
-              applications.includes(pathOf(item))
+              installedApplicationIds.has(item.id) || applications.includes(pathOf(item))
             ) }
         ]
       : [{ label: navigationCopy.navigationMore, items: otherDestinations }])

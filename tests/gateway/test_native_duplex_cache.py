@@ -65,14 +65,36 @@ def test_fixed_bindings_reuse_aligned_slab_tails_without_aliases():
     dev = object.__new__(Device)
     dev.cuda = SimpleNamespace(cudaMalloc=reserve)
     dev._pools, dev._tails = [], []
+    dev.slab_bytes = 40 << 20
     unit = 1 << 20
     requested = [14 * unit, 14 * unit, 13 * unit, 15 * unit, 64 * unit, 1, 4 * unit - 256, 4 * unit]
     pointers = [dev._reserve(n) for n in requested]
     assert all(p % 256 == 0 for p in pointers)
     spans = sorted(zip(pointers, requested))
     assert all(p + length <= next_p for (p, length), (next_p, _) in pairwise(spans))
-    assert sum(allocated) == 128 * unit
+    assert allocated == [40 * unit, 40 * unit, 64 * unit]
     assert pointers[5] == pointers[1] + 14 * unit
+
+    # The complete wave stream fits inside a single four MiB block.
+    dev.slab_bytes = 4 << 20
+    dev._pools, dev._tails = [], []
+    allocated.clear()
+    for size in (256, 3 * unit, unit - 256, 5 * unit):
+        dev._reserve(size)
+    assert allocated == [4 * unit, 5 * unit]
+
+
+def test_infrequent_prefill_graphs_do_not_reserve_replay_without_mutating_inventory():
+    from gateway.native_duplex.model import _runtime_networks
+
+    original = {key: {"ops": []} for key in ("batch", "initial", "llm", "step128", "step640")}
+    original["first"] = {"ops": [], "capture": False}
+    selected = _runtime_networks(original)
+    assert set(selected) == set(original)
+    assert {key for key, item in selected.items() if not item.get("capture", True)} == {
+        "batch", "initial", "first"
+    }
+    assert original["batch"] == original["initial"] == {"ops": []}
 
 
 def test_queued_copy_keeps_the_exact_input_snapshot_until_the_stream_fence():
@@ -98,7 +120,7 @@ def test_only_warm_fixed_gpu_graphs_can_defer_per_call_synchronization():
             run_with_iobinding=lambda io, opts: observed.append(controls.copy()),
         )
         owner = SimpleNamespace(
-            networks={"voice": {"capture": captured}}, sync=lambda: None,
+            networks={"voice": {"capture": captured}}, sync=lambda: None, mark=lambda *args: None,
             _session=lambda name: session,
             ort=SimpleNamespace(RunOptions=lambda: SimpleNamespace(add_run_config_entry=controls.__setitem__)),
         )
@@ -108,20 +130,40 @@ def test_only_warm_fixed_gpu_graphs_can_defer_per_call_synchronization():
         assert observed == [{}, {"disable_synchronize_execution_providers": "1"} if captured else {}]
 
 
-def test_tail_is_demand_paged_and_returned_at_stop_and_drain():
+def test_reclaim_only_the_uncaptured_prefill_arenas():
+    from gateway.native_duplex.device import Graph
+
+    for name, capture, reclaim in (
+        ("batch", False, True), ("initial", False, True),
+        ("batch", True, False), ("initial", True, False),
+        ("first", False, False), ("step128", True, False),
+    ):
+        controls = {}
+        session = SimpleNamespace(
+            io_binding=lambda: SimpleNamespace(bind_input=None, bind_output=None),
+            get_inputs=lambda: (), get_outputs=lambda: (),
+        )
+        owner = SimpleNamespace(
+            networks={name: {"capture": capture}}, sync=lambda: None,
+            _session=lambda _: session,
+            ort=SimpleNamespace(RunOptions=lambda: SimpleNamespace(add_run_config_entry=controls.__setitem__)),
+        )
+        Graph(owner, name, None, None)
+        assert controls == ({"memory.enable_memory_arena_shrinkage": "gpu:0"} if reclaim else {})
+
+
+def test_pinned_prefix_and_demand_paged_tail_returned_at_stop_and_drain():
     from collections import deque
     from gateway.native_duplex.synthesis import AcousticFlow, Talker
 
     idle = []
     cold = []
-    hot = []
     def allocate(pool, shape):
         assert shape == [72, 16, 128, 64]
         pool.append(object())
         return pool[-1]
 
     dev = SimpleNamespace(
-        allocate=lambda shape: allocate(hot, shape),
         pinned=lambda shape: allocate(cold, shape),
         free=lambda: 3 << 30,
         release_pinned=lambda pages: idle.append(list(pages)),
@@ -132,15 +174,15 @@ def test_tail_is_demand_paged_and_returned_at_stop_and_drain():
     speaker = object.__new__(Talker)
     speaker.flow, speaker.queue = flow, deque()
     speaker.cancel()
-    assert not cold and not idle and len(hot) == 10
+    assert not idle and len(cold) == 10
     flow._extend()
     flow._extend()
     assert speaker.step() is None
-    assert idle == [cold] and flow.pages == [hot]
+    assert idle == [cold[10:]] and flow.pages == [cold[:10]]
     flow._extend()
     speaker.cancel()
     speaker.cancel()
-    assert idle == [cold[:20], cold[20:]] and flow.pages == [hot]
+    assert idle == [cold[10:30], cold[30:]] and flow.pages == [cold[:10]]
 
 
 def test_release_pinned_fences_only_owned_staging_pages_and_wipes_them():
@@ -224,3 +266,37 @@ def test_batch_visible_positions_match_step_attention():
     assert updates == [("new", 2, 1)] * 2
     assert np.array_equal(masks[0]["sin"][0], masks[1]["sin"][0])
     assert np.array_equal(masks[0]["cos"][0], masks[1]["cos"][0])
+
+
+def test_allocation_evidence_separates_owned_pools_from_free_and_arena_limits():
+    from gateway.native_duplex.device import Device
+    from gateway.native_duplex.warmup_evidence import validate_stages
+
+    unit = 1 << 20
+    owner = object.__new__(Device)
+    import time
+
+    owner._start = time.monotonic()
+    owner._events = []
+    owner._pools = [(object(), 8 * unit)]
+    owner._pinned = [(object(), 65)]
+    owner._tails = [(unit, 123456789)]
+    owner.free = lambda: 3145 * unit
+    owner.networks = {"ear": {"arena": 1500 * unit}}
+    owner.mark("session", "ear")
+    owner._tails.clear()
+    owner.mark("capture", "ear")
+    stages = validate_stages({"listen": owner._events})
+    start, end = stages["listen"]
+    assert start["pool"] == 8 * unit and start["unused"] == unit and start["pinned"] == 65
+    assert start["free"] == 3145 * unit and start["arena_limit"] == 1500 * unit
+    assert end["unused"] == 0 and end["arena_limit"] == 0
+    assert "123456789" not in str(stages)
+    for change in ({"pool": -1}, {"free": True}, {"graph": "private"}, {"unused": 9 * unit},
+                   {"other": "private"}, {"arena_limit": 1 << 62}):
+        with pytest.raises(ValueError):
+            validate_stages({"listen": [{**start, **change}]})
+    with pytest.raises(ValueError):
+        validate_stages({"listen": [start] * 64})
+    with pytest.raises(ValueError):
+        validate_stages({"untrusted": [start]})

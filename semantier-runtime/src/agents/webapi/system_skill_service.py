@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-import base64
-import logging
 from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timezone
 import hashlib
@@ -12,63 +9,15 @@ from pathlib import Path
 import re
 import shutil
 import stat
-import threading
-import time
 from typing import Any
 import uuid
 
-import httpx
-from fastapi import File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import JSONResponse, Response, StreamingResponse
-from starlette.requests import ClientDisconnect
-
-from agents.auth_db import (
-    auth_db_path,
-    get_feishu_bot_config_for_user,
-    get_user_settings_for_user,
-    get_weixin_runtime_account,
-    save_workspace_config,
-    upsert_user_settings_for_user,
-    save_weixin_runtime_account,
-    update_weixin_runtime_account_state,
-)
-from agents.route_policy import (
-    RouteAuthorizationClass,
-    classify_authorization_class,
-    forwarded_upstream_allowed,
-)
-from agents import company_dataset_imports
-from agents.workspace_uploads import (
-    ALLOWED_DOCUMENT_EXTENSIONS,
-    WorkspaceUploadError,
-    save_workspace_upload,
-)
-from agents.auth_session import (
-    RequestContext,
-    VT_BROWSER_SESSION_COOKIE,
-    VT_SESSION_COOKIE,
-    auth_context_payload,
-    browser_session_nonce,
-    browser_session_nonce_hash,
-    create_vt_session_token,
-    decode_vt_session_token,
-    request_context_from_request,
-    request_user_agent_hash,
-    session_grace_window_seconds,
-    session_cookie_max_age,
-    session_issue_time,
-)
-from agents.webapi.deps import ensure_repo_hermes_agent_on_path as _ensure_repo_hermes_agent_on_path
-import importlib
-import importlib.util
-import sys
 import yaml
+from fastapi import HTTPException
 
-def _compat_attr(name: str):
-    compat_module = sys.modules.get("agents.webapi_gateway")
-    if compat_module is not None and name in vars(compat_module):
-        return getattr(compat_module, name)
-    return globals()[name]
+from agents.auth_db import save_workspace_config
+from agents.hermes_profile_binding import _workspace_bootstrap_lock, bind_workspace_profile
+from agents.hermes_checkout import ensure_repo_hermes_agent_on_path as _ensure_repo_hermes_agent_on_path
 
 _MARKETPLACE_PLUGIN_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _INSTALL_LOCK_RELATIVE_PATH = Path(".semantier") / "install-lock.json"
@@ -283,16 +232,23 @@ def _plugin_name_from_marketplace_path(package_path: str) -> str:
     return plugin_name
 
 
+def _plugin_profile(home: Path, hosted_binding):
+    # The hosted skill route supplies its platform initializer for ordinary
+    # plugins. An exact application release only binds its existing workspace.
+    if hosted_binding is not None:
+        return hosted_binding(home)
+    return bind_workspace_profile(home, prepared=True)
+
+
 def _install_repo_local_plugin(
     *,
     target_home: Path,
     source_dir: Path,
     plugin_name: str,
     force: bool,
+    hosted_binding=None,
 ) -> None:
     _ensure_repo_hermes_agent_on_path()
-    from agents.launcher import _workspace_bootstrap_lock
-    from agents.semantier_agent import _hermes_home_bound
     from hermes_cli.plugins_cmd import dashboard_set_agent_plugin_enabled, _toggle_plugin_toolset
 
     with _workspace_bootstrap_lock(target_home):
@@ -306,7 +262,7 @@ def _install_repo_local_plugin(
 
         shutil.copytree(source_dir, target_dir, dirs_exist_ok=True)
 
-        with _hermes_home_bound(target_home):
+        with _plugin_profile(target_home, hosted_binding):
             # The gateway may have discovered plugins before this package existed.
             # Refresh registration so enablement can expose its actual toolset.
             from hermes_cli.plugins import discover_plugins
@@ -333,10 +289,9 @@ def _uninstall_repo_local_plugin(
     *,
     target_home: Path,
     plugin_name: str,
+    hosted_binding=None,
 ) -> None:
     _ensure_repo_hermes_agent_on_path()
-    from agents.launcher import _workspace_bootstrap_lock
-    from agents.semantier_agent import _hermes_home_bound
     from hermes_cli.plugins_cmd import dashboard_set_agent_plugin_enabled
 
     with _workspace_bootstrap_lock(target_home):
@@ -344,7 +299,7 @@ def _uninstall_repo_local_plugin(
         if not target_dir.exists() or not target_dir.is_dir():
             raise HTTPException(status_code=404, detail=f"plugin '{plugin_name}' is not installed")
 
-        with _hermes_home_bound(target_home):
+        with _plugin_profile(target_home, hosted_binding):
             _remove_materialized_plugin_skill(target_home=target_home, plugin_dir=target_dir)
             _sync_plugin_skill_external_dir(
                 target_home=target_home,
@@ -402,9 +357,8 @@ def _plugin_rollback(home: Path, target: Path, source: Path):
         yield
     except BaseException:
         from hermes_cli.plugins import discover_plugins
-        from runtime_paths import bind_workspace_env
 
-        with bind_workspace_env(home):
+        with bind_workspace_profile(home, prepared=True):
             for index, path in enumerate(paths):
                 if path.is_dir() and not path.is_symlink():
                     shutil.rmtree(path)
@@ -423,7 +377,6 @@ def _plugin_rollback(home: Path, target: Path, source: Path):
 @contextmanager
 def _plugin_transaction(home, name, workspace_id):
     """Pin the scope before the workspace lock can create its first file."""
-    from agents.launcher import _workspace_bootstrap_lock
 
     with ExitStack() as handles:
         _check_application_paths(home, name, workspace_id, handles=handles)
@@ -445,6 +398,7 @@ def install_repo_local_plugin_transaction(
     selection: dict | None = None,
     actor=None,
     action="install",
+    hosted_binding=None,
 ) -> dict | None:
     with _plugin_transaction(target_home, plugin_name, workspace_id):
         target = target_home / "plugins" / plugin_name
@@ -482,14 +436,13 @@ def install_repo_local_plugin_transaction(
                 if action in {"enable", "disable"}:
                     if release != incumbent.get("release"):
                         raise HTTPException(409, "Application selection changed")
-                    from agents.semantier_agent import _hermes_home_bound
                     from hermes_cli.plugins_cmd import (
                         dashboard_set_agent_plugin_enabled,
                     )
 
                     with (
                         _preserve_pinned_install(target_home, target, source_dir),
-                        _hermes_home_bound(target_home),
+                    bind_workspace_profile(target_home, prepared=True),
                     ):
                         if not dashboard_set_agent_plugin_enabled(
                             plugin_name, enabled=action == "enable"
@@ -535,6 +488,7 @@ def install_repo_local_plugin_transaction(
                 source_dir=source_dir,
                 plugin_name=plugin_name,
                 force=force,
+                hosted_binding=None if app else hosted_binding,
             )
             if release and _directory_content_hash(target) != release["content_hash"]:
                 raise HTTPException(
@@ -562,10 +516,12 @@ def uninstall_repo_local_plugin_transaction(
     plugin_name: str,
     workspace_id: str | None,
     actor=None,
+    hosted_binding=None,
 ) -> None:
     with _plugin_transaction(target_home, plugin_name, workspace_id):
         existing = _read_install_lock(target_home)["plugins"].get(plugin_name, {})
-        if existing.get("workspace_id") or _managed_release_row(plugin_name):
+        managed = existing.get("workspace_id") or _managed_release_row(plugin_name)
+        if managed:
             if (
                 not actor
                 or not actor.authenticated
@@ -577,7 +533,10 @@ def uninstall_repo_local_plugin_transaction(
                 or actor.organization_id != existing.get("organization_id")
             ):
                 raise HTTPException(403, "Application removal denied")
-        _uninstall_repo_local_plugin(target_home=target_home, plugin_name=plugin_name)
+        _uninstall_repo_local_plugin(
+            target_home=target_home, plugin_name=plugin_name,
+            hosted_binding=None if managed else hosted_binding,
+        )
         _remove_repo_local_plugin_install_record(
             target_home=target_home,
             plugin_name=plugin_name,
@@ -819,7 +778,7 @@ def _managed_release_source(row, selection, ctx):
 
 def _application_source(row, selection, ctx):
     """Only local snapshots from the incumbent publisher. No request chooses a URL or directory."""
-    from agents.runtime_inventory import _renderer_module_descriptor
+    from agents.plugin_manifest import _renderer_module_descriptor
 
     _ensure_repo_hermes_agent_on_path()
     from hermes_cli.semantier_plugin_catalog import verify_release_tree
@@ -865,7 +824,7 @@ def _application_source(row, selection, ctx):
 
 
 def installed_managed_release(ctx, name):
-    from agents.runtime_inventory import _plugin_enabled_names
+    from agents.plugin_manifest import _plugin_enabled_names
 
     _ensure_repo_hermes_agent_on_path()
     from hermes_cli.semantier_plugin_catalog import verify_release_tree

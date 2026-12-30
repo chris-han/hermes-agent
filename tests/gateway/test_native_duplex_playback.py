@@ -339,3 +339,17 @@ async def test_device_drain_and_remote_yield_keep_one_final_cursor(arrival):
         assert cursor["state"] == "interrupted"
     expected = (76800, 72000) if arrival in ("before", "crossed", "cut") else (61440, 50337)
     assert (cursor["queued_samples"], cursor["played_samples"]) == expected
+
+
+@pytest.mark.asyncio
+async def test_fast_native_packet_pins_played_samples_and_rejects_mid_epoch_changes():
+    host, stream = await speaking()
+    try:
+        host.frames[24] = host.frames[24][0], bytes(6400 * 2)
+        await stream.audio(packet(24))
+        await stream.control(progress(queued=6400, played=6400, audible=True), "zh")
+        assert stream.playback.played == 6400
+        with pytest.raises(ValueError, match="unexpected native playback"):
+            await stream._output([1, 1], bytes(PLAY_BYTES))
+    finally:
+        await stream.stop()

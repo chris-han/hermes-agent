@@ -18,6 +18,7 @@ _END_REASON = re.compile(r'[a-z][a-z_]{0,31}')
 _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info', 'session.resume', 'session.detach',
                                'prompt.submit', 'prompt.receipt', 'prompt.cancel', 'prompt.resolve_unknown',
                                'session.interrupt', 'session.events.since', 'session.mutate', 'session.stats',
+                               'session.native_voice_records',
                                'approval.respond', 'clarify.respond'})
 
 
@@ -130,6 +131,8 @@ class AuthorityConnection:
         handlers['session.active_list'] = partial(active_list, self)
         from gateway.session_viewer_automation import automation
         handlers['session.automation'] = partial(automation, self)
+        from gateway.native_duplex.records import read_records
+        handlers['session.native_voice_records'] = partial(read_records, self)
         return handlers
 
     async def dispatch(self, request):

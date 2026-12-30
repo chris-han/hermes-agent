@@ -61,6 +61,7 @@ def exchange_frame(state, request, pcm):
     call = state.conversation
     if op == "start" and state.epoch is None:
         identity = {key: request[key] for key in ("persona", "backend") if request.get(key)}
+        state.select_voice(request["voice"])
         call.start(request["language"], request["history"], **identity)
         state.epoch = epoch
         return {"op": "started", "epoch": epoch}, b""
@@ -89,7 +90,7 @@ def exchange_frame(state, request, pcm):
             response["complete"] = [done.start, done.last, done.completed]
         if frame.audio is not None:
             number, index, audio = frame.audio
-            if len(audio) != PLAY_BYTES:
+            if len(audio) != call.play_bytes:
                 raise ValueError("invalid native output")
             block = audio
             response["audio"] = [number, index]

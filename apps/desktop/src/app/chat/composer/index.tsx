@@ -139,6 +139,16 @@ function floatingDockStyle({ bottom, right }: PopoutPosition) {
   }
 }
 
+function nativeActivity(view: ReturnType<typeof useComposerVoice>['native']['view']) {
+  const speaking = view?.active === true && view.phase === 'speaking'
+
+  return {
+    nativeAssistantPreparing: speaking && view.playbackConfirmed !== true,
+    nativeAssistantSpeaking: speaking && view.playbackConfirmed === true,
+    nativeTranscriptPending: view?.transcriptionState === 'pending'
+  }
+}
+
 function conversationControls(voice: ReturnType<typeof useComposerVoice>) {
   const { conversation, endConversation, native, startConversation, voiceConversationActive } = voice
 
@@ -1447,7 +1457,7 @@ export function ChatBar({
               sessionId={statusSessionId}
             />
           </StatusDrawerContent>
-          <ComposerActivityAnchor voiceActive={voiceConversationActive} />
+          <ComposerActivityAnchor {...nativeActivity(native.view)} voiceActive={voiceConversationActive} />
           <ComposerPrimitive.Root
             className={cn(
               'group/composer relative w-full overflow-visible',

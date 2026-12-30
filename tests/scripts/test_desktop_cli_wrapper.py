@@ -251,8 +251,6 @@ def test_relocated_windows_payload_imports_embedded_runtime(tmp_path):
         shutil.copy2(source, repo / source.name)
     for name in ("agent", "gateway", "hermes_cli", "pm", "semantier-runtime"):
         shutil.copytree(_REPO / name, repo / name, ignore=shutil.ignore_patterns("__pycache__"))
-    tender = repo / "plugins/tender_journey"
-    shutil.copytree(repo / "semantier-runtime/src/plugins/tender_journey/dashboard", tender / "dashboard")
 
     site = stage / "venv/Lib/site-packages"
     site.mkdir(parents=True)
@@ -292,21 +290,15 @@ wrapper["configure"](str(launcher.parent), {})
 # Import test dependencies without activating their .pth files or editable installs.
 sys.path.extend(sys.argv[2:])
 
-from fastapi import FastAPI
-from hermes_cli.web_server_dashboard import _discover_dashboard_plugins, _mount_one_plugin_api
+from hermes_cli.web_server_dashboard import _discover_dashboard_plugins
 from services import deterministic_rule_evaluator
 
 assert Path(deterministic_rule_evaluator.__file__).resolve().is_relative_to(
     repo / "semantier-runtime/src"
 )
-tender = next(plugin for plugin in _discover_dashboard_plugins() if plugin["name"] == "tender_journey")
-assert Path(tender["_dir"]).resolve().is_relative_to(repo / "plugins")
-app = FastAPI()
-assert _mount_one_plugin_api(app, tender, set(), set())
-assert "post" in app.openapi()["paths"]["/api/plugins/tender_journey/native-pack-verify"]
+assert all(plugin["name"] != "tender_journey" for plugin in _discover_dashboard_plugins())
 """
-    env = {key: value for key, value in os.environ.items()
-           if key not in {"SEMANTIER_TENDER_DEV_CORE_ROOT", "SEMANTIER_TENDER_DEV_CORE_COMMIT"}}
+    env = os.environ.copy()
     dependencies = sorted({sysconfig.get_path("purelib"), sysconfig.get_path("platlib")})
     subprocess.run(
         [sys.executable, "-I", "-S", "-B", "-c", code, str(installed / "bin/hermes"), *dependencies],

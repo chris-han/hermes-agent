@@ -16,6 +16,7 @@ import { requestModelMenuToggle } from '@/app/chat/composer/focus'
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
 import { SETTINGS_ROUTE } from '@/app/routes'
+import { AgentAvatar, DirectAgentAvatar } from '@/components/assistant-ui/thread/agent-avatar'
 import { dispatchedTo } from '@/components/assistant-ui/thread/agent-delivery'
 import { ChangedFilesCard } from '@/components/assistant-ui/thread/changed-files-card'
 import {
@@ -112,14 +113,6 @@ interface AssistantMessageProps {
   onBranchInNewChat?: (messageId: string) => void
   onDismissError?: (messageId: string) => void
 }
-
-// Resolve the existing compact artwork only in paired Semantier builds.
-const [AgentAvatar] = Object.values(
-  import.meta.glob<FC<{ artworkId: 'fidelis-greeting'; color: string; index: number; size: number }>>(
-    '../../../../../../../hermes-workspace/src/screens/gateway/components/agent-avatar.tsx',
-    { eager: true, import: 'AgentAvatar' }
-  )
-)
 
 export const AssistantMessage: FC<AssistantMessageProps> = props => {
   // A reply to an inter-agent delivery is part of that exchange, not part of
@@ -326,9 +319,7 @@ const AssistantMessageBody: FC<
       ref={enterRef}
     >
       {showAvatar && (
-        <span aria-hidden="true" data-slot="aui_assistant-avatar">
-          <AgentAvatar artworkId="fidelis-greeting" color="var(--ui-text-primary)" index={0} size={26} />
-        </span>
+        <DirectAgentAvatar />
       )}
       {collapsedNotice ?? (
         <>

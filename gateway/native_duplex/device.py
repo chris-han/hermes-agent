@@ -7,6 +7,7 @@ import os
 import sys
 from bisect import bisect_left, insort
 from pathlib import Path
+from time import monotonic
 
 import numpy as np
 
@@ -35,11 +36,16 @@ def floats(values):
 class Device:
     """One verified runtime, one stream, no implicit provider changes."""
 
-    def __init__(self, sdk: Path, files: dict[str, Path], networks: dict):
+    def __init__(self, sdk: Path, files: dict[str, Path], networks: dict, *, start=None, wave=False):
+        self._start = monotonic() if start is None else start
+        self._events = []
         self.files = files
         self.networks = networks
         self._dll_dir = os.add_dll_directory(str(sdk))
         self._held = []
+        # The vocoder binds about 3 MiB. Measurements of the two weight
+        # banks favour 40 MiB blocks for their many smaller projections.
+        self.slab_bytes = (4 if wave else 40) << 20
         self._pools = []
         self._pinned = []
         self._tails = []
@@ -55,6 +61,23 @@ class Device:
         self.ort = ort
         self.stream = _PTR()
         _check(self.cuda.cudaStreamCreateWithFlags(ct.byref(self.stream), 1))
+        self.mark("init")
+
+    def mark(self, stage, graph=""):
+        """Only cold, fixed checkpoints. No tensor contents or pointers cross the pipe."""
+        if self._events is None:
+            return
+        self._events.append({
+            "elapsed_ms": round((monotonic() - self._start) * 1000), "stage": stage, "graph": graph,
+            "free": self.free(), "pool": sum(size for _, size in self._pools),
+            "unused": sum(size for size, _ in self._tails), "pinned": sum(size for _, size in self._pinned),
+            "arena_limit": self.networks[graph].get("arena", 1 << 30) if stage == "session" else 0,
+        })
+
+    def finish_boot(self):
+        self.mark("ready")
+        events, self._events = self._events, None
+        return events
 
     def _functions(self):
         for op, args in {
@@ -86,7 +109,7 @@ class Device:
             _check(self.cuda.cudaFreeHost(address))
         self._tails.clear()
         while self._pools:
-            _check(self.cuda.cudaFree(self._pools.pop()))
+            _check(self.cuda.cudaFree(self._pools.pop()[0]))
         _check(self.cuda.cudaStreamDestroy(self.stream))
         self._dll_dir.close()
 
@@ -102,9 +125,9 @@ class Device:
             capacity, result = self._tails.pop(index)
         else:
             address = _PTR()
-            capacity = aligned if aligned >= (16 << 20) else 32 << 20
+            capacity = aligned if aligned >= min(16 << 20, self.slab_bytes) else self.slab_bytes
             _check(self.cuda.cudaMalloc(ct.byref(address), capacity))
-            self._pools.append(address)
+            self._pools.append((address, capacity))
             result = address.value
         if aligned < capacity:
             insort(self._tails, (capacity - aligned, result + aligned))
@@ -128,6 +151,7 @@ class Device:
                 if len(bank) % 8 == 0 or tensor.size >= 16 << 20:
                     self.sync()
         self.sync()
+        self.mark("weights", stem)
         return bank
 
     def allocate(self, shape, kind="bfloat16"):
@@ -181,6 +205,7 @@ class Device:
                     "enable_cuda_graph", "use_tf32", "gpu_mem_limit", "user_compute_stream", "device_id"
                 ))):
             raise RuntimeError("unqualified CUDA binding")
+        self.mark("session", name)
         return session
 
 
@@ -285,6 +310,7 @@ class Graph:
     def __init__(self, device, name, bank, bounds):
         if bounds and device.networks[name].get("capture", True):
             raise ValueError("dynamic CUDA bindings cannot be replayed as a fixed graph")
+        self.device, self.name = device, name
         self._dynamic = []
         self._bounds = bounds or {}
         self.session = session = device._session(name)
@@ -314,7 +340,12 @@ class Graph:
         if not self.i.keys() >= shared.keys():
             raise ValueError("unused shared weight")
         self.options = device.ort.RunOptions()
+        self.first_run = True
         self.capturing = device.networks[name].get("capture", True)
+        if not self.capturing and name in ("batch", "initial"):
+            # Prefill is synchronous. Return its temporary arena before the
+            # streaming graphs run. Their captured addresses must stay fixed.
+            self.options.add_run_config_entry("memory.enable_memory_arena_shrinkage", "gpu:0")
         device.sync()
 
     def resize(self, **axes):
@@ -338,3 +369,7 @@ class Graph:
             # copies. Fence at host reads and explicit lifecycle boundaries.
             self.options.add_run_config_entry("disable_synchronize_execution_providers", "1")
             self.capturing = False
+            self.device.mark("capture", self.name)
+        elif self.first_run:
+            self.device.mark("first_run", self.name)
+        self.first_run = False

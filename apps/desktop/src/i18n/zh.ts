@@ -5,6 +5,7 @@ import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introZh } from './intro-zh'
 import { semantierBillingCopy } from './semantier-billing'
 import { feedbackChinese } from './semantier-feedback'
+import { settingsSections } from './settings-sections'
 import { zhAuxTasks } from './zh_aux_tasks'
 import { zhClarify } from './zh_clarify'
 import { zhConnectorCard } from './zh_connector_card'
@@ -725,16 +726,7 @@ export const zhOverrides = {
       completionSoundDesc: '智能体回合结束时播放。可在此选择预设并预览。',
       completionSoundPreview: '预览'
     },
-    sections: {
-      model: '模型',
-      chat: '对话',
-      appearance: '外观',
-      workspace: '工作区',
-      safety: '安全',
-      memory: '记忆与上下文',
-      voice: '语音',
-      advanced: '高级'
-    },
+    sections: settingsSections.zh,
     searchPlaceholder: {
       about: '关于 Semantier Agent',
       config: '搜索设置…',
