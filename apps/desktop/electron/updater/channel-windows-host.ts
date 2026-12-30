@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { lstatSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import path from 'node:path'
 
@@ -23,6 +24,10 @@ export function recoverNativeUpdateHome(
   registryHome: string | null
 ): string | null {
   try {
+    // Mirror Get-NativeLegacyRelaunchHome's absence case only. Existing
+    // journals and ambiguous paths still require the native continuity proof.
+    if (!lstatSync(path.join(userData, 'updates'), { throwIfNoEntry: false })) { return null }
+
     const result = execFileSync(
       path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe'),
       [
@@ -32,6 +37,8 @@ export function recoverNativeUpdateHome(
         Buffer.from(
           String.raw`
 $ErrorActionPreference='Stop'
+[Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $p=[Console]::In.ReadToEnd()|ConvertFrom-Json
 . (Join-Path $p.resources 'native-package-update.ps1')
 Get-NativeLegacyRelaunchHome $p.userData $p.build $p.processId $p.registryHome | ConvertTo-Json -Compress

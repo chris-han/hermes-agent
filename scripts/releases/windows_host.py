@@ -22,7 +22,9 @@ AGENT = "app/resources/agent-payload/hermes-agent/"
 PARENT = AGENT + "semantier-runtime/"
 LIVE = PARENT + "assets/live-voices/"
 DIST = "app/resources/app.asar.unpacked/dist/"
-_NOTICES = (
+_PINNED_INPUTS = (
+    "hermes_cli/windows_desktop_directory.py",
+    "hermes_cli/config_home.py",
     "gateway/native_duplex/voice_catalog.py",
     "gateway/native_duplex/notices/AmphionLive-LICENSE.txt",
     "gateway/native_duplex/notices/AmphionLive-NOTICE.txt",
@@ -40,9 +42,9 @@ def _sources(repo: Path):
     parent = repo / "semantier-runtime"
     manifest = composition.verify(parent)
     composition.verify_desktop_sources(parent, manifest)
-    for name in _NOTICES:
+    for name in _PINNED_INPUTS:
         if not (repo / name).is_file() or not (repo / name).stat().st_size:
-            raise ValueError(f"Missing signed Live source {name}")
+            raise ValueError(f"Missing signed Desktop source {name}")
     return {item["path"]: item["sha256"] for item in manifest["files"] if item["path"].startswith("src/")}
 
 
@@ -99,7 +101,7 @@ def verify_package(repo: Path, path: Path):
         for prefix, relative in ((PARENT + "src/", {PARENT + k for k in pins}), (LIVE, {LIVE + k for k in voices})):
             if {k for k in files if k.casefold().startswith(prefix)} != relative:
                 raise ValueError("Changed package inventory under " + prefix)
-        for name in (*_NOTICES, "semantier-runtime/composition.json"):
+        for name in (*_PINNED_INPUTS, "semantier-runtime/composition.json"):
             if AGENT + name not in files or package.read(AGENT + name) != (repo / name).read_bytes():
                 raise ValueError("Changed pinned input " + name)
         for key, digest in pins.items():

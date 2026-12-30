@@ -6,7 +6,7 @@
 // one place.
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync } from 'node:fs'
+import { lstatSync, mkdirSync } from 'node:fs'
 // without this rename it breaks due to some bundler injection of the same name
 import { createRequire as nodeCreateRequire } from 'node:module'
 import path from 'node:path'
@@ -14,6 +14,7 @@ import path from 'node:path'
 import type devIdentity from '../product-identity.cjs'
 
 import { resolveDesktopUserData } from './data-paths'
+import { requireBundledPayload } from './payload-backend'
 
 /** Mirrors product-identity.cjs (see product-identity.d.cts). */
 export type ProductIdentity = typeof devIdentity
@@ -32,21 +33,32 @@ export function ensureDesktopOwnedDirectory(directory: string, resources?: strin
     mkdirSync(directory, { recursive: true })
     return
   }
-  if (existsSync(directory)) { return }
+  const existing = lstatSync(directory, { throwIfNoEntry: false })
 
-  const command = String.raw`
-$ErrorActionPreference='Stop'
-[Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
-$p=[Console]::In.ReadToEnd()|ConvertFrom-Json
-. (Join-Path $p.resources 'native-package-update.ps1')
-$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-if(!(Test-Path -LiteralPath $p.directory)){New-NativeOwnedDirectory $p.directory $sid}
-`
-  execFileSync(
-    path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe'),
-    ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(command, 'utf16le').toString('base64')],
-    { input: JSON.stringify({ directory, resources }), windowsHide: true, timeout: 15_000, stdio: ['pipe', 'pipe', 'pipe'] }
-  )
+  if (existing) {
+    if (!existing.isDirectory()) { throw new Error('Desktop profile must be a directory') }
+
+    return
+  }
+
+  // Use the signed payload's native directory owner before Chromium's first
+  // write. No script policy changes, external interpreter or inherited ACL.
+  const payload = requireBundledPayload('Desktop directory creation', resources)
+
+  try {
+    execFileSync(
+      payload.storePython,
+      [
+        '-I', '-S', '-B',
+        path.join(payload.repoDir, 'hermes_cli', 'windows_desktop_directory.py'),
+        payload.sitePackages,
+        directory
+      ],
+      { cwd: payload.root, windowsHide: true, timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] }
+    )
+  } catch (cause) {
+    throw new Error('Could not create a private Desktop directory. Check profile permissions and the installed package.', { cause })
+  }
 }
 
 /** Pin before the first userData lookup and single-instance lock. Electron's

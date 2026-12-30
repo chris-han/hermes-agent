@@ -24,6 +24,8 @@ def release(tmp_path, monkeypatch):
     product = {
         "semantier-runtime/" + source: b"client",
         "semantier-runtime/composition.json": spec,
+        "hermes_cli/windows_desktop_directory.py": b"bootstrap",
+        "hermes_cli/config_home.py": b"directory owner",
         "gateway/native_duplex/voice_catalog.py": b"catalog",
         "gateway/native_duplex/notices/AmphionLive-LICENSE.txt": b"license",
         "gateway/native_duplex/notices/AmphionLive-NOTICE.txt": b"notice",
@@ -79,6 +81,8 @@ _GRAPH = host.DIST + "renderer-manifest.json"
     pytest.param(_SOURCE.replace("deterministic_rule_evaluator", "rogue"), b"extra", id="parent-extra"),
     pytest.param(_SOURCE.upper(), b"shadow", id="shadow"),
     pytest.param(host.LIVE + "another.bf16", b"two", id="voice-extra"),
+    pytest.param(host.AGENT + "hermes_cli/windows_desktop_directory.py", None, id="startup"),
+    pytest.param(host.AGENT + "hermes_cli/config_home.py", b"changed", id="directory-owner"),
     pytest.param(host.AGENT + "gateway/native_duplex/voice_catalog.py", b"another", id="catalog"),
     pytest.param(host.AGENT + "gateway/native_duplex/notices/AmphionLive-NOTICE.txt", None, id="notice"),
     pytest.param(host.DIST + "electron-main.mjs", b"semantier:tender-review", id="main"),
