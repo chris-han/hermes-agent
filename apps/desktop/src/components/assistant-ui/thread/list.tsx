@@ -795,7 +795,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
   const threadContentTopPad = secondaryWindow
     ? 'pt-[calc(var(--titlebar-height)+0.75rem)]'
-    : 'pt-[calc(var(--titlebar-height)-0.5rem)]'
+    : 'pt-3'
 
   const surfaceId = useComposerSurfaceId()
   const scrollSessionId = sessionId ?? surfaceId
@@ -1660,14 +1660,13 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           ref={contentRef as React.RefCallback<HTMLDivElement>}
         >
           <HistoryControls showEarlier={showEarlier} showPhysical={!renderEmpty && (hiddenCount > 0 || olderAvailable)} />
-          {renderEmpty ? (
+          {!renderEmpty && canvasRows}
+          <NativeVoiceSpeaking enabled={canShowSpeaking(paneVisible, isHistorical, sessionLoading)} />
+          {renderEmpty && (
             <div className="grid flex-1 grid-rows-[minmax(0,1fr)_auto] gap-(--conversation-turn-gap)">
               {emptyPlaceholder}
             </div>
-          ) : (
-            canvasRows
           )}
-          <NativeVoiceSpeaking enabled={canShowSpeaking(paneVisible, isHistorical, sessionLoading)} />
           <PendingApprovalStack />
           {!renderEmpty && loadingIndicator}
           {!renderEmpty && clampToComposer && (

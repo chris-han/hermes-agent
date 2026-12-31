@@ -13,7 +13,12 @@ export function NativeVoiceSpeaking({ enabled }: { enabled: boolean }) {
   const pending = dock.nativeTranscriptPending
   if (!speaking && !preparing && !pending) { return null }
   const zh = /^zh(?:[-_]|$)/i.test(locale)
-  return <div className="flex flex-col self-start py-1" data-slot="native-voice-speaking" role="status">
+  return <div
+    className="flex min-w-0 flex-col self-start py-1"
+    data-slot="native-voice-speaking"
+    data-voice-reply={speaking || preparing ? '' : undefined}
+    role="status"
+  >
     {(speaking || preparing) && <><DirectAgentAvatar /><span className="text-xs text-muted-foreground">{speaking
       ? (zh ? '助手语音回复播放中' : 'Assistant voice reply playing')
       : (zh ? '助手准备播报' : 'Assistant preparing playback')}</span></>}

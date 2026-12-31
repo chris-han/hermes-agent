@@ -32,6 +32,18 @@ describe('native Canvas live identity', () => {
     rerender(<Harness speaking />)
     expect(container.querySelector('[data-slot="native-voice-speaking"]')).toBeNull()
   })
+  it('anchors one current identity through preparation, playback and a concurrent old transcription', () => {
+    const { container, rerender } = render(<Harness active pending preparing />)
+    const status = () => container.querySelector('[role="status"][data-slot="native-voice-speaking"]')
+    expect(status()?.hasAttribute('data-voice-reply')).toBe(true)
+    rerender(<Harness active pending speaking />)
+    expect(status()?.hasAttribute('data-voice-reply')).toBe(true)
+    expect(container.querySelector('[data-role="assistant"]')).toBeNull()
+    expect(container.querySelector('[data-slot="aui_assistant-message-root"]')).toBeNull()
+    rerender(<Harness pending />)
+    expect(status()?.hasAttribute('data-voice-reply')).toBe(false)
+    expect(status()?.querySelector('[data-slot="aui_assistant-avatar"]')).toBeNull()
+  })
   it('shows only a transient pending status, no assistant avatar or normal turn', () => {
     const { container } = render(<Harness pending />)
     expect(container.querySelector('[data-slot="native-voice-speaking"]')).not.toBeNull()
