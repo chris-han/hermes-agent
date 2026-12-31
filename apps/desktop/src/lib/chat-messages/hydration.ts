@@ -205,10 +205,18 @@ function parseDisplayMetadata(metadata: SessionMessage['display_metadata']): nul
   return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
 }
 
+function assistantForTools(message: SessionMessage, prior: SessionMessage | null) {
+  if (message.role === 'assistant') { return message }
+
+  return message.role === 'tool' ? prior : null
+}
+
 function isVoiceProgress(message: SessionMessage): boolean {
   if (message.role !== 'assistant' || message.display_kind ||
       (Array.isArray(message.tool_calls) && message.tool_calls.length)) { return false }
+
   const value = parseDisplayMetadata(message.display_metadata)?.native_playback
+
   if (!value || typeof value !== 'object') { return false }
   const { kind, epoch, origin, generation } = value as Record<string, unknown>
 
@@ -448,11 +456,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       return
     }
 
-    if (message.role === 'assistant') {
-      nearestAssistant = message
-    } else if (message.role === 'user' || message.role === 'system') {
-      nearestAssistant = null
-    }
+    nearestAssistant = assistantForTools(message, nearestAssistant)
 
     if (message.role === 'tool') {
       if (isTodoToolName(message.tool_name) && !pairedTodoResult(message)) {

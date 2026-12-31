@@ -260,6 +260,7 @@ const AssistantMessageBody: FC<
   // tool-heavy turn doesn't grow a copy/refresh bar per paragraph (see
   // ChatMessage.interim).
   const isInterim = useAuiState(s => s.message.metadata?.custom?.interim === true)
+  const rowId = useAuiState(s => s.message.metadata?.custom?.finalAssistantRow ?? s.message.metadata?.custom?.rowId)
 
   // Whole-turn wall-clock seconds (set once at completion — referentially
   // stable across the 30 Hz delta stream, so this adds no per-token renders).
@@ -310,6 +311,7 @@ const AssistantMessageBody: FC<
       )}
       data-agent-response={agentResponse ? '' : undefined}
       data-approval-activity-only={approval && activityOnly ? '' : undefined}
+      data-chat-row={!isInterim && typeof rowId === 'number' ? rowId : undefined}
       data-role="assistant"
       data-slot="aui_assistant-message-root"
       // Collapsed inter-agent rows never carried the tapback listener; keeping

@@ -3,6 +3,20 @@ import { useI18n } from '@/i18n'
 import { nativeCopy } from '@/i18n/native-voice'
 import type { NativeView } from '@/lib/local-voice-live'
 
+import type { useComposerVoice } from './hooks/use-composer-voice'
+import { LiveSettingsGuide } from './live-settings-guide'
+
+export function NativeVoiceActions({ native, main }: { native: ReturnType<typeof useComposerVoice>['native']; main: boolean }) {
+  const { view } = native
+
+  if (!view?.active) { return null }
+
+  return <>
+    {main && <LiveSettingsGuide end={native.end} offer={view.review || view.controlHint ? undefined : view.guide} />}
+    <NativeVoiceReview decide={native.review} view={view} />
+  </>
+}
+
 /** A model control proposal can affect only the correlated task after confirmation. */
 export function NativeVoiceReview({ view, decide }: {
   view?: NativeView

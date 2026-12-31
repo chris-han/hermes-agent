@@ -1409,8 +1409,34 @@ body:has([data-compact-sessions-header], [data-narrow-sessions-header]) [data-ti
   animation: setting-field-flash 1.6s ease-out;
 }
 
+[data-live-guide-cue] {
+  --live-guide-visible: 1;
+  position: relative;
+}
+
+/* The cue follows the real control through reflow. Its focus ring remains independent. */
+[data-live-guide-cue]::after {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  inset: -3px;
+  border-radius: max(0.5rem, var(--radius, 0.5rem));
+  border: 2px solid var(--dt-primary, #f59e0b);
+  animation: setting-field-flash 1.6s ease-out;
+}
+
+@keyframes live-guide-press {
+  0% { transform: scale(1.05); }
+  60% { transform: scale(0.95); }
+  100% { transform: scale(1); }
+}
+
+[data-live-guide-cue="show"]::after {
+  animation: live-guide-press 250ms ease-out, setting-field-flash 330ms ease-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .setting-field-highlight {
+  .setting-field-highlight, [data-live-guide-cue]::after, [data-live-guide-cue="show"]::after {
     animation: none;
   }
 }
@@ -2012,7 +2038,7 @@ body.guest-pointer-lock :is(webview, iframe) {
 }
 
 [data-slot='aui_assistant-message-root'][data-agent-response],
-[data-slot='native-voice-speaking'][data-voice-reply] {
+[data-slot='native-voice-speaking'][data-voice-reply]:not([data-voice-linked]) {
   position: relative;
   min-height: 28px;
   max-width: 85%;
@@ -2037,7 +2063,7 @@ body.guest-pointer-lock :is(webview, iframe) {
   }
 
   [data-slot='aui_assistant-message-root'][data-agent-response],
-  [data-slot='native-voice-speaking'][data-voice-reply] {
+  [data-slot='native-voice-speaking'][data-voice-reply]:not([data-voice-linked]) {
     max-width: 96%;
   }
 }

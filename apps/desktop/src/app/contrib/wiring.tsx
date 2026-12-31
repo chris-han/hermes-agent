@@ -143,6 +143,8 @@ import { useSessionListActions } from '../session/hooks/use-session-list-actions
 import { useSessionStateCache } from '../session/hooks/use-session-state-cache'
 import { useTranscriptPeerSync } from '../session/hooks/use-transcript-peer-sync'
 import { startWorkspaceSession } from '../session/workspace-session-target'
+import { LiveSettingsContext } from '../settings/live-settings-context'
+import { useLiveSettingsNavigation } from '../settings/live-settings-navigation'
 import { PluginInstallModal } from '../settings/plugin-install-modal'
 import { useOverlayRouting } from '../shell/hooks/use-overlay-routing'
 import { useWindowControlsOverlayWidth } from '../shell/hooks/use-window-controls-overlay-width'
@@ -321,6 +323,14 @@ function useGatewayOpenIntegrations(
     pathname,
     profile
   })
+}
+
+function WindowProviders({ api, children }: { api: WiringApi; children: ReactNode }) {
+  const liveSettings = useLiveSettingsNavigation()
+
+  return <LiveSettingsContext.Provider value={liveSettings}>
+    <ContribWiringContext.Provider value={api}>{children}</ContribWiringContext.Provider>
+  </LiveSettingsContext.Provider>
 }
 
 export function ContribWiring({ children, globalHeader = false }: { children: ReactNode; globalHeader?: boolean }) {
@@ -1262,7 +1272,7 @@ export function ContribWiring({ children, globalHeader = false }: { children: Re
   }, [controlsPos.left, controlsPos.top, titlebarToolsRight])
 
   return (
-    <ContribWiringContext.Provider value={api}>
+    <WindowProviders api={api}>
       <div
         className="contents"
         style={
@@ -1446,6 +1456,6 @@ export function ContribWiring({ children, globalHeader = false }: { children: Re
       {!isHudWindow() && !isBrowserWindow() && (
         <PersistentTerminal onAddSelectionToChat={composer.addTerminalSelectionAttachment} />
       )}
-    </ContribWiringContext.Provider>
+    </WindowProviders>
   )
 }

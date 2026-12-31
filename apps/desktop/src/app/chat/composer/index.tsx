@@ -97,7 +97,7 @@ import { useStatusDrawer } from './hooks/use-status-drawer'
 import { useSessionStatusPresence } from './hooks/use-status-presence'
 import { shouldConvertPasteToAttachment } from './large-paste'
 import { ActionBadges } from './micro-actions'
-import { NativeVoiceReview } from './native-voice-review'
+import { NativeVoiceActions } from './native-voice-review'
 import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
 import { PreparedImageRecovery } from './prepared-image-recovery'
 import { renderComposerQueueSlot } from './queue-slot'
@@ -143,6 +143,7 @@ function nativeActivity(view: ReturnType<typeof useComposerVoice>['native']['vie
   const speaking = view?.active === true && view.phase === 'speaking'
 
   return {
+    nativeAssistantRow: speaking ? view.assistantRowId : undefined,
     nativeAssistantPreparing: speaking && view.playbackConfirmed !== true,
     nativeAssistantSpeaking: speaking && view.playbackConfirmed === true,
     nativeTranscriptPending: view?.transcriptionState === 'pending'
@@ -1604,7 +1605,7 @@ export function ChatBar({
                     readLiveText={syncDraftFromEditor}
                   />
                   <VoicePlaybackActivity />
-                  <NativeVoiceReview decide={native.review} view={native.view} />
+                  <NativeVoiceActions main={scope.target === 'main'} native={native} />
                   {queueEdit && editingQueuedPrompt && <QueuedEditBanner onExit={exitQueuedEdit} />}
                   {attachments.length > 0 && <AttachmentList attachments={attachments} onRemove={onRemoveAttachment} />}
                   <AdaptiveComposer

@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 
 import { getApiRequestConnection } from '@/api/client'
 import { Button } from '@/components/ui/button'
@@ -11,6 +11,7 @@ import { nativeTransport } from '@/lib/native-voice-transport'
 import { $activeGatewayRoute, requestGatewayForAgent } from '@/store/gateway'
 import { $connection } from '@/store/session'
 
+import { LiveSettingsContext } from './live-settings-context'
 import { LiveTranscriptionSettings } from './live-transcription-settings'
 import { ListRow } from './primitives'
 
@@ -162,7 +163,11 @@ function VoiceChoices({ route }: { route: VoiceRoute }) {
   }, [perform, stop, cancelRequest])
 
   const reason = catalog?.reason
-  const status = voiceStatusText(locale, reason, failed)
+  const active = useContext(LiveSettingsContext)?.active
+
+  const status = active && reason === 'busy' && !failed
+    ? (zh ? '当前语音会话正在使用' : 'In use by this voice conversation')
+    : voiceStatusText(locale, reason, failed)
 
   const state: Record<NativeVoice['state'], string> = zh
     ? { available: '可从离线分发包下载', bundled: '内置默认', installed: '已安装', unavailable: '不可用' }
@@ -190,10 +195,11 @@ function VoiceChoices({ route }: { route: VoiceRoute }) {
       action={<Button disabled={Boolean(pending)} onClick={() => void perform('list')} size="sm" type="button" variant="outline">
         {zh ? '重新检查' : 'Check again'}
       </Button>}
+      data-tour="voice.local_duplex_voice"
       description={zh
         ? '下次会话使用所选音色。试听播放预制片段，不开启麦克风。不会保存原始录音。'
         : 'Your choice applies next session. Previews play a sample with the mic off. Original recordings are never saved.'}
-      hint={<span className={reason === 'ready' ? 'text-muted-foreground' : 'text-amber-700 dark:text-amber-400'} role="status">
+      hint={<span className={reason === 'ready' || (active && reason === 'busy' && !failed) ? 'text-muted-foreground' : 'text-amber-700 dark:text-amber-400'} role="status">
         {zh ? '上次检查 · ' : 'Last check · '}{status}
       </span>}
       id="setting-field-voice.local_duplex_voice"

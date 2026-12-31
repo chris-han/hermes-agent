@@ -65,8 +65,9 @@ describe('native Live settings explanation', () => {
     live.start()
     post({ type: 'voice.started', language: 'zh' })
     await vi.advanceTimersByTimeAsync(1)
-    post({ type: 'voice.reply', generation: 1, origin: 21, replyKind, preparationUs: 0,
+    post({ type: 'voice.reply', generation: 1, origin: 21, replyKind, preparationUs: 0, assistantRowId: 153,
       guide: { target, speechEpoch: 'a'.repeat(32) } })
+    expect(state.at(-1)?.assistantRowId).toBe(replyKind === 'result' ? 153 : undefined)
     const packet = new ArrayBuffer(15368)
     new DataView(packet).setUint32(0, 1, true)
     post(packet)
@@ -84,13 +85,18 @@ describe('native Live settings explanation', () => {
     expect(offer?.claim()).toBe(true)
     expect(offer?.claim()).toBe(false)
     expect(commands.at(-1)).toMatchObject({ type: 'voice.presentation' })
+
     if (reason === 'onset') {
       device.open.mock.calls[0][0](new Float32Array(1280))
       post({ type: 'voice.clock', frame: 0, onset: true, end: false, first: false, echo: false, processingUs: 5, synthesisUs: 0 })
     }
+
     if (reason === 'yield') { post({ type: 'voice.yield', generation: 1, reason: 'user_talk_over' }) }
+
     if (reason === 'end') { live.end() }
+
     if (reason === 'close') { live.close() }
+
     if (reason === 'expiry') { await vi.advanceTimersByTimeAsync(16000) }
     expect(offer?.signal.aborted).toBe(true)
     live.close()

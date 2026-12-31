@@ -4,7 +4,14 @@ import { createPortal } from 'react-dom'
 import { useI18n } from '@/i18n'
 import { useTheme } from '@/themes'
 
-type Dock = { element: HTMLDivElement; voiceActive: boolean; nativeAssistantSpeaking?: boolean; nativeAssistantPreparing?: boolean; nativeTranscriptPending?: boolean }
+type Activity = {
+  voiceActive: boolean
+  nativeAssistantRow?: number
+  nativeAssistantSpeaking?: boolean
+  nativeAssistantPreparing?: boolean
+  nativeTranscriptPending?: boolean
+}
+type Dock = Activity & { element: HTMLDivElement }
 const ActivityDock = createContext<Dock | null>(null)
 const ConnectDock = createContext<((dock: Dock | null) => void) | null>(null)
 type AssistantWait = { owner: string; label: string; generic: boolean }
@@ -33,12 +40,12 @@ export function ComposerActivityProvider({ children }: { children: ReactNode }) 
   )
 }
 
-export function ComposerActivityAnchor({ voiceActive, nativeAssistantSpeaking, nativeAssistantPreparing, nativeTranscriptPending }: { voiceActive: boolean; nativeAssistantSpeaking?: boolean; nativeAssistantPreparing?: boolean; nativeTranscriptPending?: boolean }) {
+export function ComposerActivityAnchor({ voiceActive, nativeAssistantRow, nativeAssistantSpeaking, nativeAssistantPreparing, nativeTranscriptPending }: Activity) {
   const connect = useContext(ConnectDock)
 
   const attach = useCallback(
-    (element: HTMLDivElement | null) => connect?.(element ? { element, voiceActive, nativeAssistantSpeaking, nativeAssistantPreparing, nativeTranscriptPending } : null),
-    [connect, voiceActive, nativeAssistantSpeaking, nativeAssistantPreparing, nativeTranscriptPending]
+    (element: HTMLDivElement | null) => connect?.(element ? { element, voiceActive, nativeAssistantRow, nativeAssistantSpeaking, nativeAssistantPreparing, nativeTranscriptPending } : null),
+    [connect, voiceActive, nativeAssistantRow, nativeAssistantSpeaking, nativeAssistantPreparing, nativeTranscriptPending]
   )
 
   return <div data-glass-opaque="" data-slot="composer-activity" ref={attach} />

@@ -17,6 +17,8 @@ export interface NativeView extends NativeAvailability {
   meter: ReadableAtom<{ level: number; elapsedSeconds: number }>
   /** Current generation reached device-clock confirmed voiced playback. */
   playbackConfirmed?: boolean
+  /** Present only for a released terminal answer with a complete persisted turn. */
+  assistantRowId?: number
   guide?: LiveGuide
   /** This Chat just released Live while its delegated Chat work may still be running. */
   afterEnd?: boolean
@@ -186,6 +188,7 @@ export class LocalVoice {
   private revokeGuide() {
     this.candidate?.revoke()
     this.candidate = undefined
+
     if (this.view.guide && !this.closed) { this.update({ guide: undefined }) }
   }
 
@@ -202,15 +205,19 @@ export class LocalVoice {
 
     this.generation++
     this.revokeGuide()
+
     if (replyKind === 'result') {
       this.candidate = liveGuideCandidate(msg.guide, this.scope, Number(origin), this.generation)
     }
+
     this.device.timing.answer(performance.now(), {
       origin: Number(origin), generation: this.generation, replyKind, preparationUs: Number(preparationUs)
     })
     this.playing = true
     this.next = 0
-    this.update({ phase: 'speaking', playbackConfirmed: false, review: undefined, notice: undefined })
+    const row = msg.assistantRowId
+    const assistantRowId = replyKind === 'result' && typeof row === 'number' && Number.isSafeInteger(row) && row > 0 ? row : undefined
+    this.update({ phase: 'speaking', assistantRowId, playbackConfirmed: false, review: undefined, notice: undefined })
   }
 
   private presentation(state: 'playing' | 'drained' | 'interrupted', progress: Playback) {
@@ -233,11 +240,14 @@ export class LocalVoice {
       snapshot.playedSamples !== previous.playedSamples
 
     if (changed && !this.presentation('playing', snapshot)) { return }
+
     if (!this.view.playbackConfirmed && snapshot.deviceClock && snapshot.audible && snapshot.playedSamples > 0) {
       const candidate = this.candidate
+
       const guide = candidate?.heard(snapshot.playedSamples, () => {
         if (this.candidate === candidate) { this.revokeGuide() }
       })
+
       this.update({ playbackConfirmed: true, guide })
     }
 
@@ -316,6 +326,7 @@ export class LocalVoice {
 
   private message(msg: Record<string, unknown>) {
     if (this.ending) { return this.endingMessage(msg) }
+
     if (msg.type === 'voice.status') {
       this.status(msg)
 
@@ -527,6 +538,7 @@ export class LocalVoice {
 
   private cut(interrupted = false) {
     this.revokeGuide()
+
     if (!this.playing || !this.device) { return }
     this.playing = false
     clearTimeout(this.progressTimer)

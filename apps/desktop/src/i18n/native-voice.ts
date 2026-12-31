@@ -1,6 +1,11 @@
 import { NATIVE_MODEL_DISPLAY, NATIVE_MODEL_INVENTORY, type NativeAvailability, type NativePreparation, type NativeReason } from '@/lib/native-duplex-contract'
 
 interface NativeCopy {
+  liveSettings: string
+  showMe: string
+  guideMe: string
+  dismiss: string
+  guideHint: string
   engine: string
   newChat: string
   language: string
@@ -34,6 +39,8 @@ interface NativeCopy {
 }
 
 const english: NativeCopy = {
+  liveSettings: 'Settings › Voice › Live', showMe: 'Show me', guideMe: 'Guide me', dismiss: 'Dismiss',
+  guideHint: 'Select the highlighted shortcut to open Live settings.',
   engine: 'Local duplex', language: 'Language', follow: 'Follow UI language', zh: 'Chinese', en: 'English',
   newChat: 'Press the microphone to connect this new chat',
   checkSteer: 'Send this update to the current background task?', sendSteer: 'Send update', skipSteer: 'Skip',
@@ -64,6 +71,8 @@ const english: NativeCopy = {
 }
 
 const chinese: NativeCopy = {
+  liveSettings: '设置 › 语音 › Live', showMe: '演示给我看', guideMe: '引导我', dismiss: '收起',
+  guideHint: '选择高亮的快捷入口，打开 Live 设置。',
   engine: '本地全双工', language: '语言', follow: '跟随界面语言', zh: '中文', en: '英语',
   newChat: '点击麦克风连接新对话',
   checkSteer: '把这段补充发给当前后台任务吗？', sendSteer: '发送补充', skipSteer: '不发送',
@@ -99,6 +108,7 @@ function modelDisplay(view: NativeAvailability, engine: string) {
   // The configured native route has a display name even before supply is
   // verified. An explicitly different inventory is never called the 4B model.
   if (!view.model || view.model === NATIVE_MODEL_INVENTORY) { return NATIVE_MODEL_DISPLAY }
+
   return view.displayName || engine
 }
 

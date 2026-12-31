@@ -492,8 +492,10 @@ function showPlaceholder(groups: MessageGroup[], placeholder: ReactNode, records
 
 function useVoiceCanvas(visibleGroups: MessageGroup[], rows: ReactNode[], hiddenCount: number) {
   const { voiceHistory, isHistorical } = useTranscriptWindow()
+
   const timeSignature = useAuiState(s => s.thread.messages.map(message => {
     const time = message.metadata?.custom?.timelineTimestamp
+
     return typeof time === 'number' && Number.isFinite(time) && time > 0 ? time : ''
   }).join(','))
 
@@ -501,15 +503,19 @@ function useVoiceCanvas(visibleGroups: MessageGroup[], rows: ReactNode[], hidden
   // edits and sticky prompts keep their original AssistantRuntime indices.
   const visibleVoiceRows = useMemo(() => {
     const times = timeSignature.split(',').map(value => value ? Number(value) : undefined)
+
     const anchors = visibleGroups.map(group => {
       const indices = group.kind === 'turn' ? group.indices : [group.index]
       const values = indices.map(index => times[index]).filter((value): value is number => value !== undefined)
+
       return { id: group.id, first: values.length ? Math.min(...values) : undefined,
         last: values.length ? Math.max(...values) : undefined }
     })
+
     return placeVoiceSessionRecords(anchors, voiceHistory?.records ?? [], Boolean(isHistorical),
       hiddenCount > 0 || Boolean(voiceHistory?.hasOlderPhysical))
   }, [timeSignature, visibleGroups, voiceHistory?.records, voiceHistory?.hasOlderPhysical, isHistorical, hiddenCount])
+
   return useMemo(() => [
     ...visibleGroups.flatMap((group, index) => [
       ...(visibleVoiceRows.before.get(group.id) ?? []).map(record =>
@@ -519,6 +525,12 @@ function useVoiceCanvas(visibleGroups: MessageGroup[], rows: ReactNode[], hidden
     ...visibleVoiceRows.after.map(record =>
       <VoiceSessionRecordRow key={`native_voice_session:${record.epoch}`} record={record} />)
   ], [visibleGroups, visibleVoiceRows, rows])
+}
+
+function threadInset(empty: boolean, secondary: boolean) {
+  if (empty) { return 'py-8' }
+
+  return secondary ? 'pt-[calc(var(--titlebar-height)+0.75rem)]' : 'pt-3'
 }
 
 function canShowSpeaking(visible: boolean, historical: boolean | undefined, loading: boolean) {
@@ -792,10 +804,6 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // sticky user bubble falls back to its ~4px default and slides under the OS
   // traffic lights.
   const secondaryTitlebarGap = 'calc(var(--titlebar-height) + 0.75rem)'
-
-  const threadContentTopPad = secondaryWindow
-    ? 'pt-[calc(var(--titlebar-height)+0.75rem)]'
-    : 'pt-3'
 
   const surfaceId = useComposerSurfaceId()
   const scrollSessionId = sessionId ?? surfaceId
@@ -1654,7 +1662,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         <div
           className={cn(
             'mx-auto flex min-h-full w-full max-w-(--composer-width) min-w-0 flex-col px-6',
-            renderEmpty ? 'py-8' : threadContentTopPad
+            threadInset(renderEmpty, secondaryWindow)
           )}
           data-slot="aui_thread-content"
           ref={contentRef as React.RefCallback<HTMLDivElement>}

@@ -8,9 +8,10 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, lazy, memo, type ReactNode, Suspense, useMemo } from 'react'
-import { Navigate, Route, Routes, useParams, useSearchParams } from 'react-router'
+import { type ComponentProps, lazy, memo, type ReactNode, Suspense, useContext, useMemo } from 'react'
+import { Navigate, Route, Routes, useLocation, useParams, useSearchParams } from 'react-router'
 
+import { LiveSettingsContext } from '@/app/settings/live-settings-context'
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
@@ -80,12 +81,15 @@ function CapabilitiesRoute() {
 function FormerOperationsRedirect({ schedules = false }: { schedules?: boolean }) {
   const [search] = useSearchParams()
   const next = new URLSearchParams(search)
+
   if (schedules) {
     next.set('destination', 'schedules')
+
     if (getRendererHost()?.workspaceOperationsView) {
       next.set('schedule-view', 'manage')
     }
   }
+
   return <Navigate replace to={NATIVE_OPERATIONS_ROUTE + (next.size ? '?' + next.toString() : '')} />
 }
 
@@ -250,8 +254,11 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
   )
 
   const WorkspaceOperations = getRendererHost()?.workspaceOperationsView
+  const location = useLocation()
+  const live = useContext(LiveSettingsContext)
+
   return (
-    <Routes>
+    <Routes location={live?.active?.chat ?? location}>
       <Route element={chatView} index />
       <Route element={chatView} path=":sessionId" />
       <Route element={page(<CapabilitiesRoute />)} path="capabilities" />

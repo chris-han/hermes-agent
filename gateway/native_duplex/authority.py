@@ -127,7 +127,7 @@ class Chat:
 
     def history(self):
         from gateway.session_local_recovery import local_history
-        from hermes_state_messages import native_playback_progress
+        from hermes_state_message_projection import native_playback_progress
 
         self.verify()
         # Only actual dialogue is scene context. Never insert tool frames or
