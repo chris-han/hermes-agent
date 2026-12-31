@@ -623,6 +623,32 @@ describe('useSessionStateCache — per-session timers', () => {
     expect($turnStartedAt.get()).toBeNull()
   })
 
+  it('publishes the start of a foreground turn immediately and still batches busy heartbeats', () => {
+    let cache!: Cache
+    render(<Harness activeSessionId="fg-runtime" onReady={c => (cache = c)} selectedStoredSessionId="fg-stored" />)
+    const raf = vi.mocked(window.requestAnimationFrame).mockClear().mockReturnValue(1)
+
+    act(() => {
+      cache.updateSessionState(
+        'fg-runtime',
+        state => ({ ...state, busy: true, turnStartedAt: 1000 }),
+        'fg-stored'
+      )
+    })
+    expect($turnStartedAt.get()).toBe(1000)
+    expect(raf).not.toHaveBeenCalled()
+
+    act(() => {
+      cache.updateSessionState('fg-runtime', state => ({ ...state, turnStartedAt: 1001 }))
+      cache.updateSessionState('fg-runtime', state => ({ ...state, turnStartedAt: 1002 }))
+    })
+    expect(raf).toHaveBeenCalledOnce()
+    expect($turnStartedAt.get()).toBe(1000)
+
+    act(() => { cache.updateSessionState('fg-runtime', state => ({ ...state, busy: false, turnStartedAt: null })) })
+    expect($turnStartedAt.get()).toBeNull()
+  })
+
   it('mirrors the focused session model metadata when switching from a cached session', () => {
     let cache!: Cache
 

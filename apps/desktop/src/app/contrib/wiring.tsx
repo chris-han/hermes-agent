@@ -133,6 +133,7 @@ import { useBackgroundQueueDrain } from '../session/hooks/use-background-queue-d
 import { useContextSuggestions } from '../session/hooks/use-context-suggestions'
 import { useCwdActions } from '../session/hooks/use-cwd-actions'
 import { useHermesConfig } from '../session/hooks/use-hermes-config'
+import { useBackgroundSessionList } from '../session/hooks/use-live-session-refresh'
 import { useMessageStream } from '../session/hooks/use-message-stream'
 import { useModelControls } from '../session/hooks/use-model-controls'
 import { usePreviewRouting } from '../session/hooks/use-preview-routing'
@@ -444,6 +445,8 @@ export function ContribWiring({ children, globalHeader = false }: { children: Re
   const { loadMoreMessagingForPlatform, loadMoreSessions, refreshCronJobs, refreshMessagingSessions, refreshSessions } =
     useSessionListActions({ profileScope })
 
+  const refreshBackgroundList = useBackgroundSessionList(refreshSessions)
+
   const { changeSessionCwd, refreshProjectBranch } = useCwdActions({
     activeSessionIdRef,
     onSessionRuntimeInfo: useCallback(
@@ -517,7 +520,7 @@ export function ContribWiring({ children, globalHeader = false }: { children: Re
     hydrateFromStoredSession,
     queryClient,
     refreshHermesConfig,
-    refreshSessions,
+    refreshSessions: refreshBackgroundList,
     sessionStateByRuntimeIdRef,
     updateSessionState
   })
@@ -917,7 +920,7 @@ export function ContribWiring({ children, globalHeader = false }: { children: Re
     refreshCurrentModel,
     refreshHermesConfig,
     refreshMessagingSessions,
-    refreshSessions,
+    refreshSessions: refreshBackgroundList,
     requestGateway,
     updateSessionState
   })

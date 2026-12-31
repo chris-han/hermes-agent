@@ -19,6 +19,7 @@ import {
   toSessionRows
 } from '@/lib/session-date-groups'
 import { sessionBucketLabel } from '@/lib/time'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import {
   $sidebarListGroupIds,
@@ -248,7 +249,7 @@ export function SidebarSessionsSection({
   const showAllSessions = useStore($sidebarShowAllSessions)
   const dividerLabels = t.sidebar.dateDivider
   const statusDividerLabels = t.sidebar.statusDivider
-  const dotStates = useStore($sessionDotStateById)
+  const dotStates = useStoreSelector($sessionDotStateById, states => grouping === 'status' ? states : undefined)
   const nodeOpen = useStore($sidebarWorkspaceNodeOpen)
   const isListGroupOpen = useCallback((key: string) => nodeOpen[listGroupNodeId(key)] ?? true, [nodeOpen])
   const sectionOpen = collapsible ? open : true
@@ -432,7 +433,7 @@ export function SidebarSessionsSection({
         : grouping === 'status'
           ? groupEntriesByStatus(
               displayEntries,
-              entry => hasLiveTurn(dotStates[entry.session.id] ?? 'idle'),
+              entry => hasLiveTurn(dotStates?.[entry.session.id] ?? 'idle'),
               statusDividerLabels
             )
           : toSessionRows(displayEntries)

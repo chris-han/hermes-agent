@@ -8,10 +8,18 @@ import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { registry } from '@/contrib/registry'
+import { createClientSessionState } from '@/lib/chat-runtime'
 import { AsimovIconContext } from '@/lib/icons'
 import { installRendererHost } from '@/renderer-host'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { $sidebarMessagingOpenIds, setSidebarAgentsGrouped, setSidebarGrouping } from '@/store/layout'
+import {
+  $sidebarGrouping,
+  $sidebarListGroupIds,
+  $sidebarMessagingOpenIds,
+  $sidebarStatusFilter,
+  setSidebarAgentsGrouped,
+  setSidebarGrouping
+} from '@/store/layout'
 import { $activeGatewayProfile, $profiles, setShowAllProfiles } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
 import { $projectTree } from '@/store/projects'
@@ -26,6 +34,7 @@ import {
   $workspaceCwdOwner
 } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
+import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 import { makeSessionInfo } from '@/test/session-info'
 
@@ -156,6 +165,43 @@ describe('ChatSidebar navigation activity', () => {
       expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ id: 'new-session' }))
     } finally {
       uninstall?.()
+    }
+  })
+
+  it('updates session activity without rebuilding unfiltered groups, then follows a status filter', () => {
+    const previousGrouping = $sidebarGrouping.get()
+    setSidebarGrouping('date')
+    $sessions.set([{ ...sessionRows[0], last_active: Math.floor(Date.now() / 1000) }, sessionRows[1]])
+    renderSidebar('/', 'chat', noopAsync, true)
+
+    const setWorking = (id: string, busy: boolean) =>
+      publishSessionState('runtime-' + id, { ...createClientSessionState(id), busy })
+
+    const changed = vi.fn()
+    const unlisten = $sidebarListGroupIds.listen(changed)
+
+    try {
+      expect(screen.getByText('Tile one')).toBeTruthy()
+      expect($sidebarListGroupIds.get().length).toBeGreaterThan(0)
+      act(() => { setWorking('tile-two', true) })
+      expect(changed).not.toHaveBeenCalled()
+
+      act(() => { $sidebarStatusFilter.set(['working']) })
+      expect(screen.queryByText('Tile one')).toBeNull()
+      expect(screen.getByText('Tile two')).toBeTruthy()
+      act(() => {
+        setWorking('tile-two', false)
+        setWorking('tile-one', true)
+      })
+      expect(screen.getByText('Tile one')).toBeTruthy()
+      expect(screen.queryByText('Tile two')).toBeNull()
+    } finally {
+      unlisten()
+      act(() => {
+        clearAllSessionStates()
+        setSidebarGrouping(previousGrouping)
+        $sidebarStatusFilter.set([])
+      })
     }
   })
 

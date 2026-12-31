@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
+import { useLiveCapture } from '@/app/session/hooks/use-live-session-refresh'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { inactive, LocalVoice, type NativeView } from '@/lib/local-voice-live'
 import { DesktopAudio } from '@/lib/native-duplex-audio'
@@ -161,6 +162,7 @@ export function useNativeDuplex(
       // fresh ready status is still required before sending Start or opening audio.
       const view = afterEnd && ending.size && observedView.reason === 'busy'
         ? { ...observedView, reason: 'starting' as const } : observedView
+
       if (!view.ready && view.reason !== 'starting') { cancel(view.reason) }
 
       if (view.ready) { delay = 1000 }
@@ -196,6 +198,7 @@ export function useNativeDuplex(
           if (disposed || !ending.delete(live)) { return }
           transcriptionState = ending.size ? 'pending' : state
           const current = latestObserved.current
+
           if (current?.key !== key) { return }
           const next = { key, view: { ...current.view, transcriptionState } }
           latestObserved.current = next
@@ -222,12 +225,14 @@ export function useNativeDuplex(
       const previous = owner.current
       owner.current = null
       afterEnd = true
+
       if (previous?.end()) {
         ending.add(previous)
         transcriptionState = 'pending'
       } else {
         previous?.close()
       }
+
       clearTimeout(timer)
       changed(inactive('starting'))
       timer = setTimeout(observe, 200)
@@ -241,6 +246,7 @@ export function useNativeDuplex(
       latestObserved.current = null
       clearTimeout(timer)
       owner.current?.close()
+
       for (const live of ending) { live.close() }
       ending.clear()
       owner.current = null
@@ -338,6 +344,7 @@ export function useNativeDuplex(
   const toggleMute = useCallback(() => owner.current?.toggleMute(), [])
   const stopTurn = useCallback(() => owner.current?.stopTurn(), [])
   const { view, canStart } = nativeControls(scope, session, Boolean(binding), observed)
+  useLiveCapture(Boolean(view?.capturing))
   const proposal = view?.review
   const hint = view?.controlHint
 

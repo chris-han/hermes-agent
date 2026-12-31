@@ -14,7 +14,7 @@ export interface DuplexAudio {
   readonly timing: NativeTiming
   open(frame: (pcm: Float32Array) => void, lost: (reason?: 'microphone' | 'overload') => void): Promise<void>
   mute(value: boolean): void
-  play(pcm: Float32Array): void
+  play(pcm: Float32Array): 'overload' | void
   progress(): Playback
   drain(done: (snapshot: Playback) => void): void
   stop(interrupted?: boolean): Playback
@@ -189,10 +189,12 @@ export class DesktopAudio implements DuplexAudio {
     for (const track of this.mic?.getAudioTracks() ?? []) { track.enabled = !value }
   }
 
-  play(pcm: Float32Array) {
+  play(pcm: Float32Array): 'overload' | void {
     const ctx = this.output
 
-    if (!ctx || this.closed || this.next - ctx.currentTime > .64) { throw new Error('Playback unavailable') }
+    if (!ctx || this.closed) { throw new Error('Playback unavailable') }
+
+    if (this.next - ctx.currentTime > .64) { return 'overload' }
     this.blocks++
     this.queuedSamples += pcm.length
     const initial = this.initial

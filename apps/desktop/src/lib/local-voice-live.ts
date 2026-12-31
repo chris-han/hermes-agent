@@ -478,7 +478,8 @@ export class LocalVoice {
     }
 
     this.patchSamples = samples.length
-    this.device.play(samples)
+
+    if (this.device.play(samples) === 'overload') { return this.disconnect('overload') }
 
     if (this.next === 1) { this.progress(this.generation) }
   }

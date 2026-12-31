@@ -58,6 +58,23 @@ afterEach(() => {
 })
 
 describe('released voice row identity', () => {
+  it('closes on playback pressure and distinguishes it from a broken connection', async () => {
+    const { live, post, status, state, device, socket } = await setup()
+    post(status)
+    live.start()
+    post({ type: 'voice.started', language: 'zh' })
+    await vi.advanceTimersByTimeAsync(10)
+    post({ type: 'voice.reply', generation: 1, origin: 15, replyKind: 'direct', preparationUs: 0 })
+    device.play.mockReturnValueOnce('overload')
+    const chunk = new ArrayBuffer(15368)
+    new DataView(chunk).setUint32(0, 1, true)
+    post(chunk)
+
+    expect(state.at(-1)).toMatchObject({ active: false, reason: 'overload' })
+    expect(device.close).toHaveBeenCalledOnce()
+    expect(socket.close).toHaveBeenCalledOnce()
+  })
+
   it.each(['direct', 'progress', 'result'])('links only a released terminal result for %s', async replyKind => {
     const { live, post, status, state, device } = await setup()
     post(status)

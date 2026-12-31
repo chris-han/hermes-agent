@@ -27,6 +27,7 @@ import { AsimovIconContext } from '@/lib/icons'
 import { comboTokens } from '@/lib/keybinds/combo'
 import { sessionMatchesSearch } from '@/lib/session-search'
 import { normalizeSessionSource, sessionSourceLabel } from '@/lib/session-source'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { getRendererHost } from '@/renderer-host'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -381,7 +382,8 @@ export function ChatSidebar({
   const showArchived = useStore($sidebarShowArchived)
   const cardRows = useStore($sidebarCardRows)
   const archivedSessions = useStore($archivedSessions)
-  const dotStates = useStore($sessionDotStateById)
+  // Rows subscribe to their own activity. Only a status filter changes list membership.
+  const dotStates = useStoreSelector($sessionDotStateById, states => statusFilter.length ? states : undefined)
   // The active sort key as an id order. The flat list applies it within its
   // dividers; groups apply it to their own lanes.
   const sortOrderIds = useStore($sidebarSessionRankIds)
@@ -525,7 +527,7 @@ export function ChatSidebar({
   // (same rule as the overview overlay), so filtering to Home keeps Home's rows.
   const sessionMatchesFilters = useCallback(
     (session: SessionInfo) => {
-      if (statusFilter.length && !statusFilter.includes(sessionStatusBucket(dotStates[session.id]))) {
+      if (dotStates && !statusFilter.includes(sessionStatusBucket(dotStates[session.id]))) {
         return false
       }
 

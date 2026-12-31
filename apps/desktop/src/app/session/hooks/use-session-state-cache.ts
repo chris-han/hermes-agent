@@ -360,6 +360,8 @@ export function useSessionStateCache({
       syncRuntimeMetadataToView(viewState)
       pendingViewStateRef.current = { sessionId, state: viewState }
 
+      // Publish the initial busy edge alongside the per-session change. A second
+      // render on the next animation frame competes with Live capture and playback.
       // Terminal / attention transitions (turn finished, error, or the agent is
       // now waiting on the user) MUST reach the view immediately. Electron
       // throttles `requestAnimationFrame` to ~0 while the window is
@@ -370,7 +372,7 @@ export function useSessionStateCache({
       // state anyway). The plain busy heartbeat stays RAF-batched: that
       // coalescing exists only to keep periodic `session.info` updates from
       // churning `$messages` and jerking the scroll position while reading.
-      const isCriticalTransition = !viewState.busy || viewState.needsInput
+      const isCriticalTransition = !busyRef.current || !viewState.busy || viewState.needsInput
 
       if (isCriticalTransition) {
         if (viewSyncRafRef.current !== null && typeof window !== 'undefined') {
@@ -398,7 +400,7 @@ export function useSessionStateCache({
         flushPendingViewState()
       })
     },
-    [flushPendingViewState]
+    [busyRef, flushPendingViewState]
   )
 
   useEffect(

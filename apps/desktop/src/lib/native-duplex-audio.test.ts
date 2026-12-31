@@ -149,6 +149,23 @@ describe('one native duplex input clock', () => {
     expect(r.contexts[0].close).toHaveBeenCalledOnce()
   })
 
+  it('reports local playback pressure before scheduling any excess block', async () => {
+    const r = rig()
+    await r.audio.open(r.collect, r.lost)
+    r.contexts[1].currentTime = 1
+    const patch = new Float32Array(6400).fill(.05)
+
+    for (let i = 0; i < 5; i++) {
+      expect(r.audio.play(patch)).toBeUndefined()
+    }
+
+    const count = r.starts.length
+    expect(r.audio.play(patch)).toBe('overload')
+    expect(r.starts).toHaveLength(count)
+    expect(r.audio.progress().queuedSamples).toBe(5 * patch.length)
+    r.audio.close()
+  })
+
   it('schedules three accelerated blocks together and drops unpresented ones on a cut', async () => {
     const r = rig()
     await r.audio.open(r.collect, r.lost)
