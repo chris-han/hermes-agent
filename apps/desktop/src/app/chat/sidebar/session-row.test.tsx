@@ -1,5 +1,3 @@
-import { KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
-import { sortableKeyboardCoordinates } from '@dnd-kit/sortable'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { atom } from 'nanostores'
 import type * as React from 'react'
@@ -17,7 +15,7 @@ import { clearAllSessionStates, publishSessionState } from '@/store/session-stat
 import type * as SessionStatesStore from '@/store/session-states'
 import type * as WindowsStore from '@/store/windows'
 
-import { ReorderableList, useSortableBindings } from './reorderable-list'
+import { ReorderableList, useSidebarSensors, useSortableBindings } from './reorderable-list'
 import { SidebarSessionRow } from './session-row'
 
 afterEach(cleanup)
@@ -161,8 +159,8 @@ function makeSession(overrides: Partial<SessionInfo> & { title: string }): Sessi
 
 const noop = vi.fn()
 
-const renderRow = (session: SessionInfo, extra?: { card?: boolean }) =>
-  render(
+const row = (session: SessionInfo, extra?: { card?: boolean }) =>
+  (
     <SidebarSessionRow
       card={extra?.card}
       isPinned={false}
@@ -176,6 +174,24 @@ const renderRow = (session: SessionInfo, extra?: { card?: boolean }) =>
       unread={false}
     />
   )
+
+const renderRow = (session: SessionInfo, extra?: { card?: boolean }) => render(row(session, extra))
+
+it('skips identical sidebar refreshes during a Live response and repaints changes including session scope', () => {
+  const initial = makeSession({ title: 'Voice' })
+  const { rerender } = renderRow(initial)
+  sessionTitle.mockClear()
+  rerender(row({ ...initial }))
+  expect(sessionTitle).not.toHaveBeenCalled()
+  let current = initial
+
+  for (const delta of [{ connection_id: 'other' }, { profile: 'work' }, { title: 'Follow-up' }, { unread: true }]) {
+    current = { ...current, ...delta }
+    sessionTitle.mockClear()
+    rerender(row(current))
+    expect(sessionTitle).toHaveBeenCalledWith(current)
+  }
+})
 
 // The row no longer takes its running state as a prop, so this drives the real
 // store the way the app does. $workingSessionIds is the actual computed here
@@ -319,11 +335,7 @@ describe('SidebarSessionRow inside the sortable list', () => {
   }
 
   function Host({ onResume, session }: { onResume: () => void; session: SessionInfo }) {
-    // The sidebar's own sensor set (index.tsx dndSensors).
-    const sensors = useSensors(
-      useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-      useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
-    )
+    const sensors = useSidebarSensors()
 
     return (
       <ReorderableList ids={[session.id]} onReorder={noop} sensors={sensors}>
@@ -333,6 +345,16 @@ describe('SidebarSessionRow inside the sortable list', () => {
   }
 
   const space = { code: 'Space', key: ' ' }
+
+  it('keeps the memo boundary when dnd-kit provides the same bindings on a new page', () => {
+    const session = makeSession({ title: 'Voice' })
+    const { rerender } = render(<Host onResume={noop} session={session} />)
+    sessionTitle.mockClear()
+    rerender(<Host onResume={noop} session={{ ...session }} />)
+    expect(sessionTitle).not.toHaveBeenCalled()
+    rerender(<Host onResume={noop} session={{ ...session, title: 'New title' }} />)
+    expect(screen.getByText('New title')).toBeTruthy()
+  })
 
   it('lets Space through to a focused row control instead of arming a keyboard drag', () => {
     const { container } = render(<Host onResume={noop} session={makeSession({ title: 'Renamable' })} />)

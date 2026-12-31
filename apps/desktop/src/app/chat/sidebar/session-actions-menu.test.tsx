@@ -1,8 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
+import { Profiler } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { refreshProjectTree } from '@/store/projects'
+import { $selectedStoredSessionId, $unreadFinishedSessionIds } from '@/store/session'
 
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 
@@ -128,6 +130,36 @@ function renderMenu() {
 }
 
 describe('SessionActionsMenu', () => {
+  it('redraws only for the current row when selection and unread sets change', () => {
+    const onRender = vi.fn()
+
+    const { unmount } = render(
+      <Profiler id="row" onRender={onRender}>
+        <SessionActionsMenu sessionId="s1" title="My session">
+          <button type="button">Menu</button>
+        </SessionActionsMenu>
+      </Profiler>
+    )
+
+    try {
+      onRender.mockClear()
+      act(() => {
+        $selectedStoredSessionId.set('other')
+        $unreadFinishedSessionIds.set(['other'])
+      })
+      expect(onRender).not.toHaveBeenCalled()
+      act(() => $selectedStoredSessionId.set('s1'))
+      expect(onRender).toHaveBeenCalled()
+      onRender.mockClear()
+      act(() => $unreadFinishedSessionIds.set(['s1']))
+      expect(onRender).toHaveBeenCalled()
+    } finally {
+      unmount()
+      $selectedStoredSessionId.set(null)
+      $unreadFinishedSessionIds.set([])
+    }
+  })
+
   it('opens the dropdown on click', async () => {
     renderMenu()
 

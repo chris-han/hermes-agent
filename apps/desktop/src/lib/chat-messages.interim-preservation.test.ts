@@ -12,6 +12,20 @@ import {
   upsertToolPart
 } from './chat-messages'
 
+it('keeps the final answer and genuine follow-up when delayed voice progress has identical wording', () => {
+  const receipt = { kind: 'progress', epoch: 'b'.repeat(32), origin: 48, generation: 2 }
+  const row = (id: number, playback?: object): SessionMessage => ({
+    role: 'assistant', id, content: 'One moment.',
+    display_metadata: JSON.stringify({ native_playback: playback })
+  })
+  const rows = [row(10), row(11, receipt), row(12, { ...receipt, kind: 'direct', generation: 3 }),
+    row(13, { kind: 'progress' })]
+  const restored = toChatMessages(rows)
+  expect(restored.map(message => message.rowId)).toEqual([10, 12, 13])
+  expect(restored[0].serverRowSpan).toBe(2)
+  expect(rows[1].content).toBe('One moment.')
+})
+
 const item = (phase: string, text: string) => ({
   type: 'message',
   role: 'assistant',

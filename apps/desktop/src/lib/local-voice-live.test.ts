@@ -57,6 +57,26 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+describe('released voice row identity', () => {
+  it.each(['direct', 'progress', 'result'])('links only a released terminal result for %s', async replyKind => {
+    const { live, post, status, state, device } = await setup()
+    post(status)
+    live.start()
+    post({ type: 'voice.started', language: 'zh' })
+    await vi.advanceTimersByTimeAsync(1)
+    post({ type: 'voice.reply', generation: 1, origin: 21, replyKind, preparationUs: 0, assistantRowId: 153 })
+    expect(state.at(-1)?.assistantRowId).toBe(replyKind === 'result' ? 153 : undefined)
+    const packet = new ArrayBuffer(15368)
+    new DataView(packet).setUint32(0, 1, true)
+    post(packet)
+    expect(state.at(-1)?.playbackConfirmed).toBe(false)
+    device.progress.mockReturnValue({ queuedSamples: 7680, playedSamples: 960, deviceClock: true, audible: true })
+    await vi.advanceTimersByTimeAsync(80)
+    expect(state.at(-1)?.playbackConfirmed).toBe(true)
+    live.close()
+  })
+})
+
 describe('local voice device lease', () => {
   it('completes explicit End from scoped status only; never reads a latest transcript body', async () => {
     const { live, post, status, finalized, state } = await setup()
@@ -96,12 +116,14 @@ describe('local voice device lease', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(device.open).toHaveBeenCalledOnce()
     const send = device.open.mock.calls[0][0]
+    const beforeFrame = state.length
     send(new Float32Array(1280).fill(.09))
     expect(commands[2]).toBeInstanceOf(ArrayBuffer)
-    expect(state.at(-1)?.level).toBeGreaterThan(0)
+    expect(state).toHaveLength(beforeFrame)
+    expect(state.at(-1)?.meter.get().level).toBeGreaterThan(0)
     live.toggleMute()
     send(new Float32Array(1280).fill(.09))
-    expect(state.at(-1)?.level).toBe(0)
+    expect(state.at(-1)?.meter.get().level).toBe(0)
     expect(new Int16Array(commands[3] as ArrayBuffer, 4).some(Boolean)).toBe(false)
     post({ ...status, ready: false, reason: 'vram' })
     expect(device.close).toHaveBeenCalledOnce()

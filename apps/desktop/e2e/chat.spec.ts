@@ -11,6 +11,7 @@
 import { runDesktopChatSmoke } from '../../../tests-js/scripts/desktop-chat-smoke'
 import { BLOCKING_CLARIFY_QUESTION, BLOCKING_CLARIFY_TRIGGER } from '../../../tests-js/scripts/mock-server'
 
+import { checkChatGeometry } from './chat-geometry'
 import { type MockBackendFixture, setupMockBackend, waitForAppReady } from './fixtures'
 import { expect, test } from './test'
 import { expectVisualSnapshot } from './visual-snapshot'
@@ -34,6 +35,9 @@ test.describe('chat interaction with mock backend', () => {
       phase: 'installed',
       outDir: test.info().outputPath('desktop-chat'),
     })
+    const thread = fixture!.page.locator('[data-slot="aui_thread-viewport"]:visible').first()
+    const geometry = await thread.evaluate(checkChatGeometry)
+    expect(geometry.inset).toBeGreaterThan(0)
   })
 
   test('screenshot of chat with messages', async () => {

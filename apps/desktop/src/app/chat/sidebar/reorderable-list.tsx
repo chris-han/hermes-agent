@@ -1,6 +1,5 @@
-import type { useSensors } from '@dnd-kit/core'
-import { closestCenter, DndContext, type DragEndEvent } from '@dnd-kit/core'
-import { arrayMove, SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
+import { closestCenter, DndContext, type DragEndEvent, KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
+import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import type * as React from 'react'
 
 // Sidebar reordering is a strictly vertical list. The dragged item's transform
@@ -8,6 +7,15 @@ import type * as React from 'react'
 // dnd-kit's auto-scroll from dragging the rail — or the window — sideways when
 // the pointer nears an edge, killing the horizontal "drag to valhalla".
 const reorderAutoScroll = { threshold: { x: 0, y: 0.2 } }
+
+// dnd-kit keys its handlers on option identity. Recreating these on a Chat
+// update repaints every visible row and can stall the Live capture port.
+const pointerOptions = { activationConstraint: { distance: 6 } }
+const keyboardOptions = { coordinateGetter: sortableKeyboardCoordinates }
+
+export function useSidebarSensors() {
+  return useSensors(useSensor(PointerSensor, pointerOptions), useSensor(KeyboardSensor, keyboardOptions))
+}
 
 // One self-contained, nesting-safe reorderable list. It owns its DndContext, so a
 // drag only ever collides with THIS list's own items — drop it at any depth (repos,

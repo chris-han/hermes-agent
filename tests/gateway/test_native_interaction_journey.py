@@ -254,6 +254,34 @@ async def test_native_local_audio_while_hermes_work_is_pending(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
+async def test_playback_progress_stays_visible_but_does_not_become_a_replayed_answer(tmp_path, monkeypatch):
+    import json
+    from gateway.native_duplex.playback import Playback
+    from gateway.session_local_recovery import local_history
+
+    owner, route, ref = await _voice_owner(tmp_path, monkeypatch)
+    try:
+        route.start("a" * 32, "en")
+        # Identical wording, different generations. The kind is the evidence.
+        for generation, kind in enumerate(("progress", "direct"), start=1):
+            origin = 24 * generation
+            receipt = Playback(origin, generation, kind, queued=7680, played=7680,
+                               state="drained").snapshot(route.epoch)
+            await route.stage_dialogue(origin, assistant="I am listening.", playback=receipt, close=True)
+        context = [{"role": "assistant", "text": "I am listening.", "playback": "drained"}]
+        assert json.loads(route.history()) == context
+        assert await route.project_dialogue() == 2
+        assert json.loads(route.history()) == context
+        before = local_history(owner, ref)
+        assert [row["display_metadata"]["native_playback"]["kind"] for row in before] == ["progress", "direct"]
+        replay = owner.db.get_messages_as_conversation(ref.session_id, repair_alternation=True)
+        assert [(item["role"], item["content"]) for item in replay] == [("assistant", "I am listening.")]
+        assert local_history(owner, ref) == before
+    finally:
+        owner.db.close()
+
+
+@pytest.mark.asyncio
 async def test_reconnect_during_pending_chat_retires_only_unfinished_playback(tmp_path, monkeypatch):
     import json
     from gateway.native_duplex.playback import Playback

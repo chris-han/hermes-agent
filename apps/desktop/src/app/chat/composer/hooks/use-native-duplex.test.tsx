@@ -40,9 +40,12 @@ class Wire {
   }
   ready() {
     this.onopen?.()
+    this.status('ready')
+  }
+  status(reason: 'ready' | 'busy') {
     this.message({
       type: 'voice.status', modelAvailability: 'available', instance: 'abc', language: 'zh', model: 'test', preference: 'follow-ui',
-      ready: true, reason: 'ready', inputHz: 16000, outputHz: 48000
+      ready: reason === 'ready', reason, inputHz: 16000, outputHz: 48000
     })
   }
 }
@@ -405,6 +408,49 @@ describe('native voice on the current Composer', () => {
     expect(audio.close).toHaveBeenCalledOnce()
     expect(second.close).not.toHaveBeenCalled()
     expect(result.current.view).toMatchObject({ active: true, capturing: true })
+  })
+
+  it('accepts a restart during lease release and ignores the old End acknowledgement during capture', async () => {
+    const { result } = nativeDesktop()
+    await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+    const [first] = sockets
+    await act(async () => {
+      first.ready()
+      result.current.start()
+      first.message({ type: 'voice.started', language: 'zh' })
+    })
+    act(() => result.current.end())
+    expect(audio.close).toHaveBeenCalledOnce()
+    expect(result.current.canStart).toBe(true)
+    await act(async () => { await vi.advanceTimersByTimeAsync(205) })
+    const second = sockets[1]
+    act(() => {
+      second.onopen?.()
+      second.status('busy')
+    })
+    expect(result.current.canStart).toBe(true)
+    act(() => { expect(result.current.start()).toBe(true) })
+    expect(second.sent.map(msg => msg.type)).toEqual(['voice.watch'])
+    act(() => second.status('ready'))
+    expect(second.sent.map(msg => msg.type)).toEqual(['voice.watch', 'voice.start'])
+    await act(async () => second.message({ type: 'voice.started', language: 'zh' }))
+    act(() => first.message({ type: 'voice.ended', reason: 'user', transcriptionState: 'queued' }))
+    expect(result.current.view).toMatchObject({ active: true, capturing: true, phase: 'listening' })
+    expect(audio.open).toHaveBeenCalledTimes(2)
+    expect(audio.close).toHaveBeenCalledOnce()
+  })
+
+  it('does not queue a Start on a busy device without a local End', async () => {
+    const { result } = nativeDesktop()
+    await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+    act(() => {
+      sockets[0].onopen?.()
+      sockets[0].status('busy')
+    })
+    expect(result.current.canStart).toBe(false)
+    act(() => { expect(result.current.start()).toBe(false) })
+    act(() => sockets[0].status('ready'))
+    expect(sockets[0].sent.map(msg => msg.type)).toEqual(['voice.watch'])
   })
 
   it('refuses an old session Start callback after another Chat becomes ready', async () => {

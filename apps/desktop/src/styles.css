@@ -2011,7 +2011,8 @@ body.guest-pointer-lock :is(webview, iframe) {
   border-color: transparent;
 }
 
-[data-slot='aui_assistant-message-root'][data-agent-response] {
+[data-slot='aui_assistant-message-root'][data-agent-response],
+[data-slot='native-voice-speaking'][data-voice-reply]:not([data-voice-linked]) {
   position: relative;
   min-height: 28px;
   max-width: 85%;
@@ -2035,7 +2036,8 @@ body.guest-pointer-lock :is(webview, iframe) {
     max-width: 86%;
   }
 
-  [data-slot='aui_assistant-message-root'][data-agent-response] {
+  [data-slot='aui_assistant-message-root'][data-agent-response],
+  [data-slot='native-voice-speaking'][data-voice-reply]:not([data-voice-linked]) {
     max-width: 96%;
   }
 }

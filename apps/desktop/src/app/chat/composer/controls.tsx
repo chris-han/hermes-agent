@@ -122,7 +122,11 @@ export function ComposerControls({
   // A waiting card takes the draft as its answer through Send, whatever the busy action.
   const sendLabel = composerSendLabel(busy && !cardWaiting, busyAction, c)
 
-  const useMic = voiceStatus !== 'idle' || (!busy && !hasComposerPayload)
+  // Ending Live does not cancel an admitted Chat task. Restore the microphone
+  // at its usual position and leave the independent Chat Stop beside it.
+  const restart = showStop && conversation.native?.afterEnd && conversation.inputMode === 'conversation'
+    && voiceStatus === 'idle'
+  const useMic = voiceStatus !== 'idle' || (!busy && !hasComposerPayload) || Boolean(restart)
 
   const { useConversation, voiceEnabled, unavailableReason } = microphoneAction(
     conversation, locale, useMic, voiceStatus, state.voice.enabled, disabled, saving
@@ -175,6 +179,7 @@ export function ComposerControls({
         disabled={disabled}
         onVoice={useConversation ? conversation.onStart : onDictate}
         sendLabel={sendLabel}
+        separateStop={restart}
         showStop={showStop}
         unavailableReason={unavailableReason}
         useMic={useMic}
@@ -337,11 +342,11 @@ function ConversationPill({
     return (
       <div className="ml-auto flex min-w-0 shrink items-center gap-(--composer-control-gap)">
         <ComposerActivity
-          backdrop={native.capturing && !muted ? <VoiceLevelWaveform backdrop level={native.level} /> : undefined}
+          backdrop={native.capturing && !muted ? <NativeMeter meter={native.meter} /> : undefined}
           label={label}
           preparing={!native.capturing}
           thinking={native.capturing && status === 'thinking'}
-          timer={native.capturing ? <VoiceElapsedText seconds={native.elapsedSeconds} /> : undefined}
+          timer={native.capturing ? <NativeMeter meter={native.meter} timer /> : undefined}
           voice
         />
         {native.capturing ? muteControl : <span aria-hidden className="size-(--composer-control-size) shrink-0" />}
@@ -400,6 +405,12 @@ function ConversationPill({
       {statusLabel}
     </div>
   )
+}
+
+function NativeMeter({ meter, timer }: { meter: NativeView['meter']; timer?: boolean }) {
+  const { elapsedSeconds, level } = useStore(meter)
+
+  return timer ? <VoiceElapsedText seconds={elapsedSeconds} /> : <VoiceLevelWaveform backdrop level={level} />
 }
 
 function ConversationIndicator({
@@ -475,7 +486,8 @@ function WakeWordButton({ disabled, pausedForVoice = false }: { disabled: boolea
 }
 
 export function ComposerPrimaryAction({
-  canSubmit, conversation = false, disabled, onVoice, onSend, sendLabel, showStop = false, stopTooltip, useMic, voiceEnabled, voiceStatus, unavailableReason
+  canSubmit, conversation = false, disabled, onVoice, onSend, sendLabel, separateStop, showStop = false,
+  stopTooltip, useMic, voiceEnabled, voiceStatus, unavailableReason
 }: {
   canSubmit: boolean
   disabled: boolean
@@ -483,6 +495,7 @@ export function ComposerPrimaryAction({
   onVoice?: () => void
   onSend?: () => void
   sendLabel: string
+  separateStop?: boolean
   showStop?: boolean
   stopTooltip?: string
   useMic: boolean
@@ -493,44 +506,49 @@ export function ComposerPrimaryAction({
   const { t } = useI18n()
   const c = t.composer
 
+  const chatAction = (
+    <Tip
+      label={
+        showStop ? (
+          stopTooltip ?? <TipKeybindLabel actionId="composer.send" text={c.stop} />
+        ) : (
+          <TipKeybindLabel actionId="composer.send" text={sendLabel} />
+        )
+      }
+      placement="control"
+    >
+      <Button
+        aria-label={showStop ? c.stop : sendLabel}
+        className={separateStop ? GHOST_ICON_BTN : PRIMARY_ICON_BTN}
+        data-shape="round"
+        data-tour="chat-composer-send"
+        disabled={disabled || !canSubmit}
+        onClick={onSend ?? (() => recordAction(showStop ? 'composer.cancel' : 'composer.send', 'click'))}
+        type={onSend ? 'button' : 'submit'}
+      >
+        {showStop ? (
+          <span className="block size-2.5 rounded-[0.1875rem] bg-current" />
+        ) : (
+          <Codicon name="arrow-up" size="0.875rem" />
+        )}
+      </Button>
+    </Tip>
+  )
+
   return (
-    <span className="contents" data-slot="composer-primary-action">
-      {useMic ? (
-        <MicrophoneButton
-          conversation={conversation}
-          disabled={disabled || !voiceEnabled || !onVoice}
-          onPress={onVoice}
-          unavailableReason={unavailableReason}
-          voiceStatus={voiceStatus}
-        />
-      ) : (
-        <Tip
-          label={
-            showStop ? (
-              stopTooltip ?? <TipKeybindLabel actionId="composer.send" text={c.stop} />
-            ) : (
-              <TipKeybindLabel actionId="composer.send" text={sendLabel} />
-            )
-          }
-          placement="control"
-        >
-          <Button
-            aria-label={showStop ? c.stop : sendLabel}
-            className={PRIMARY_ICON_BTN}
-            data-shape="round"
-            data-tour="chat-composer-send"
-            disabled={disabled || !canSubmit}
-            onClick={onSend ?? (() => recordAction(showStop ? 'composer.cancel' : 'composer.send', 'click'))}
-            type={onSend ? 'button' : 'submit'}
-          >
-            {showStop ? (
-              <span className="block size-2.5 rounded-[0.1875rem] bg-current" />
-            ) : (
-              <Codicon name="arrow-up" size="0.875rem" />
-            )}
-          </Button>
-        </Tip>
-      )}
-    </span>
+    <>
+      {separateStop && chatAction}
+      <span className="contents" data-slot="composer-primary-action">
+        {useMic ? (
+          <MicrophoneButton
+            conversation={conversation}
+            disabled={disabled || !voiceEnabled || !onVoice}
+            onPress={onVoice}
+            unavailableReason={unavailableReason}
+            voiceStatus={voiceStatus}
+          />
+        ) : chatAction}
+      </span>
+    </>
   )
 }

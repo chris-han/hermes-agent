@@ -28,6 +28,7 @@ export class DesktopAudio implements DuplexAudio {
   private output?: AudioContext
   private source?: MediaStreamAudioSourceNode
   private tap?: AudioWorkletNode
+  private cancelStart?: () => void
   private resumeAt = 0
   private frames = 0
   private maxLag = 0
@@ -49,10 +50,27 @@ export class DesktopAudio implements DuplexAudio {
   private closed = false
 
   async open(frame: (pcm: Float32Array) => void, lost: (reason?: 'microphone' | 'overload') => void) {
-    if (this.closed || this.mic) { throw new Error('Microphone already used') }
+    if (this.closed || this.input) { throw new Error('Microphone already used') }
     const access = await window.hermesDesktop?.requestMicrophoneAccess?.()
 
-    if (access === false || this.closed) { throw new Error('Microphone unavailable') }
+    if (access === false || this.closed || this.input) { throw new Error('Microphone unavailable') }
+
+    const input = new AudioContext({ sampleRate: 16000, latencyHint: 'interactive' })
+    this.input = input
+    const output = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' })
+    this.output = output
+
+    if (input.sampleRate !== 16000 || output.sampleRate !== 48000) {
+      throw new Error('Unsupported PCM rate')
+    }
+
+    // Installing the worklet mid-render can skip its first audio quantum.
+    await input.suspend()
+
+    if (this.closed) { return }
+    await input.audioWorklet.addModule(inputModule)
+
+    if (this.closed) { return }
 
     const mic = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
@@ -66,21 +84,6 @@ export class DesktopAudio implements DuplexAudio {
     this.mic = mic
     const track = mic.getAudioTracks()[0]
     track.onended = track.onmute = () => lost('microphone')
-    const input = new AudioContext({ sampleRate: 16000, latencyHint: 'interactive' })
-    this.input = input
-    const output = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' })
-    this.output = output
-
-    if (input.sampleRate !== 16000 || output.sampleRate !== 48000) {
-      throw new Error('Unsupported PCM rate')
-    }
-
-    await input.audioWorklet.addModule(inputModule)
-
-    if (this.closed) { return }
-    await Promise.all([input.resume(), output.resume()])
-
-    if (this.closed) { return }
     this.source = input.createMediaStreamSource(mic)
 
     const tap = new AudioWorkletNode(input, 'hermes-native-input', {
@@ -88,6 +91,46 @@ export class DesktopAudio implements DuplexAudio {
     })
 
     this.tap = tap
+    await this.startClock(input, output, tap)
+
+    if (this.closed) { return }
+
+    if (input.state !== 'running' || output.state !== 'running') { throw new Error('Inactive audio clock') }
+
+    this.listen(tap, input, mic, frame, lost)
+    this.source.connect(tap)
+
+    input.onstatechange = output.onstatechange = () => {
+      if (!this.closed && (input.state !== 'running' || output.state !== 'running')) { lost() }
+    }
+  }
+
+  private async startClock(input: AudioContext, output: AudioContext, tap: AudioWorkletNode) {
+    // Pull the silent output first. A resumed context alone does not mean
+    // that the rendering thread has advanced. No microphone PCM enters yet.
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    const ready = new Promise<void>((resolve, reject) => {
+      const fail = () => reject(new Error('Input clock unavailable'))
+      this.cancelStart = resolve
+      tap.onprocessorerror = tap.port.onmessageerror = fail
+      tap.port.onmessage = event => event.data === 'ready' ? resolve() : fail()
+      timer = setTimeout(fail, 2000)
+    })
+
+    try {
+      tap.connect(input.destination)
+      await Promise.all([ready, input.resume(), output.resume()])
+    } finally {
+      clearTimeout(timer)
+      this.cancelStart = undefined
+    }
+  }
+
+  private listen(
+    tap: AudioWorkletNode, input: AudioContext, mic: MediaStream,
+    frame: (pcm: Float32Array) => void, lost: (reason?: 'microphone' | 'overload') => void
+  ) {
     let next: number | undefined
     let failed = false
 
@@ -138,14 +181,6 @@ export class DesktopAudio implements DuplexAudio {
 
       frame(samples)
     }
-
-    this.source.connect(tap)
-    // The worklet never writes its output. Pull it through a silent channel.
-    tap.connect(input.destination)
-
-    input.onstatechange = output.onstatechange = () => {
-      if (!this.closed && (input.state !== 'running' || output.state !== 'running')) { lost() }
-    }
   }
 
   mute(value: boolean) {
@@ -164,6 +199,7 @@ export class DesktopAudio implements DuplexAudio {
 
     if (initial) {
       initial.blocks.push(pcm)
+
       if (pcm.length === 6400 && initial.blocks.length < 3) { return }
       this.initial = undefined
       this.schedule(ctx, initial.blocks, initial.lead)
@@ -332,6 +368,7 @@ export class DesktopAudio implements DuplexAudio {
   close() {
     if (this.closed) { return }
     this.closed = true
+    this.cancelStart?.()
     this.stop()
 
     if (this.tap) {

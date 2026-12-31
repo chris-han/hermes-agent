@@ -143,6 +143,7 @@ function nativeActivity(view: ReturnType<typeof useComposerVoice>['native']['vie
   const speaking = view?.active === true && view.phase === 'speaking'
 
   return {
+    nativeAssistantRow: speaking ? view.assistantRowId : undefined,
     nativeAssistantPreparing: speaking && view.playbackConfirmed !== true,
     nativeAssistantSpeaking: speaking && view.playbackConfirmed === true,
     nativeTranscriptPending: view?.transcriptionState === 'pending'

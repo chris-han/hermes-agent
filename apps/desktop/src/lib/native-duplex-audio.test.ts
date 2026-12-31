@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DesktopAudio } from './native-duplex-audio'
 import { playbackLead } from './native-duplex-contract'
 
-function rig() {
+function rig(signalReady = true) {
   const node = () => ({ connect: vi.fn(), disconnect: vi.fn() })
   const track = { enabled: true, onended: null, stop: vi.fn() }
   const mic = { getAudioTracks: () => [track], getTracks: () => [track] }
@@ -38,7 +38,10 @@ function rig() {
     audioWorklet = { addModule }
     destination = node()
     sampleRate: number
-    resume = vi.fn().mockResolvedValue(undefined)
+    suspend = vi.fn().mockResolvedValue(undefined)
+    resume = vi.fn(async () => {
+      if (this.sampleRate === 16000 && signalReady) { port.onmessage?.({ data: 'ready' }) }
+    })
     close = vi.fn().mockResolvedValue(undefined)
     createMediaStreamSource = vi.fn(() => source)
     createBuffer = (_channels: number, size: number) => buffer(size)
@@ -64,7 +67,7 @@ function rig() {
     port.onmessage?.({ data: { position, samples: new Float32Array(1280).fill(.125) } })
   }
 
-  return { access, getUserMedia, track, collect, audio, lost, addModule, source, feed, contexts, port, logLine, starts }
+  return { access, getUserMedia, track, collect, audio, lost, addModule, source, tap, feed, contexts, port, logLine, starts }
 }
 
 afterEach(() => {
@@ -74,6 +77,78 @@ afterEach(() => {
 })
 
 describe('one native duplex input clock', () => {
+  it('connects the microphone only after the silent worklet reports its own advancing clock', async () => {
+    const r = rig(false)
+    const opening = r.audio.open(r.collect, r.lost)
+    await vi.waitFor(() => expect(r.tap.connect).toHaveBeenCalledOnce())
+    const [input, output] = r.contexts
+    expect(r.access).toHaveBeenCalledBefore(input.suspend)
+    expect(input.suspend).toHaveBeenCalledBefore(r.addModule)
+    expect(r.addModule).toHaveBeenCalledBefore(r.getUserMedia)
+    expect(r.tap.connect).toHaveBeenCalledWith(input.destination)
+    expect(r.tap.connect).toHaveBeenCalledBefore(input.resume)
+    expect(output.resume).toHaveBeenCalledOnce()
+    expect(r.source.connect).not.toHaveBeenCalled()
+    r.port.onmessage?.({ data: 'ready' })
+    await opening
+    expect(r.source.connect).toHaveBeenCalledWith(r.tap)
+    expect(r.collect).not.toHaveBeenCalled()
+    expect(r.lost).not.toHaveBeenCalled()
+    r.feed(1408)
+    expect(r.collect).toHaveBeenCalledOnce()
+    r.audio.close()
+  })
+
+  it('releases the device and never connects it after End during clock startup', async () => {
+    const r = rig(false)
+    const opening = r.audio.open(r.collect, r.lost)
+    await vi.waitFor(() => expect(r.tap.connect).toHaveBeenCalledOnce())
+    const late = r.port.onmessage
+    r.audio.close()
+    await opening
+    late?.({ data: 'ready' })
+    expect(r.source.connect).not.toHaveBeenCalled()
+    expect(r.track.stop).toHaveBeenCalledOnce()
+    expect(r.lost).not.toHaveBeenCalled()
+  })
+
+  it('fails closed on unexpected input before readiness', async () => {
+    const r = rig(false)
+    const opening = r.audio.open(r.collect, r.lost)
+    await vi.waitFor(() => expect(r.tap.connect).toHaveBeenCalledOnce())
+    r.feed(0)
+    await expect(opening).rejects.toThrow()
+    expect(r.source.connect).not.toHaveBeenCalled()
+    expect(r.collect).not.toHaveBeenCalled()
+    r.audio.close()
+  })
+
+  it('stops startup if the rendering thread never signals readiness', async () => {
+    vi.useFakeTimers()
+    const r = rig(false)
+    const opening = r.audio.open(r.collect, r.lost)
+    const failed = expect(opening).rejects.toThrow('Input clock unavailable')
+    await vi.advanceTimersByTimeAsync(2100)
+    await failed
+    expect(r.source.connect).not.toHaveBeenCalled()
+    r.audio.close()
+    expect(r.track.stop).toHaveBeenCalledOnce()
+  })
+
+  it('does not acquire the microphone if End interrupts worklet loading', async () => {
+    const r = rig()
+    let finish!: () => void
+    r.addModule.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+    const opening = r.audio.open(r.collect, r.lost)
+    await vi.waitFor(() => expect(r.addModule).toHaveBeenCalledOnce())
+    r.audio.close()
+    finish()
+    await opening
+    expect(r.getUserMedia).not.toHaveBeenCalled()
+    expect(r.contexts[0].resume).not.toHaveBeenCalled()
+    expect(r.contexts[0].close).toHaveBeenCalledOnce()
+  })
+
   it('schedules three accelerated blocks together and drops unpresented ones on a cut', async () => {
     const r = rig()
     await r.audio.open(r.collect, r.lost)

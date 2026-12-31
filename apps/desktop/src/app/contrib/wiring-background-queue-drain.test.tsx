@@ -135,7 +135,7 @@ vi.mock('@/store/wake-word', async importActual => ({
 vi.mock('./panes', async () => {
   const { atom } = await import('nanostores')
 
-  return { $restartPreviewServer: atom(null), useTitlebarToolContributions: () => [] }
+  return { $restartPreviewServer: atom(null), FilesPane: () => null, useTitlebarToolContributions: () => [] }
 })
 vi.mock('../shell/hooks/use-window-controls-overlay-width', () => ({ useWindowControlsOverlayWidth: () => 0 }))
 

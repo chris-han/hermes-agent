@@ -151,18 +151,27 @@ export function useNativeDuplex(
     let timer: ReturnType<typeof setTimeout>
     const ending = new Set<LocalVoice>()
     let transcriptionState: NativeView['transcriptionState']
+    let afterEnd = false
 
-    const changed = (view: NativeView) => {
+    const changed = (observedView: NativeView) => {
       if (disposed) { return }
 
+      // A second authenticated watcher can arrive before this Chat's End
+      // releases its lease. Keep only the explicit, cancellable gesture. A
+      // fresh ready status is still required before sending Start or opening audio.
+      const view = afterEnd && ending.size && observedView.reason === 'busy'
+        ? { ...observedView, reason: 'starting' as const } : observedView
       if (!view.ready && view.reason !== 'starting') { cancel(view.reason) }
 
       if (view.ready) { delay = 1000 }
 
-      if (view.active) { warning = undefined }
+      if (view.active) {
+        warning = undefined
+        afterEnd = false
+      }
 
       if (view.reason === 'microphone' || view.reason === 'overload') { warning = view.reason }
-      const nextView = { ...view, transcriptionState }
+      const nextView = { ...view, afterEnd, transcriptionState }
       const next = { key, view: warning && view.ready ? { ...nextView, warning } : nextView }
       latestObserved.current = next
       setObserved(next)
@@ -172,7 +181,8 @@ export function useNativeDuplex(
       if (disposed) { return }
 
       const live = new LocalVoice({
-        changed, profile, session, locale, beforeMicOpen: () => release.current(),
+        changed: view => { if (owner.current === live) { changed(view) } },
+        profile, session, locale, beforeMicOpen: () => release.current(),
         audio: () => new DesktopAudio(),
         dial: async () => {
           const fresh = await resolveSiblingWsUrl({ connectionId, profile }, '/api/ws', { native: endpoint })
@@ -183,10 +193,13 @@ export function useNativeDuplex(
           return new WebSocket(url, protocols)
         },
         finalized: state => {
-          ending.delete(live)
-          if (disposed) { return }
+          if (disposed || !ending.delete(live)) { return }
           transcriptionState = ending.size ? 'pending' : state
-          changed(latestObserved.current?.view ?? inactive('starting'))
+          const current = latestObserved.current
+          if (current?.key !== key) { return }
+          const next = { key, view: { ...current.view, transcriptionState } }
+          latestObserved.current = next
+          setObserved(next)
         },
         disconnected: reason => {
           if (disposed || owner.current !== live) { return }
@@ -207,13 +220,14 @@ export function useNativeDuplex(
 
     stop.current = () => {
       const previous = owner.current
+      owner.current = null
+      afterEnd = true
       if (previous?.end()) {
         ending.add(previous)
         transcriptionState = 'pending'
       } else {
         previous?.close()
       }
-      owner.current = null
       clearTimeout(timer)
       changed(inactive('starting'))
       timer = setTimeout(observe, 200)
@@ -336,6 +350,6 @@ export function useNativeDuplex(
     view, selected: scope.selected, pending: scope.pending, local: Boolean(endpoint), canAttach, canStart,
     inputMode: scope.status?.inputMode,
     end, start, stopTurn, toggleMute, review, status: view?.phase ?? 'idle',
-    muted: view?.muted ?? false, level: view?.level ?? 0
+    muted: view?.muted ?? false, level: 0 // Non-native indicator only. The native pill owns its meter.
   }
 }

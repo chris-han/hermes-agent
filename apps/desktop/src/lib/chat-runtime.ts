@@ -422,6 +422,12 @@ export function messageCreatedAt(message: Pick<ChatMessage, 'timestamp'>, nowMs 
     : new Date(nowMs)
 }
 
+function finalAssistantRow(message: ChatMessage) {
+  const turn = message.persistedTurn
+
+  return turn?.complete && turn.final_assistant_row_id ? { finalAssistantRow: turn.final_assistant_row_id } : {}
+}
+
 export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
   const role =
     message.role === 'user' || message.role === 'assistant' || message.role === 'system' ? message.role : 'assistant'
@@ -489,6 +495,7 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
         ...(message.botAuthor ? { botAuthor: message.botAuthor } : {}),
         ...(message.interim ? { interim: true } : {}),
         ...(message.interrupted ? { interrupted: true } : {}),
+        ...finalAssistantRow(message),
         ...timelineMeta,
         ...(message.completedAt !== undefined ? { timelineCompletedAt: message.completedAt } : {}),
         ...(message.durationS !== undefined ? { durationS: message.durationS } : {}),

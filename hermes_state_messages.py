@@ -21,6 +21,7 @@ from hermes_state_common import (
     _COMPRESSION_LOCK_ROW_SQL, _ENDED_ROW_SQL, _RESET_END_REASONS, _RESET_END_REASONS_SQL, _ended_by_compression,
     _json_or, _legacy_reset_child_sql, _placeholders, _sql_json_extract)
 from hermes_state_message_cleanup import SessionMessageCleanupMixin
+from hermes_state_message_projection import project_conversation_row
 from hermes_state_identity import (
     _absorbed_uids_json, _restore_identity_columns, _stable_tool_key, _tool_call_uid_map, _tool_call_uid_or_none, _tool_call_uids_json)
 
@@ -1658,16 +1659,10 @@ class SessionMessagesMixin(SessionMessageCleanupMixin):
             # through a flush as ``conversation_history=`` — any identity-losing handoff (compression's
             # durable-snapshot adoption, incremental persists with no history arg) would otherwise re-append
             # the ENTIRE transcript on flush.
-            if include_row_ids and row["id"] is not None:
-                msg["_row_id"] = row["id"]
-            # The durable identity is part of the message, like ``timestamp``: restored on EVERY projection
-            # (ACP, gateway, CLI, TUI, compression adoption), never opt-in like ``_row_id``.
-            _restore_identity_columns(row, msg)
-            msg.update((col, row[col]) for col in ("api_content", "display_kind") if row[col])
-            if row["display_metadata"] and (decoded := self._decode_display_metadata(row["display_metadata"])) is not None:
-                msg["display_metadata"] = decoded
-            if include_summary_markers and row["_compressed_summary"]:
-                msg["_compressed_summary"] = True
+            metadata = self._decode_display_metadata(row["display_metadata"]) if row["display_metadata"] else None
+            if not project_conversation_row(row, msg, metadata, repair_alternation=repair_alternation,
+                                            include_row_ids=include_row_ids, include_summary_markers=include_summary_markers):
+                continue
             msg.update(
                 (col, row[col]) for col in ("timestamp", "tool_call_id", "tool_name", "effect_disposition") if row[col])
             if row["tool_calls"]:

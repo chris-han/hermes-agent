@@ -48,6 +48,22 @@ class Turn:
     admission: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class ReleasedAnswer:
+    """A released answer can share the durable assistant row's presentation."""
+    assistant_row_id: int | None = None
+
+    @classmethod
+    def from_turn(cls, persisted):
+        if isinstance(persisted, dict) and persisted.get("complete") is True:
+            row = persisted.get("final_assistant_row_id")
+            rows = persisted.get("row_ids")
+            if (type(row) is int and row > 0 and isinstance(rows, list)
+                    and any(type(value) is int and value == row for value in rows)):
+                return cls(row)
+        return cls()
+
+
 class Chat:
     """Bound by the same authenticated native transport as the attached Desktop."""
 
@@ -111,6 +127,7 @@ class Chat:
 
     def history(self):
         from gateway.session_local_recovery import local_history
+        from hermes_state_message_projection import native_playback_progress
 
         self.verify()
         # Only actual dialogue is scene context. Never insert tool frames or
@@ -127,6 +144,8 @@ class Chat:
             entry = {"role": role, "text": words}
             playback = (row.get("display_metadata") or {}).get("native_playback")
             if role == "assistant" and playback:
+                if not row.get("display_kind") and not row.get("tool_calls") and native_playback_progress(playback):
+                    continue
                 entry["playback"] = playback["state"]
             recent.append(entry)
         # A local pair can be staged while the same session's canonical task
@@ -136,6 +155,8 @@ class Chat:
                 if pending.get(role):
                     entry = {"role": role, "text": pending[role]}
                     if role == "assistant" and pending.get("playback"):
+                        if native_playback_progress(pending["playback"]):
+                            continue
                         entry["playback"] = pending["playback"]["state"]
                     recent.append(entry)
         # A Chat answer stays in its canonical message. A device observation
@@ -386,12 +407,15 @@ class Chat:
         return (self._prepared is prepared and handle.execution_generation == prepared[1]
                 and self.epoch == turn.epoch and self.active())
 
-    async def release_answer(self, turn):
+    async def release_answer(self, turn) -> ReleasedAnswer | None:
         """Consume the exact prepared result only at the start of its generation."""
         current = await self.answer_current(turn)
         if self._prepared and self._prepared[0] is turn:
+            answer = self._prepared[2]
             self._prepared = None
-        return current
+            if current:
+                return answer
+        return None
 
     async def answer(self, turn):
         """Read the authoritative result and current generation at playback time."""
@@ -427,7 +451,8 @@ class Chat:
             return None
         try:
             words = trusted_text(result.get("final_response"))
-            self._prepared = (turn, receipt.execution_generation)
+            presentation = ReleasedAnswer.from_turn(result.get("persisted_turn"))
+            self._prepared = (turn, receipt.execution_generation, presentation)
             return words
         except ValueError:
             # Full content remains accessible in Chat. Never crop an answer.

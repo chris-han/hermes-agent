@@ -464,12 +464,14 @@ class VoiceStream:
 
     async def _begin_reply(self, result):
         preparation = 0
+        identity = {}
         if "result_origin" in result:
             if not self.terminal or result["result_origin"] != self.terminal[0]:
                 raise ValueError("unbound native terminal playback")
             origin, received, turn = self.terminal
             self.terminal = None
-            if not await self.chat.release_answer(turn):
+            released = await self.chat.release_answer(turn)
+            if not released:
                 # The worker allocated a generation while waiting for an ACK
                 # to drain. Retire it on both ends without releasing any PCM.
                 await self.service.call(self.client, "abort")
@@ -481,6 +483,8 @@ class VoiceStream:
                 return False
             preparation = (perf_counter_ns() - received) // 1000
             kind = "result"
+            if released.assistant_row_id is not None:
+                identity["assistantRowId"] = released.assistant_row_id
             self._stage_history(close=True)
         else:
             origin = self.history_origin
@@ -489,7 +493,8 @@ class VoiceStream:
             kinds = {event["kind"] for event in result.get("interaction", ())}
             kind = "progress" if kinds & {"tool_started", "delegate_proposal"} else "direct"
         self.playback = Playback(origin, self.generation, kind)
-        await self.event("reply", generation=self.generation, origin=origin, replyKind=kind, preparationUs=preparation)
+        await self.event("reply", generation=self.generation, origin=origin, replyKind=kind, preparationUs=preparation,
+                         **identity)
         return True
 
     async def _progress(self):
