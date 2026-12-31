@@ -5,6 +5,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -15,6 +16,7 @@ import { useTourMarker } from '@/app/chat/tour-marker'
 import type { GatewayRequester } from '@/app/contrib/types'
 import { useHudComposerDrag } from '@/app/hud/composer-drag'
 import { useBusyInputMode } from '@/app/session/hooks/use-busy-input-mode'
+import { LiveSettingsContext } from '@/app/settings/live-settings-context'
 import { LiveSettingsLink } from '@/app/settings/live-settings-link'
 import { ComposerApprovalMode } from '@/app/shell/approval-mode-menu'
 import { ComposerActivityAnchor } from '@/components/chat/composer-activity'
@@ -1169,6 +1171,7 @@ export function ChatBar({
   })
 
   const { dictate, endConversation, handleToggleAutoSpeak, native, voiceActivityState, voiceConversationActive, voiceStatus } = voice
+  const liveSettings = useContext(LiveSettingsContext)
 
   // Keep the typed-stop interceptor (see onSubmit above) in sync with the
   // live conversation state. Render-time ref assignment, same pattern as
@@ -1611,7 +1614,8 @@ export function ChatBar({
                   {scope.target === 'main' && (
                     <div className="flex min-w-0 flex-wrap items-center gap-1 empty:hidden">
                       {native.view?.capturing && <LiveSettingsLink end={native.end} offer={native.view.presentation} />}
-                      <ControlHelp active={!!native.view?.capturing} key={sessionId} offer={native.view?.presentation} />
+                      <ControlHelp active={!!native.view?.capturing} key={sessionId} offer={native.view?.presentation}
+                        surface={liveSettings?.surface} />
                     </div>
                   )}
                   {queueEdit && editingQueuedPrompt && <QueuedEditBanner onExit={exitQueuedEdit} />}

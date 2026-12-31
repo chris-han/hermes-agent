@@ -88,7 +88,11 @@ beforeEach(() => {
 describe('Live voice controls', () => {
   it('reads the catalog again when the covered call ends without attributing its old lease to another session', async () => {
     const chat = { pathname: '/demo', hash: '', search: '', key: '1', state: null, unstable_mask: undefined }
-    const context = { active: { chat, end: vi.fn() }, destination: '/settings', release: vi.fn(), open: vi.fn() }
+
+    const context = {
+      active: { id: 'test', chat, end: vi.fn() }, destination: '/settings', release: vi.fn(), open: vi.fn(),
+      setSlot: vi.fn(), surface: undefined
+    }
 
     const show = (active?: typeof context.active) => (
       <LiveSettingsContext.Provider value={{ ...context, active }}>

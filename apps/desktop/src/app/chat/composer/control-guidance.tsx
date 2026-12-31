@@ -105,9 +105,9 @@ export function ControlGuidance({ host, interrupt, suggest }: Props) {
 
     running.current = presentStep(selected, mode, actor, trusted, {
       ...host,
-      report(event) {
+      report(event, review) {
         setStep(event)
-        host.report(event)
+        host.report(event, review)
 
         if (event.event === 'CANCELLED_BEFORE_DISPATCH' || event.event === 'EFFECT_UNKNOWN') { interrupt?.() }
       }

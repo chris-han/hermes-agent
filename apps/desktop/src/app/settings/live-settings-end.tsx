@@ -7,14 +7,18 @@ import { LiveSettingsContext } from './live-settings-context'
 
 /** End stays available while the Settings bundle loads and in its breadcrumb. */
 export function LiveSettingsEnd({ loading = false }: { loading?: boolean }) {
-  const call = useContext(LiveSettingsContext)?.active
+  const navigation = useContext(LiveSettingsContext)
+  const call = navigation?.active
   const { t } = useI18n()
 
   if (!call) { return null }
 
   const end = (
-    <Button aria-label={t.composer.endConversation} data-live-call-controls=""
-      onClick={call.end} size="sm" type="button" variant="outline">{t.composer.endConversation}</Button>
+    <>
+      <span className="min-w-0 empty:hidden" ref={navigation.setSlot} />
+      <Button aria-label={t.composer.endConversation} data-live-call-controls=""
+        onClick={call.end} size="sm" type="button" variant="outline">{t.composer.endConversation}</Button>
+    </>
   )
 
   if (!loading) { return end }

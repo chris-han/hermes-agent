@@ -12,7 +12,7 @@ import { settingsSearchTargetQuery } from './settings-search'
 export const liveSettingsPath = SETTINGS_ROUTE + '?' + settingsSearchTargetQuery({ view: 'config:voice', subpage: 'live' })
 
 type End = () => void
-interface Call { chat: Location; end: End }
+interface Call { id: string; chat: Location; end: End }
 
 /** Keep only the originating Chat mounted under this particular Settings overlay.
  * Direct routes, other overlays and browser history cannot reconstruct a call. */
@@ -20,6 +20,7 @@ export function useLiveSettingsNavigation() {
   const location = useLocation()
   const navigate = useNavigate()
   const [call, setCall] = useState<Call>()
+  const [slot, setSlot] = useState<HTMLSpanElement | null>(null)
   const overlay = useRef<string | null>(null)
   const showing = location.pathname + location.search + location.hash === liveSettingsPath
   const active = showing && (!overlay.current || overlay.current === location.key) ? call : undefined
@@ -37,15 +38,16 @@ export function useLiveSettingsNavigation() {
   }, [])
 
   return useMemo(() => ({
-    active, release, destination: liveSettingsPath,
-    open(offer: Pick<HeardReply, 'scope' | 'signal'>, end: End) {
+    active, release, setSlot, destination: liveSettingsPath,
+    surface: active && slot ? { slot, id: active.id, key: location.key } : undefined,
+    open(offer: Pick<HeardReply, 'scope' | 'signal' | 'id'>, end: End) {
       if (call || offer.signal.aborted || routeSessionId(location.pathname) !== offer.scope.session) {
         throw new Error('Inactive Live source')
       }
 
       overlay.current = null
-      setCall({ chat: location, end })
+      setCall({ id: offer.id, chat: location, end })
       navigateToWorkspacePage(navigate, liveSettingsPath)
     }
-  }), [active, call, location, navigate, release])
+  }), [active, call, location, navigate, release, slot])
 }

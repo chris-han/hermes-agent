@@ -91,6 +91,21 @@ describe('one observed presentation', () => {
     expect(run).toHaveBeenCalledTimes(1)
   })
 
+  it('retains the admitted observation and expected effect for a read-only check after cancellation', () => {
+    const { target, start, host, controller, run } = scenario()
+    const receive = vi.spyOn(host, 'report')
+    start()
+    vi.advanceTimersByTime(1000)
+    controller.abort()
+
+    const [event, review] = receive.mock.calls.at(-1)!
+    expect(event.event).toBe('EFFECT_UNKNOWN')
+    expect(review?.target).toBe(target)
+    expect(review?.target.effect).toEqual({ id: target.id, value: 'open' })
+    expect(JSON.stringify(event)).not.toContain(target.help)
+    expect(run).toHaveBeenCalledOnce()
+  })
+
   it('times out to unknown for a successful handler with no independent witness', () => {
     const { events, run, start } = scenario()
     start()

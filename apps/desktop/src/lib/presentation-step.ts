@@ -22,6 +22,13 @@ export interface StepEvent {
   at: string
 }
 
+/** Local observation only. Never include the owner metadata in diagnostics. */
+export interface EffectReview {
+  target: Observation
+  seen?: string
+  arrival?: string
+}
+
 export interface StepHost {
   id: string
   signal: AbortSignal
@@ -29,7 +36,7 @@ export interface StepHost {
   claim(): boolean
   current(): boolean
   route(): { key: string; path: string }
-  report(event: StepEvent): void
+  report(event: StepEvent, review?: EffectReview): void
 }
 
 function painted(node: HTMLElement, cue: string) {
@@ -62,7 +69,7 @@ export function presentStep(target: Observation, mode: Mode, actor: Actor, trust
       id: host.id, event, seq: ++seq, mode, actor, target: id, revision, ref, operation,
       actual: actual?.id, actualRef: actual?.ref, actualRevision: actual?.revision, actualValue: actual?.value,
       now: performance.now(), at: new Date().toISOString()
-    })
+    }, event === 'EFFECT_UNKNOWN' ? { target, seen: witness?.ref, arrival: arrived } : undefined)
   }
 
   function clear() {

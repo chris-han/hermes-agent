@@ -20,7 +20,7 @@ it('uses the stable Live subpage without a consumed focus parameter replacing th
 
 function fixture(session = 'demo', asimov = true) {
   const owner = new AbortController()
-  const offer = { scope: { epoch: crypto.randomUUID(), profile: 'home', session }, signal: owner.signal }
+  const offer = { id: crypto.randomUUID(), scope: { epoch: crypto.randomUUID(), profile: 'home', session }, signal: owner.signal }
   const end = vi.fn()
   const closed = vi.fn()
 
@@ -50,6 +50,8 @@ function fixture(session = 'demo', asimov = true) {
           </Routes>
         </PaneLayout>
         {location.pathname === '/settings' && <LiveSettingsEnd loading />}
+        {live.surface && <output>{live.surface.id === offer.id && live.surface.key === location.key &&
+          live.surface.slot.isConnected ? 'Current call status' : 'Stale status'}</output>}
       </LiveSettingsContext.Provider>
       {location.pathname === '/settings' && <div>Live settings</div>}
     </>
@@ -94,6 +96,17 @@ it('keeps the current owner mounted during only its own guided overlay, exposing
   expect(ui.container.querySelector('[data-live-call-controls]')).toBeNull()
   expect(closed).toHaveBeenCalledOnce()
   ui.unmount()
+})
+
+it('offers a visible recovery slot only on the covered route of the originating request', () => {
+  const { click } = fixture()
+  click('Show')
+  expect(screen.getByText('Current call status')).toBeTruthy()
+  click('Back')
+  expect(screen.queryByText('Current call status')).toBeNull()
+  click('Forward')
+  expect(screen.queryByText('Current call status')).toBeNull()
+  expect(screen.queryByText('Stale status')).toBeNull()
 })
 
 it('does not reactivate a demonstration when navigating forward through history', () => {
