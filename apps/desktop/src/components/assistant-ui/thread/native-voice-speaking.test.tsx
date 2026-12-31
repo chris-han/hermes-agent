@@ -1,5 +1,5 @@
 import { cleanup, render, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ComposerActivityAnchor, ComposerActivityProvider } from '@/components/chat/composer-activity'
 
@@ -74,5 +74,59 @@ describe('native Canvas live identity', () => {
     expect(container.querySelector('[data-slot="native-voice-speaking"]')).not.toBeNull()
     expect(container.querySelector('[data-slot="aui_assistant-avatar"]')).toBeNull()
     expect(container.querySelector('[data-role="assistant"]')).toBeNull()
+  })
+  it('separates an earlier truthful preparation cue from the same substantive playback onset', () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+
+    const run = (earlyCue: boolean) => {
+      vi.setSystemTime(new Date(0))
+      const start = Date.now()
+      const { container, rerender, unmount } = render(<Harness active mounted={38} row={38} />)
+      const statuses = () => container.querySelectorAll('[data-slot="native-voice-speaking"]')
+      const rowCount = () => container.querySelectorAll('[data-slot="aui_assistant-message-root"]').length
+
+      try {
+        expect(statuses()).toHaveLength(0)
+        expect(rowCount()).toBe(1)
+        vi.advanceTimersByTime(1_200)
+
+        if (earlyCue) {
+          rerender(<Harness active mounted={38} preparing row={38} />)
+          expect(statuses()).toHaveLength(1)
+          expect(statuses()[0]?.textContent).toMatch(/preparing playback|准备播报/)
+          expect(statuses()[0]?.textContent).not.toMatch(/reply playing|回复播放中/)
+        } else {
+          expect(statuses()).toHaveLength(0)
+        }
+
+        const feedbackMs = statuses().length ? Date.now() - start : null
+        expect(rowCount()).toBe(1)
+
+        // Both isolated arms receive the exact same confirmed-playback event.
+        vi.advanceTimersByTime(1_800)
+        rerender(<Harness active mounted={38} row={38} speaking />)
+        expect(statuses()).toHaveLength(1)
+        expect(statuses()[0]?.textContent).toMatch(/reply playing|回复播放中/)
+        expect(statuses()[0]?.textContent).not.toMatch(/preparing playback|准备播报/)
+        expect(rowCount()).toBe(1)
+        const playbackMs = Date.now() - start
+
+        rerender(<Harness mounted={38} pending />)
+        expect(statuses()).toHaveLength(1)
+        expect(statuses()[0]?.hasAttribute('data-voice-reply')).toBe(false)
+        expect(rowCount()).toBe(1)
+
+        return { feedbackMs: feedbackMs ?? playbackMs, playbackMs }
+      } finally {
+        unmount()
+      }
+    }
+
+    try {
+      expect(run(false)).toEqual({ feedbackMs: 3_000, playbackMs: 3_000 })
+      expect(run(true)).toEqual({ feedbackMs: 1_200, playbackMs: 3_000 })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
