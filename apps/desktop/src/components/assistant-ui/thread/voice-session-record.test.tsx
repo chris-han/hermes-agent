@@ -5,7 +5,10 @@ import { recordCanonicalOwner } from '@/api/canonical-protocol'
 import { useVoiceSessionRecords } from '@/app/chat/use-voice-session-records'
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import type { HermesGateway } from '@/hermes'
+import { toChatMessages } from '@/lib/chat-messages'
+import { toRuntimeMessage } from '@/lib/chat-runtime'
 import type { VoiceSessionRecord } from '@/lib/voice-session-record'
+import type { SessionMessage } from '@/types/hermes'
 
 import { stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime } from '../test-utils'
 
@@ -97,6 +100,73 @@ const complete: VoiceSessionRecord = {
   ...queued, status: 'completed', provider: 'sensevoice', model: 'sensevoice-small-int8',
   segments: [...receipt.segments].reverse()
 }
+
+function direct(id: number, epoch: string, text: string, state = 'drained'): SessionMessage {
+  return {
+    role: 'assistant', id, timestamp: queued.ended_at - 8 + id, content: text,
+    display_metadata: JSON.stringify({ native_playback: { kind: 'direct', epoch, generation: 1, origin: 41, state } })
+  }
+}
+
+function mixedHistory(rows: SessionMessage[], records: VoiceSessionRecord[], historical = false) {
+  return <ThreadRuntime messages={toChatMessages(rows).map(toRuntimeMessage)}>
+    <TranscriptWindowProvider value={{
+      olderAvailable: false, expandWindow: () => {}, isHistorical: historical,
+      voiceHistory: { records, hasOlderPhysical: false, hasOlder: false, loading: false, error: false,
+        loadOlder: async () => false }
+    }}>
+      <Thread sessionId="runtime-live" sessionKey={liveSession} />
+    </TranscriptWindowProvider>
+  </ThreadRuntime>
+}
+
+describe('stopped Live sessions in ordinary Chat history', () => {
+  it('groups direct replies by epoch, preserves delegated turns and expands two calls independently', async () => {
+    const next = { ...complete, epoch: 'b'.repeat(32), ended_at: queued.ended_at + 10 }
+
+    const rows: SessionMessage[] = [
+      { role: 'user', id: 1, content: 'delegated question', timestamp: queued.ended_at - 8 },
+      { role: 'assistant', id: 2, content: 'same answer', timestamp: queued.ended_at - 7 },
+      direct(3, queued.epoch, 'same answer', 'interrupted'),
+      { ...direct(4, next.epoch, 'second reply'), timestamp: queued.ended_at + 1 }
+    ]
+
+    const { container, rerender } = render(mixedHistory(rows, [next, queued]))
+    const cards = () => [...container.querySelectorAll('[data-slot=native-voice-session]')]
+    await waitFor(() => expect(cards()).toHaveLength(2))
+    expect(container.textContent).toContain('delegated question')
+    expect(container.textContent?.match(/same answer/g)).toHaveLength(1)
+    expect(container.textContent).not.toContain('second reply')
+    expect(container.querySelectorAll('[data-slot=aui_message-group]')).toHaveLength(1)
+
+    fireEvent.click(cards()[0].querySelector('button')!)
+    expect(cards()[0].textContent).toContain('same answer')
+    expect(cards()[0].textContent).toMatch(/interrupted|打断/i)
+    expect(cards()[1].textContent).not.toContain('second reply')
+    rerender(mixedHistory(rows, [next, complete]))
+    await waitFor(() => expect(cards()[0].textContent).toContain('user secret fixture'))
+    fireEvent.click(cards()[1].querySelector('button')!)
+    fireEvent.click(cards()[0].querySelector('button')!)
+    expect(cards()[1].textContent).toContain('second reply')
+    expect(cards()[0].textContent).not.toContain('same answer')
+    expect(toChatMessages(rows).map(row => row.rowId)).toEqual([1, 2, 3, 4])
+  })
+
+  it('leaves malformed, unmatched and off-page replies readable in their physical turn', async () => {
+    const rows = [
+      direct(1, queued.epoch, 'outside this page'),
+      direct(2, 'c'.repeat(32), 'missing record'),
+      direct(3, queued.epoch, 'bad receipt', 'bogus')
+    ]
+
+    const { container, rerender } = render(mixedHistory(rows, [complete], true))
+    await waitFor(() => expect(container.textContent).toContain('outside this page'))
+    rerender(mixedHistory(rows, [complete]))
+    await waitFor(() => expect(container.textContent).not.toContain('outside this page'))
+    expect(container.textContent).toContain('missing record')
+    expect(container.textContent).toContain('bad receipt')
+  })
+})
 
 // The gateway fixture supplies only the same ordered, display-only page read by
 // an attached pane. The real hook, wire validator, Canvas and receipt own the view.

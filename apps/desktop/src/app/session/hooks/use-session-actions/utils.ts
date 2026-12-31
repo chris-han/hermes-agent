@@ -72,8 +72,8 @@ import type { ClientSessionState } from '../../../types'
 import {
   acknowledgedTranscriptBoundary,
   conflictingTranscriptIdentity,
-  persistedTurnsEquivalent,
-  transcriptRowIds
+  transcriptRowIds,
+  transcriptSourceEquivalent
 } from './pending-turn-identity'
 
 export { goneSessionVerdict, isSessionGoneError, resolveResumedBusy } from './resume-verdicts'
@@ -234,6 +234,7 @@ const _chatMessageFieldsExhaustive: {
 } = {}
 
 const COMPARED_FIELDS = [
+  'directPlayback',
   'botAuthor',
   'rowId',
   'persistedTurn',
@@ -360,11 +361,7 @@ export function chatReactionsEquivalent(a: ChatMessage['reactions'], b: ChatMess
 
 export function chatMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean {
   if (
-    a.id !== b.id ||
-    a.rowId !== b.rowId ||
-    a.botAuthor?.botId !== b.botAuthor?.botId ||
-    a.botAuthor?.displayName !== b.botAuthor?.displayName ||
-    !persistedTurnsEquivalent(a.persistedTurn, b.persistedTurn) ||
+    !transcriptSourceEquivalent(a, b) ||
     a.role !== b.role ||
     a.durableComplete !== b.durableComplete ||
     a.recovered !== b.recovered ||

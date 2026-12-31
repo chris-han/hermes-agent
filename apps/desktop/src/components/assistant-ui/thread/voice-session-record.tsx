@@ -5,6 +5,7 @@ import { useI18n } from '@/i18n'
 import type { VoiceSessionRecord } from '@/lib/voice-session-record'
 
 import { DirectAgentAvatar } from './agent-avatar'
+import type { DirectReply } from './use-voice-canvas'
 
 function durationLabel(seconds: number) {
   const whole = Math.floor(seconds)
@@ -34,7 +35,31 @@ function transcriptStatus(record: VoiceSessionRecord, zh: boolean) {
   return transcriptLabels[status][zh ? 1 : 0]
 }
 
-export function VoiceSessionRecordRow({ record }: { record: VoiceSessionRecord }) {
+const replyStatus = {
+  drained: ['Playback finished', '播放完成'],
+  interrupted: ['Playback interrupted', '播放已打断'],
+  incomplete: ['Playback unconfirmed', '播放未确认']
+}
+
+function DirectReplies({ replies, zh }: { replies?: DirectReply[]; zh: boolean }) {
+  if (!replies?.length) { return null }
+
+  return (
+    <details className="mt-2 text-sm" data-slot="native-voice-replies">
+      <summary className="cursor-pointer text-muted-foreground">
+        {zh ? '助手生成的回复原文' : 'Original assistant replies'}
+      </summary>
+      {replies.map(({ text, state }, index) => (
+        <div className="mt-2 whitespace-pre-wrap wrap-anywhere" key={index}>
+          <span className="block text-xs text-muted-foreground">{replyStatus[state][zh ? 1 : 0]}</span>
+          {text}
+        </div>
+      ))}
+    </details>
+  )
+}
+
+export function VoiceSessionRecordRow({ record, replies }: { record: VoiceSessionRecord; replies?: DirectReply[] }) {
   const [open, setOpen] = useState(false)
   const { locale } = useI18n()
   const zh = /^zh(?:[-_]|$)/i.test(locale)
@@ -61,7 +86,9 @@ export function VoiceSessionRecordRow({ record }: { record: VoiceSessionRecord }
         {record.segments.length === 0 && record.status !== 'queued' && record.status !== 'transcribing' && <p className="text-xs text-muted-foreground">{zh ? '没有可显示的语音片段' : 'No transcript segments available'}</p>}
         <ol className="grid gap-3">
           {record.segments.map((part, index) => (
-            <li className="min-w-0 whitespace-pre-wrap wrap-anywhere" key={`${part.offset_ms}-${part.channel}-${index}`}>
+            <li className="min-w-0 whitespace-pre-wrap wrap-anywhere"
+              data-slot={part.channel === 'assistant_playback' ? 'native-voice-playback' : undefined}
+              key={`${part.offset_ms}-${part.channel}-${index}`}>
               {part.channel === 'assistant_playback' && <DirectAgentAvatar />}
               <span className="block text-xs text-muted-foreground">
                 ~{durationLabel(part.offset_ms / 1000)} · {part.channel === 'microphone'
@@ -73,6 +100,7 @@ export function VoiceSessionRecordRow({ record }: { record: VoiceSessionRecord }
             </li>
           ))}
         </ol>
+        <DirectReplies replies={replies} zh={zh} />
       </div>}
     </div>
   )

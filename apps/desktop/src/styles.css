@@ -2012,6 +2012,7 @@ body.guest-pointer-lock :is(webview, iframe) {
 }
 
 [data-slot='aui_assistant-message-root'][data-agent-response],
+[data-slot='native-voice-playback'],
 [data-slot='native-voice-speaking'][data-voice-reply]:not([data-voice-linked]) {
   position: relative;
   min-height: 28px;
@@ -2037,6 +2038,7 @@ body.guest-pointer-lock :is(webview, iframe) {
   }
 
   [data-slot='aui_assistant-message-root'][data-agent-response],
+  [data-slot='native-voice-playback'],
   [data-slot='native-voice-speaking'][data-voice-reply]:not([data-voice-linked]) {
     max-width: 96%;
   }

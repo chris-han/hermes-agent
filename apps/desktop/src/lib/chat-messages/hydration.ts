@@ -211,18 +211,37 @@ function assistantForTools(message: SessionMessage, prior: SessionMessage | null
   return message.role === 'tool' ? prior : null
 }
 
-function isVoiceProgress(message: SessionMessage): boolean {
+function playbackIndex(value: unknown, minimum: number) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= minimum
+}
+
+function nativePlayback(message: SessionMessage): 'progress' | ChatMessage['directPlayback'] {
   if (message.role !== 'assistant' || message.display_kind ||
-      (Array.isArray(message.tool_calls) && message.tool_calls.length)) { return false }
+      (Array.isArray(message.tool_calls) && message.tool_calls.length)) { return }
 
   const value = parseDisplayMetadata(message.display_metadata)?.native_playback
 
-  if (!value || typeof value !== 'object') { return false }
-  const { kind, epoch, origin, generation } = value as Record<string, unknown>
+  if (!value || typeof value !== 'object') { return }
+  const { kind, epoch, origin, generation, state } = value as Record<string, unknown>
 
-  return kind === 'progress' && typeof epoch === 'string' && /^[a-f0-9]{32}$/.test(epoch) &&
-    typeof origin === 'number' && Number.isSafeInteger(origin) && origin >= 0 &&
-    typeof generation === 'number' && Number.isSafeInteger(generation) && generation > 0
+  if (typeof epoch !== 'string' || !/^[a-f0-9]{32}$/.test(epoch) ||
+      !playbackIndex(origin, 0) || !playbackIndex(generation, 1)) { return }
+
+  if (kind === 'progress') { return 'progress' }
+
+  if (kind !== 'direct' || !playbackIndex(message.row_id ?? message.id, 1)) { return }
+
+  if (state === 'drained' || state === 'interrupted' || state === 'incomplete') {
+    return { epoch, state }
+  }
+}
+
+function assistantBoundary(previous: ChatMessage | undefined, message: SessionMessage,
+  author: ChatMessage['botAuthor'], playback: ChatMessage['directPlayback']) {
+  if (playback) { return true }
+
+  return message.role === 'assistant' && previous && (previous.botAuthor?.botId !== author?.botId ||
+    previous.botAuthor?.displayName !== author?.displayName)
 }
 
 function messageBotAuthor(message: SessionMessage): ChatMessage['botAuthor'] {
@@ -450,7 +469,9 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
   messages.forEach((message, index) => {
     // Playback acknowledgments can land after Chat's terminal answer. Keep
     // their durable row and transcript, without turning them into another answer.
-    if (isVoiceProgress(message)) {
+    const playback = nativePlayback(message)
+
+    if (playback === 'progress') {
       absorbRows(result.at(-1), 1)
 
       return
@@ -580,9 +601,9 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
 
     const botAuthor = messageBotAuthor(message)
 
-    if (message.role === 'assistant' && activeAssistantIndex !== null &&
-        (result[activeAssistantIndex]?.botAuthor?.botId !== botAuthor?.botId ||
-         result[activeAssistantIndex]?.botAuthor?.displayName !== botAuthor?.displayName)) {
+    const previous = activeAssistantIndex === null ? undefined : result[activeAssistantIndex]
+
+    if (assistantBoundary(previous, message, botAuthor, playback)) {
       flushPendingTools(index)
       activeAssistantIndex = null
     }
@@ -657,6 +678,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       id: `${message.timestamp || Date.now()}-${index}-${displayRole}`,
       role: displayRole,
       ...(botAuthor ? { botAuthor } : {}),
+      ...(playback && !botAuthor ? { directPlayback: playback } : {}),
       parts,
       ...(message.role === 'assistant' && durableComplete !== undefined ? { durableComplete } : {}),
       ...(message.display_kind === 'async_delegation_complete' || message.display_kind === 'process_complete'
@@ -671,7 +693,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...(extractedAttachmentRefs ? { attachmentRefs: extractedAttachmentRefs } : {})
     })
 
-    activeAssistantIndex = message.role === 'assistant' ? result.length - 1 : null
+    activeAssistantIndex = message.role === 'assistant' && !playback ? result.length - 1 : null
   })
   flushPendingTools(messages.length)
 

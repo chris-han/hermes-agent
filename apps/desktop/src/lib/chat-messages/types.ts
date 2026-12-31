@@ -29,6 +29,8 @@ export interface TimelinePartMetadata {
 export type ChatMessagePart = Exclude<ThreadMessageLike['content'], string>[number] & TimelinePartMetadata
 
 export type ChatMessage = {
+  /** A direct spoken reply stays in history even when shown inside its Live record. */
+  directPlayback?: { epoch: string; state: 'drained' | 'interrupted' | 'incomplete' }
   /** Author supplied by the server for an assistant business message. */
   botAuthor?: { botId: string; displayName: string }
   id: string

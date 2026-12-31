@@ -8,7 +8,7 @@ export function checkChatGeometry(viewport: Element) {
   }
 
   const content = viewport.querySelector('[data-slot="aui_thread-content"]')
-  const first = content?.querySelector('[data-slot="aui_message-group"]')
+  const first = content?.querySelector('[data-slot="aui_message-group"], [data-slot="native-voice-session"]')
   const top = rect(viewport).top
   const inset = first ? rect(first).top - top + viewport.scrollTop : null
 
@@ -34,7 +34,8 @@ export function checkChatGeometry(viewport: Element) {
 
     if (!row) { throw new Error('Unattached assistant avatar') }
 
-    const label = row === live ? row.querySelector(':scope > span:not([data-slot])')
+    const label = row === live || row.matches('[data-slot="native-voice-playback"]')
+      ? row.querySelector(':scope > span:not([data-slot])')
       : row.querySelector('[data-slot="aui_assistant-message-content"]')
 
     const icon = rect(avatar)

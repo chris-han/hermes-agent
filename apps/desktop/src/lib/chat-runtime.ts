@@ -422,10 +422,14 @@ export function messageCreatedAt(message: Pick<ChatMessage, 'timestamp'>, nowMs 
     : new Date(nowMs)
 }
 
-function finalAssistantRow(message: ChatMessage) {
+function assistantSourceMetadata(message: ChatMessage) {
   const turn = message.persistedTurn
 
-  return turn?.complete && turn.final_assistant_row_id ? { finalAssistantRow: turn.final_assistant_row_id } : {}
+  return {
+    ...(message.botAuthor ? { botAuthor: message.botAuthor } : {}),
+    ...(message.directPlayback ? { directPlayback: message.directPlayback } : {}),
+    ...(turn?.complete && turn.final_assistant_row_id ? { finalAssistantRow: turn.final_assistant_row_id } : {})
+  }
 }
 
 export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
@@ -492,10 +496,9 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
       steps: [],
       // Carries ChatMessage.interim to AssistantMessage's footer gate.
       custom: {
-        ...(message.botAuthor ? { botAuthor: message.botAuthor } : {}),
+        ...assistantSourceMetadata(message),
         ...(message.interim ? { interim: true } : {}),
         ...(message.interrupted ? { interrupted: true } : {}),
-        ...finalAssistantRow(message),
         ...timelineMeta,
         ...(message.completedAt !== undefined ? { timelineCompletedAt: message.completedAt } : {}),
         ...(message.durationS !== undefined ? { durationS: message.durationS } : {}),
@@ -588,7 +591,7 @@ export function coalesceToolOnlyAssistants(messages: ChatMessage[], cache: ToolM
       prev && prev.role === 'assistant' &&
       prev.botAuthor?.botId === message.botAuthor?.botId &&
       prev.botAuthor?.displayName === message.botAuthor?.displayName &&
-      !prev.pending && !prev.hidden && isToolOnlyAssistant(message)
+      !prev.pending && !prev.hidden && !prev.directPlayback && isToolOnlyAssistant(message)
     ) {
       const cached = cache.get(message)
 

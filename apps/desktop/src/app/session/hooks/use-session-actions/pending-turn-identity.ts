@@ -16,7 +16,15 @@ export function conflictingTranscriptIdentity(local: ChatMessage, authoritative:
   return Boolean(localIds.length && authoritativeIds.length && !localIds.some(id => authoritativeIds.includes(id)))
 }
 
-export function persistedTurnsEquivalent(a: ChatMessage['persistedTurn'], b: ChatMessage['persistedTurn']): boolean {
+/** Keep a local spoken reply with its own session when durable rows are refreshed. */
+export function transcriptSourceEquivalent(a: ChatMessage, b: ChatMessage): boolean {
+  return a.id === b.id && a.rowId === b.rowId &&
+    a.directPlayback?.epoch === b.directPlayback?.epoch && a.directPlayback?.state === b.directPlayback?.state &&
+    a.botAuthor?.botId === b.botAuthor?.botId && a.botAuthor?.displayName === b.botAuthor?.displayName &&
+    persistedTurnsEquivalent(a.persistedTurn, b.persistedTurn)
+}
+
+function persistedTurnsEquivalent(a: ChatMessage['persistedTurn'], b: ChatMessage['persistedTurn']): boolean {
   return (
     a === b ||
     Boolean(
