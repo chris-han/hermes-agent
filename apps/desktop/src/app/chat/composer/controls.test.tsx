@@ -70,7 +70,7 @@ afterEach(() => {
 describe('native voice controls', () => {
   const native = (view: NativeView) => ({
     inputMode: 'conversation' as const,
-    active: view.active, native: view, level: view.level, muted: view.muted, status: view.phase,
+    active: view.active, native: view, level: 0, muted: view.muted, status: view.phase,
     onEnd: vi.fn(), onStart: vi.fn(), onStopTurn: vi.fn(), onToggleMute: vi.fn()
   })
 
@@ -134,7 +134,7 @@ describe('native voice controls', () => {
 
     try {
       renderControls({ conversation, onDictate, hasComposerPayload: false })
-      const trigger = screen.getByRole('button', { name: /Local duplex.*ready/i })
+      const trigger = screen.getByRole('button', { name: /SemantierLive 4B.*ready/i })
       trigger.focus()
       fireEvent.keyDown(trigger, { key: 'Enter' })
       const menu = await screen.findByRole('menu')
@@ -155,11 +155,11 @@ describe('native voice controls', () => {
   it('shows a reconnected model in white without losing the outstanding microphone warning', () => {
     const conversation = native({ ...inactive('ready'), modelAvailability: 'available', ready: true, warning: 'microphone' })
     const first = renderControls({ conversation })
-    const trigger = screen.getByRole('button', { name: /Local duplex.*microphone/i })
+    const trigger = screen.getByRole('button', { name: /SemantierLive 4B.*microphone/i })
     expect(trigger.querySelector('[data-slot=voice-settings-waveform]')?.getAttribute('class')).toContain('text-white')
     first.unmount()
     renderControls({ conversation, minimal: true })
-    expect(screen.getByRole('button', { name: /Local duplex.*microphone/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /SemantierLive 4B.*microphone/i })).toBeTruthy()
   })
 
   it('allows a keyboard language choice without opening a microphone', async () => {
@@ -176,7 +176,7 @@ describe('native voice controls', () => {
 
     try {
       renderControls({ conversation })
-      const trigger = screen.getByRole('button', { name: /Local duplex.*ready/i })
+      const trigger = screen.getByRole('button', { name: /SemantierLive 4B.*ready/i })
       trigger.focus()
       fireEvent.keyDown(trigger, { key: 'Enter' })
       const sub = await screen.findByRole('menuitem', { name: /Language.*Follow UI/i })
@@ -194,7 +194,7 @@ describe('native voice controls', () => {
   it('keeps the model-available waveform bright while resource loss disables only Start with its reason', () => {
     const conversation = native({ ...inactive('memory'), modelAvailability: 'available' })
     renderControls({ autoSpeak: true, conversation, hasComposerPayload: false })
-    const trigger = screen.getByRole('button', { name: /Local duplex.*Model available.*memory/i })
+    const trigger = screen.getByRole('button', { name: /SemantierLive 4B.*Model available.*memory/i })
     expect(trigger.hasAttribute('disabled')).toBe(false)
     expect(trigger.querySelector('[data-slot=voice-settings-waveform]')?.getAttribute('class')).toContain('text-white')
     const mic = screen.getByRole('button', { name: /Start voice conversation.*memory/i })
@@ -206,7 +206,7 @@ describe('native voice controls', () => {
   it('keeps both disabled Start and the grey settings waveform honest when the model is unavailable', () => {
     const conversation = native({ ...inactive('unsupported'), modelAvailability: 'unavailable' })
     renderControls({ conversation, hasComposerPayload: false })
-    const trigger = screen.getByRole('button', { name: /Local duplex.*Model unavailable/i })
+    const trigger = screen.getByRole('button', { name: /SemantierLive 4B.*Model unavailable/i })
     expect(trigger.hasAttribute('disabled')).toBe(false)
     expect(trigger.querySelector('[data-slot=voice-settings-waveform]')?.getAttribute('class')).toContain('--ui-text-tertiary')
     const mic = screen.getByRole('button', { name: /Start voice conversation/i })
@@ -217,7 +217,7 @@ describe('native voice controls', () => {
 
   it('uses bright white for authenticated readiness, with no yellow connectivity accent', () => {
     renderControls({ conversation: native({ ...inactive('ready'), modelAvailability: 'available', ready: true, language: 'zh' }) })
-    const icon = screen.getByRole('button', { name: /Local duplex.*ready/i }).querySelector('[data-slot=voice-settings-waveform]')
+    const icon = screen.getByRole('button', { name: /SemantierLive 4B.*ready/i }).querySelector('[data-slot=voice-settings-waveform]')
     expect(icon?.getAttribute('class')).toContain('text-white')
     expect(icon?.getAttribute('class')).not.toContain('--dt-primary-solid')
   })
@@ -250,6 +250,19 @@ describe('native voice controls', () => {
     expect(conversation.onEnd).toHaveBeenCalledOnce()
     expect(conversation.onStopTurn).not.toHaveBeenCalled()
     expect(conversation.onStart).not.toHaveBeenCalled()
+  })
+
+  it('restores Live Start independently of a delegated Chat task still running after End', () => {
+    const conversation = native({ ...inactive('ready'), modelAvailability: 'available', ready: true,
+      language: 'zh', afterEnd: true })
+    const { container } = renderControls({ conversation, busy: true, busyAction: 'stop',
+      canSubmit: true, hasComposerPayload: false })
+    const mic = screen.getByRole('button', { name: /Start voice conversation/i })
+    expect(container.querySelector('[data-slot=composer-primary-action] button')).toBe(mic)
+    expect(screen.getByRole('button', { name: 'Stop' }).getAttribute('type')).toBe('submit')
+    fireEvent.click(mic)
+    expect(conversation.onStart).toHaveBeenCalledOnce()
+    expect(conversation.onEnd).not.toHaveBeenCalled()
   })
 
   it('keeps native Stop actionable while the microphone opens, without inert controls', async () => {

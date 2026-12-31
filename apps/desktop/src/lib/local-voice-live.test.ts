@@ -57,6 +57,55 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+describe('native Live settings explanation', () => {
+  async function offered(replyKind = 'result', target = 'voice.live') {
+    const ctx = await setup()
+    const { live, post, status, state, device } = ctx
+    post(status)
+    live.start()
+    post({ type: 'voice.started', language: 'zh' })
+    await vi.advanceTimersByTimeAsync(1)
+    post({ type: 'voice.reply', generation: 1, origin: 21, replyKind, preparationUs: 0,
+      guide: { target, speechEpoch: 'a'.repeat(32) } })
+    const packet = new ArrayBuffer(15368)
+    new DataView(packet).setUint32(0, 1, true)
+    post(packet)
+    expect(state.at(-1)?.guide).toBeUndefined()
+    device.progress.mockReturnValue({ queuedSamples: 7680, playedSamples: 960, deviceClock: true, audible: true })
+    await vi.advanceTimersByTimeAsync(80)
+
+    return ctx
+  }
+
+  it.each(['onset', 'end', 'yield', 'close', 'expiry'])('binds one audible answer and invalidates on %s', async reason => {
+    const { live, state, post, commands, device } = await offered()
+    const offer = state.at(-1)?.guide
+    expect(offer).toMatchObject({ origin: 21, generation: 1, speechEpoch: 'a'.repeat(32), playedSamples: 960 })
+    expect(offer?.claim()).toBe(true)
+    expect(offer?.claim()).toBe(false)
+    expect(commands.at(-1)).toMatchObject({ type: 'voice.presentation' })
+    if (reason === 'onset') {
+      device.open.mock.calls[0][0](new Float32Array(1280))
+      post({ type: 'voice.clock', frame: 0, onset: true, end: false, first: false, echo: false, processingUs: 5, synthesisUs: 0 })
+    }
+    if (reason === 'yield') { post({ type: 'voice.yield', generation: 1, reason: 'user_talk_over' }) }
+    if (reason === 'end') { live.end() }
+    if (reason === 'close') { live.close() }
+    if (reason === 'expiry') { await vi.advanceTimersByTimeAsync(16000) }
+    expect(offer?.signal.aborted).toBe(true)
+    live.close()
+  })
+
+  it.each([['direct', 'voice.live'], ['progress', 'voice.live'], ['result', 'profile.change']])(
+    'does not offer %s / %s', async (kind, target) => {
+      const { state, live } = await offered(kind, target)
+      expect(state.at(-1)?.playbackConfirmed).toBe(true)
+      expect(state.at(-1)?.guide).toBeUndefined()
+      live.close()
+    }
+  )
+})
+
 describe('local voice device lease', () => {
   it('completes explicit End from scoped status only; never reads a latest transcript body', async () => {
     const { live, post, status, finalized, state } = await setup()
@@ -96,12 +145,14 @@ describe('local voice device lease', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(device.open).toHaveBeenCalledOnce()
     const send = device.open.mock.calls[0][0]
+    const beforeFrame = state.length
     send(new Float32Array(1280).fill(.09))
     expect(commands[2]).toBeInstanceOf(ArrayBuffer)
-    expect(state.at(-1)?.level).toBeGreaterThan(0)
+    expect(state).toHaveLength(beforeFrame)
+    expect(state.at(-1)?.meter.get().level).toBeGreaterThan(0)
     live.toggleMute()
     send(new Float32Array(1280).fill(.09))
-    expect(state.at(-1)?.level).toBe(0)
+    expect(state.at(-1)?.meter.get().level).toBe(0)
     expect(new Int16Array(commands[3] as ArrayBuffer, 4).some(Boolean)).toBe(false)
     post({ ...status, ready: false, reason: 'vram' })
     expect(device.close).toHaveBeenCalledOnce()

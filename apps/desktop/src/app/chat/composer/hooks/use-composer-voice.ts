@@ -470,9 +470,7 @@ export function useComposerVoice({
     startConversation,
     voiceActivityState: native.view?.active
       ? {
-        elapsedSeconds: native.view.elapsedSeconds,
-        level: native.view.capturing && native.view.phase === 'listening' && !native.view.muted ? native.view.level : 0,
-        native: true,
+        native: true as const,
         status: 'recording' as const
       }
       : voiceActivityState,

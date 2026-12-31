@@ -10,20 +10,14 @@ afterEach(cleanup)
 
 describe('VoiceActivity accessibility', () => {
   it('never inserts native capture activity into the editor surface', () => {
-    const { container, rerender } = render(
+    const { container } = render(
       <I18nProvider configClient={null} initialLocale="en">
-        <VoiceActivity state={{ elapsedSeconds: 65, level: 0.5, native: true, status: 'recording' }} />
+        <VoiceActivity state={{ native: true, status: 'recording' }} />
       </I18nProvider>
     )
     expect(container.querySelector('[data-slot="dictation-waveform"]')).toBeNull()
     expect(screen.queryByRole('status')).toBeNull()
-    rerender(
-      <I18nProvider configClient={null} initialLocale="en">
-        <VoiceActivity state={{ elapsedSeconds: 66, level: 0, native: true, status: 'recording' }} />
-      </I18nProvider>
-    )
-    expect(container.querySelector('[data-slot="dictation-waveform"]')).toBeNull()
-    expect(screen.queryByText('1:06')).toBeNull()
+    expect(container.textContent).toBe('')
   })
 
   it('keeps one mounted editable draft visible before, during and after native voice', () => {
@@ -35,7 +29,7 @@ describe('VoiceActivity accessibility', () => {
           hintId="draft-hint"
           input={<textarea aria-label="Draft" />}
           leading={null}
-          voice={{ elapsedSeconds: 1, level: 0.5, native: active, status: active ? 'recording' : 'idle' }}
+          voice={active ? { native: true, status: 'recording' } : { elapsedSeconds: 0, level: 0, status: 'idle' }}
         />
       </I18nProvider>
     )

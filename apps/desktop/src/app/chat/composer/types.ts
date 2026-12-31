@@ -71,8 +71,8 @@ export interface ChatBarProps {
 
 export type VoiceStatus = 'idle' | 'recording' | 'transcribing'
 
-export interface VoiceActivityState {
-  native?: boolean
+export type VoiceActivityState = { native: true; status: 'recording' } | {
+  native?: false
   elapsedSeconds: number
   level: number
   /** Live STT text so far (stt.streaming); '' when none. */

@@ -1,19 +1,25 @@
+import { atom, type ReadableAtom } from 'nanostores'
+
 import type { DuplexAudio, Playback } from './native-duplex-audio'
 import {
   acceptNativeStatus, decodeVoicePacket, type NativeAvailability, NativeFrames,
   type NativeReason, sameVoiceScope, type VoiceScope
 } from './native-duplex-contract'
 import type { Heard } from './native-duplex-timing'
+import { type LiveGuide, liveGuideCandidate } from './native-live-guide'
 
 export interface NativeView extends NativeAvailability {
   active: boolean
   capturing: boolean
   muted: boolean
   phase: 'idle' | 'listening' | 'speaking' | 'thinking'
-  level: number
+  /** Only the active pill subscribes. PCM and scope transitions stay with LocalVoice. */
+  meter: ReadableAtom<{ level: number; elapsedSeconds: number }>
   /** Current generation reached device-clock confirmed voiced playback. */
   playbackConfirmed?: boolean
-  elapsedSeconds: number
+  guide?: LiveGuide
+  /** This Chat just released Live while its delegated Chat work may still be running. */
+  afterEnd?: boolean
   canAttach?: boolean
   controlHint?: { frame: number; requested?: boolean }
   review?: { action: 'stop' | 'steer'; origin: number; text: string; frame?: never }
@@ -24,10 +30,12 @@ export interface NativeView extends NativeAvailability {
   transcriptionState?: 'pending' | 'disabled' | 'unavailable' | 'busy' | 'failed' | 'cancelled'
 }
 
-export function inactive(reason: NativeReason): NativeView {
+function newMeter() { return atom({ level: 0, elapsedSeconds: 0 }) }
+
+export function inactive(reason: NativeReason, meter = newMeter()): NativeView {
   return {
     ready: false, reason, modelAvailability: 'unknown', preference: 'follow-ui', language: null, active: false, capturing: false,
-    muted: false, phase: 'idle', level: 0, elapsedSeconds: 0
+    muted: false, phase: 'idle', meter
   }
 }
 
@@ -46,11 +54,13 @@ interface Options {
 /** One socket per scope and Start. Reconnection can only observe availability. */
 export class LocalVoice {
   private socket?: WebSocket
-  private view = inactive('starting')
+  private readonly meter = newMeter()
+  private view = inactive('starting', this.meter)
   private device?: DuplexAudio
   private readonly scope: VoiceScope
   private readonly frames = new NativeFrames()
   private generation = 0
+  private candidate?: ReturnType<typeof liveGuideCandidate>
   private patchSamples?: number
   private next = 0
   private playing = false
@@ -173,6 +183,12 @@ export class LocalVoice {
     this.update(status)
   }
 
+  private revokeGuide() {
+    this.candidate?.revoke()
+    this.candidate = undefined
+    if (this.view.guide && !this.closed) { this.update({ guide: undefined }) }
+  }
+
   private beginReply(msg: Record<string, unknown>) {
     const { origin, replyKind, preparationUs } = msg
 
@@ -185,6 +201,10 @@ export class LocalVoice {
     }
 
     this.generation++
+    this.revokeGuide()
+    if (replyKind === 'result') {
+      this.candidate = liveGuideCandidate(msg.guide, this.scope, Number(origin), this.generation)
+    }
     this.device.timing.answer(performance.now(), {
       origin: Number(origin), generation: this.generation, replyKind, preparationUs: Number(preparationUs)
     })
@@ -209,14 +229,18 @@ export class LocalVoice {
     if (!this.device || !this.playing || this.closed || generation !== this.generation) { return }
     const snapshot = this.device.progress()
 
-    if (!this.view.playbackConfirmed && snapshot.deviceClock && snapshot.audible && snapshot.playedSamples > 0) {
-      this.update({ playbackConfirmed: true })
-    }
-
     const changed = !previous || snapshot.queuedSamples !== previous.queuedSamples ||
       snapshot.playedSamples !== previous.playedSamples
 
     if (changed && !this.presentation('playing', snapshot)) { return }
+    if (!this.view.playbackConfirmed && snapshot.deviceClock && snapshot.audible && snapshot.playedSamples > 0) {
+      const candidate = this.candidate
+      const guide = candidate?.heard(snapshot.playedSamples, () => {
+        if (this.candidate === candidate) { this.revokeGuide() }
+      })
+      this.update({ playbackConfirmed: true, guide })
+    }
+
     // The first block may start with quiet PCM. Keep the fast poll through
     // its first voiced window, then resume at most once per native block.
     const startup = !snapshot.audible && snapshot.playedSamples < (this.patchSamples ?? 0)
@@ -316,7 +340,10 @@ export class LocalVoice {
         if (!this.device) { throw new Error('Missing capture') }
         this.device.timing.heard(msg as unknown as Heard, performance.now())
 
-        if (msg.onset) { this.clearControls() }
+        if (msg.onset) {
+          this.revokeGuide()
+          this.clearControls()
+        }
 
         break
 
@@ -449,7 +476,7 @@ export class LocalVoice {
         }
 
         this.socket.send(packet)
-        this.update({ level, elapsedSeconds: Math.floor(++this.count * .08) })
+        this.meter.set({ level, elapsedSeconds: Math.floor(++this.count * .08) })
       }
     } catch {
       this.disconnect('microphone')
@@ -475,7 +502,8 @@ export class LocalVoice {
     const muted = !this.view.muted
     this.frames.mute()
     this.device?.mute(muted)
-    this.update({ muted, level: 0 })
+    this.meter.set({ ...this.meter.get(), level: 0 })
+    this.update({ muted })
   }
 
   reviewCancel(hint: NativeView['controlHint']) {
@@ -498,6 +526,7 @@ export class LocalVoice {
   }
 
   private cut(interrupted = false) {
+    this.revokeGuide()
     if (!this.playing || !this.device) { return }
     this.playing = false
     clearTimeout(this.progressTimer)
@@ -557,6 +586,7 @@ export class LocalVoice {
   private shutdown() {
     if (this.closed) { return }
     this.closed = true
+    this.revokeGuide()
     this.playing = false
     clearTimeout(this.progressTimer)
     clearTimeout(this.watchdog)
