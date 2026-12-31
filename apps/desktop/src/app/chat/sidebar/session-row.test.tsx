@@ -1,5 +1,3 @@
-import { KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
-import { sortableKeyboardCoordinates } from '@dnd-kit/sortable'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { atom } from 'nanostores'
 import type * as React from 'react'
@@ -17,7 +15,7 @@ import { clearAllSessionStates, publishSessionState } from '@/store/session-stat
 import type * as SessionStatesStore from '@/store/session-states'
 import type * as WindowsStore from '@/store/windows'
 
-import { ReorderableList, useSortableBindings } from './reorderable-list'
+import { ReorderableList, useSidebarSensors, useSortableBindings } from './reorderable-list'
 import { SidebarSessionRow } from './session-row'
 
 afterEach(cleanup)
@@ -337,11 +335,7 @@ describe('SidebarSessionRow inside the sortable list', () => {
   }
 
   function Host({ onResume, session }: { onResume: () => void; session: SessionInfo }) {
-    // The sidebar's own sensor set (index.tsx dndSensors).
-    const sensors = useSensors(
-      useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-      useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
-    )
+    const sensors = useSidebarSensors()
 
     return (
       <ReorderableList ids={[session.id]} onReorder={noop} sensors={sensors}>
@@ -351,6 +345,16 @@ describe('SidebarSessionRow inside the sortable list', () => {
   }
 
   const space = { code: 'Space', key: ' ' }
+
+  it('keeps the memo boundary when dnd-kit provides the same bindings on a new page', () => {
+    const session = makeSession({ title: 'Voice' })
+    const { rerender } = render(<Host onResume={noop} session={session} />)
+    sessionTitle.mockClear()
+    rerender(<Host onResume={noop} session={{ ...session }} />)
+    expect(sessionTitle).not.toHaveBeenCalled()
+    rerender(<Host onResume={noop} session={{ ...session, title: 'New title' }} />)
+    expect(screen.getByText('New title')).toBeTruthy()
+  })
 
   it('lets Space through to a focused row control instead of arming a keyboard drag', () => {
     const { container } = render(<Host onResume={noop} session={makeSession({ title: 'Renamable' })} />)
