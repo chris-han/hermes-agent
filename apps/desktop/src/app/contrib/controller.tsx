@@ -11,7 +11,6 @@ import { InlinePreviewDirective } from '@/components/assistant-ui/inline-preview
 import { IdleMount } from '@/components/idle-mount'
 import { $layoutEditMode, toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
 import { allPaneIds } from '@/components/pane-shell/tree/model'
-import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
 import {
   $layoutTree,
   bindPaneVisibility,
@@ -128,6 +127,7 @@ import { InspectorPane } from './inspector-pane'
 import { ASIMOV_DEFAULT_TREE, BASIC_TREE, DEFAULT_TREE, registerLayoutPresets } from './layout-presets'
 import { bindLayoutSides } from './layout-sides'
 import { OperationsPreviewOrSessionsTitle } from './operations-preview-rail'
+import { PaneLayout } from './pane-layout'
 import { LogsPane, ReviewPaneContent } from './panes'
 import { ContribWiring, WiredPane } from './wiring'
 import { WorkspacePageHeaderHostContext } from './workspace-page-header'
@@ -845,21 +845,7 @@ export function ContribController() {
     >
       <ContribWiring globalHeader={globalHeader}>
         <AppContextMenu />
-        <div
-          className={`flex min-h-0 w-screen flex-col text-(--ui-text-primary) ${globalHeader ? "flex-1" : "h-screen"}`}
-          data-asimov-header={globalHeader || undefined}
-          // Window-glass hook: this div and the sidebar-wrapper above it are
-          // the app shell's two full-window opaque painters; the
-          // [data-hermes-glass] rules in styles.css clear them so the tint
-          // painted by <body> is the only thing between the page and the
-          // vibrancy material.
-          data-contrib-shell=""
-          style={{
-            '--titlebar-height': '0px'
-          } as CSSProperties}
-        >
-          <LayoutTreeRoot globalHeader={globalHeader} titlebar />
-
+        <PaneLayout asimov={asimov} globalHeader={globalHeader}>
           {/* "Close running tab?" — the busy/input-blocked tile close gate. */}
           <SessionTileCloseConfirm />
 
@@ -872,7 +858,7 @@ export function ContribController() {
           <Butterbar />
           <TermsButterbar />
           {statusbarVisible && <WiredPane part="statusbar" />}
-        </div>
+        </PaneLayout>
       </ContribWiring>
     </SidebarProvider>
   )

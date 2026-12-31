@@ -1,12 +1,12 @@
 import { useContext } from 'react'
 
-import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
 
 import { OverlayBreadcrumbHeader } from '../overlays/overlay-breadcrumb-header'
 import type { OverlayNavGroup, OverlayNavLink } from '../overlays/overlay-split-layout'
 
 import { LiveSettingsContext } from './live-settings-context'
+import { LiveSettingsEnd } from './live-settings-end'
 
 export function SettingsSubpageHeader({ group, child }: { group: OverlayNavGroup; child?: OverlayNavLink }) {
   const { t } = useI18n()
@@ -17,7 +17,6 @@ export function SettingsSubpageHeader({ group, child }: { group: OverlayNavGroup
 
   return (
     <OverlayBreadcrumbHeader child={child} grandchild={grandchild} group={group} rootLabel={t.commandCenter.settings}
-      trailing={call && <Button aria-label={t.composer.endConversation} data-live-call-controls=""
-        onClick={call.end} size="sm" type="button" variant="outline">{t.composer.endConversation}</Button>} />
+      trailing={call && <LiveSettingsEnd />} />
   )
 }

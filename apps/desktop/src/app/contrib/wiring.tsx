@@ -144,6 +144,7 @@ import { useSessionStateCache } from '../session/hooks/use-session-state-cache'
 import { useTranscriptPeerSync } from '../session/hooks/use-transcript-peer-sync'
 import { startWorkspaceSession } from '../session/workspace-session-target'
 import { LiveSettingsContext } from '../settings/live-settings-context'
+import { LiveSettingsEnd } from '../settings/live-settings-end'
 import { useLiveSettingsNavigation } from '../settings/live-settings-navigation'
 import { PluginInstallModal } from '../settings/plugin-install-modal'
 import { useOverlayRouting } from '../shell/hooks/use-overlay-routing'
@@ -1361,7 +1362,7 @@ export function ContribWiring({ children, globalHeader = false }: { children: Re
       <FindBar />
 
       {settingsOpen && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<LiveSettingsEnd loading />}>
           <SettingsView
             gateway={gateway}
             onClose={closeOverlayToPreviousRoute}

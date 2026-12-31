@@ -3,11 +3,18 @@ import { useEffect } from 'react'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { expect, it, vi } from 'vitest'
 
+import { PaneLayout } from '@/app/contrib/pane-layout'
 import { liveGuideCandidate } from '@/lib/native-live-guide'
 
+import { LiveSettingsContext } from './live-settings-context'
+import { LiveSettingsEnd } from './live-settings-end'
 import { liveSettingsPath, useLiveSettingsNavigation } from './live-settings-navigation'
 
-function fixture(session = 'demo') {
+vi.mock('@/components/pane-shell/tree/renderer', () => ({
+  LayoutTreeRoot: ({ globalHeader }: { globalHeader: boolean }) => <span data-testid="tree">{String(globalHeader)}</span>
+}))
+
+function fixture(session = 'demo', asimov = true) {
   const owner = liveGuideCandidate({ target: 'voice.live', speechEpoch: 'b'.repeat(32) },
     { epoch: crypto.randomUUID(), profile: 'home', session }, 81, 2)!
 
@@ -33,12 +40,16 @@ function fixture(session = 'demo') {
       <button onClick={() => void navigate(-1)}>Back</button>
       <button onClick={() => void navigate(1)}>Forward</button>
       <button onClick={() => live.release(end)}>Release</button>
-      <Routes location={live.active?.chat ?? location}>
-        <Route element={<Chat />} path=":sessionId" />
-        <Route element={null} path="settings" />
-      </Routes>
+      <LiveSettingsContext.Provider value={live}>
+        <PaneLayout asimov={asimov} globalHeader={asimov && location.pathname !== '/settings'}>
+          <Routes location={live.active?.chat ?? location}>
+            <Route element={<Chat />} path=":sessionId" />
+            <Route element={null} path="settings" />
+          </Routes>
+        </PaneLayout>
+        {location.pathname === '/settings' && <LiveSettingsEnd loading />}
+      </LiveSettingsContext.Provider>
       {location.pathname === '/settings' && <div>Live settings</div>}
-      {live.active && <button onClick={live.active.end}>End</button>}
     </>
   }
 
@@ -47,6 +58,27 @@ function fixture(session = 'demo') {
   return { ui, owner, end, closed, click: (label: string) => fireEvent.click(screen.getByRole('button', { name: label })) }
 }
 
+it.each([true, false])('retains the covered layout without exposing controls during Live (Asimov %s)', asimov => {
+  const { ui, owner, click } = fixture('demo', asimov)
+  const tree = screen.getByTestId('tree')
+  const pane = tree.closest<HTMLElement>('[data-contrib-shell]')!
+  expect(pane.hasAttribute('inert')).toBe(false)
+  click('Show')
+  expect(screen.getByTestId('tree')).toBe(tree)
+  expect(tree.textContent).toBe(String(asimov))
+  expect(pane.hasAttribute('inert')).toBe(true)
+  expect(pane.hasAttribute('data-asimov-header')).toBe(asimov)
+  expect(screen.getByRole('status')).toBeTruthy()
+  expect(ui.container.querySelector('[data-live-call-controls]')).toBeTruthy()
+  click('Release')
+  expect(tree.textContent).toBe('false')
+  expect(pane.hasAttribute('inert')).toBe(false)
+  expect(pane.hasAttribute('data-asimov-header')).toBe(false)
+  expect(screen.queryByRole('status')).toBeNull()
+  owner.revoke()
+  ui.unmount()
+})
+
 it('keeps the current owner mounted during only its own guided overlay, exposing the original End', () => {
   const { ui, owner, end, closed, click } = fixture()
   click('Show')
@@ -54,10 +86,10 @@ it('keeps the current owner mounted during only its own guided overlay, exposing
   expect(screen.getByText('/demo')).toBeTruthy()
   expect(closed).not.toHaveBeenCalled()
   owner.revoke()
-  click('End')
+  fireEvent.click(ui.container.querySelector('[data-live-call-controls]')!)
   expect(end).toHaveBeenCalledOnce()
   click('Release')
-  expect(screen.queryByText('End')).toBeNull()
+  expect(ui.container.querySelector('[data-live-call-controls]')).toBeNull()
   expect(closed).toHaveBeenCalledOnce()
   ui.unmount()
 })
@@ -70,7 +102,7 @@ it('does not reactivate a demonstration when navigating forward through history'
   expect(closed).not.toHaveBeenCalled()
   click('Forward')
   expect(screen.getByText('Live settings')).toBeTruthy()
-  expect(screen.queryByText('End')).toBeNull()
+  expect(ui.container.querySelector('[data-live-call-controls]')).toBeNull()
   expect(closed).toHaveBeenCalledOnce()
   owner.revoke()
   ui.unmount()
@@ -79,8 +111,8 @@ it('does not reactivate a demonstration when navigating forward through history'
 it('leaves ordinary Settings navigation unchanged without a presentation', () => {
   const { ui, owner, closed, click } = fixture()
   click('Manual')
+  expect(ui.container.querySelector('[data-live-call-controls]')).toBeNull()
   expect(closed).toHaveBeenCalledOnce()
-  expect(screen.queryByText('End')).toBeNull()
   owner.revoke()
   ui.unmount()
 })
