@@ -15,7 +15,9 @@ export const nativeReasons = [
   'ready', 'starting', 'offline', 'memory', 'commit', 'vram', 'disk', 'pressure',
   'device', 'busy', 'revoked', 'unsupported', 'language', 'microphone', 'openChat', 'overload', 'recoveryBlocked'
 ] as const
-export type NativeReason = typeof nativeReasons[number]
+// Playback faults originate on this device. The gateway cannot assert them.
+export type NativeAudioWarning = 'microphone' | 'overload' | 'playback'
+export type NativeReason = typeof nativeReasons[number] | NativeAudioWarning
 export const nativePreparations = ['inventory', 'resources', 'model'] as const
 export type NativePreparation = typeof nativePreparations[number]
 export type NativeModelAvailability = 'unknown' | 'available' | 'unavailable'
@@ -82,7 +84,9 @@ export function acceptNativeTranscript(value: unknown): NativeTranscript | undef
       !Array.isArray(v.segments) || v.segments.length > 2048) { return undefined }
 
   if (['queued', 'transcribing', 'disabled', 'busy'].includes(v.status) && (v.segments.length !== 0 || v.partial !== false)) { return undefined }
+
   if (!validTranscriptSegments(v.segments)) { return undefined }
+
   if (!validTranscriptSource(v)) { return undefined }
 
   return v as unknown as NativeTranscript

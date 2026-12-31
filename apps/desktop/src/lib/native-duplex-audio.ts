@@ -246,11 +246,21 @@ export class DesktopAudio implements DuplexAudio {
     this.leadSamples += lead
 
     if (this.next && this.next < ctx.currentTime) { this.underruns++ }
-    this.queued.add(source)
     this.next = Math.max(ctx.currentTime, this.next)
     const offset = lead / 48000
     const { at, device } = this.presentation(ctx, this.next)
-    source.start(this.next, offset)
+
+    try {
+      source.start(this.next, offset)
+    } catch (error) {
+      // A rejected source cannot be stopped. Keep it out of the close path
+      // so an output failure never blocks microphone release.
+      source.onended = null
+      source.disconnect()
+      throw error
+    }
+
+    this.queued.add(source)
     // Count only scheduled PCM. Silence trimmed at startup and gaps between
     // buffers have no samples in this timeline.
     const start = Math.round(this.next * 48000)

@@ -1,4 +1,4 @@
-import { NATIVE_MODEL_DISPLAY, NATIVE_MODEL_INVENTORY, type NativeAvailability, type NativePreparation, type NativeReason } from '@/lib/native-duplex-contract'
+import { NATIVE_MODEL_DISPLAY, NATIVE_MODEL_INVENTORY, type NativeAudioWarning, type NativeAvailability, type NativePreparation, type NativeReason } from '@/lib/native-duplex-contract'
 
 interface NativeCopy {
   engine: string
@@ -59,6 +59,7 @@ const english: NativeCopy = {
     device: 'Audio model device unavailable', busy: 'In use by another session',
     revoked: 'This chat no longer has access', unsupported: 'Requires a supported local Windows gateway and model',
     language: 'Choose Chinese or English', microphone: 'Check microphone access and the selected device',
+    playback: 'Playback stopped. Check the output device and start again.',
     openChat: 'Open a chat to use voice', overload: 'Audio fell behind. Start again when the system is ready.'
   }
 }
@@ -87,6 +88,7 @@ const chinese: NativeCopy = {
     disk: '磁盘空间不足', pressure: '正在等待系统负载下降', device: '语音模型设备不可用',
     busy: '其他会话正在使用', revoked: '当前对话的语音授权已失效', unsupported: '需要受支持的本地 Windows 网关和模型',
     language: '请选择中文或英语', microphone: '请检查麦克风权限和所选设备',
+    playback: '播放已停止。请检查音频输出设备后重新开始。',
     openChat: '请先打开对话', overload: '音频处理延迟过高，请在就绪后重新开始。'
   }
 }
@@ -99,17 +101,18 @@ function modelDisplay(view: NativeAvailability, engine: string) {
   // The configured native route has a display name even before supply is
   // verified. An explicitly different inventory is never called the 4B model.
   if (!view.model || view.model === NATIVE_MODEL_INVENTORY) { return NATIVE_MODEL_DISPLAY }
+
   return view.displayName || engine
 }
 
-export function nativeLabel(locale: string, view: NativeAvailability & { canAttach?: boolean; warning?: 'microphone' | 'overload' }) {
+export function nativeLabel(locale: string, view: NativeAvailability & { canAttach?: boolean; warning?: NativeAudioWarning }) {
   const c = nativeCopy(locale)
   const lang = view.language ? ' · ' + c[view.language] : ''
 
   return modelDisplay(view, c.engine) + ' · ' + (view.canAttach ? c.newChat : c.reason[view.warning ?? view.reason]) + lang
 }
 
-export function nativeModelLabel(locale: string, view: NativeAvailability & { warning?: 'microphone' | 'overload' }) {
+export function nativeModelLabel(locale: string, view: NativeAvailability & { warning?: NativeAudioWarning }) {
   const c = nativeCopy(locale)
 
   const model = view.modelAvailability === 'available' ? c.modelAvailable

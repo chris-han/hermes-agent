@@ -81,6 +81,100 @@ async def _voice_owner(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_end_with_open_utterance_delivers_one_late_transcript_after_immediate_restart(tmp_path, monkeypatch):
+    import json
+    from threading import Event
+
+    from gateway.native_duplex.post_queue import PostQueue
+    from gateway.native_duplex.post_route import PostRoute
+    from gateway.native_duplex.records import read_records
+    from gateway.native_duplex.session import Availability
+    from tests.gateway.test_native_duplex_post_transcription import Fixture
+
+    owner, route, ref = await _voice_owner(tmp_path, monkeypatch)
+    db, live = owner.db, owner.sessions[ref.session_id]
+    connection = SimpleNamespace(actor=route.actor, native_owner=True, authority=owner)
+    started, release = Event(), Event()
+    calls = []
+
+    class Decoder:
+        name = "sensevoice"
+
+        def transcribe_pcm(self, pcm, **kwargs):
+            calls.append(struct.unpack_from("<h", pcm, len(pcm) - 2)[0])
+            started.set()
+            assert release.wait(10)
+            return {"success": True, "transcript": "last words from the old call"}
+
+    class Device(Fixture):
+        async def call(self, client, op, *args, **kwargs):
+            event, block = await super().call(client, op, *args, **kwargs)
+            if op == "listen":
+                event["onset"] = kwargs["frame"] == 0  # no model completion before End
+            return event, block
+
+    monkeypatch.setattr("gateway.native_duplex.post_route.capture_policy", lambda: "capture")
+    monkeypatch.setattr("gateway.native_duplex.post_route.configured",
+                        lambda: ({}, PostRoute(Decoder(), "sensevoice-small-int8", None)))
+    device = owner.runner._native_voice = Device()
+    device.transcriptions, device.lease = PostQueue(), None
+    reader = SimpleNamespace(authority=owner, actor=live.subscribers["window"], subscriptions={ref.session_id: "window"})
+    scope = {"profile": "p", "session": ref.session_id, "epoch": "first"}
+    first = VoiceStream(device, device, route, object(), scope)
+    second = VoiceStream(device, device, Chat(connection, route.ref), object(), {**scope, "epoch": "second"})
+    endpoint = Availability(first, "en", "current")
+    endpoint.language = "en"
+    end = {"text": json.dumps({**scope, "type": "voice.end"})}
+
+    try:
+        # Keep an already admitted real Chat turn distinguishable from the last, open utterance.
+        route.start("a" * 32, "en")
+        turn = await route.submit([0, 7, 20], "Check the schedule", frame=21)
+        job = claim_session_input(db, epoch=owner.epoch, session_id=ref.session_id)
+        settle_session_input(db, epoch=owner.epoch, admission_id=job["admission_id"],
+                             generation=job["generation"], outcome="completed",
+                             result={"result": {"final_response": "Already answered.", "messages": []}, "usage": {}})
+        assert await route.answer(turn) == "Already answered."
+        route.end()
+        before = db.get_messages(ref.session_id)
+        await first.control({**scope, "type": "voice.start"}, "en")
+        old, capture = first.epoch, first.capture
+        await first.audio(struct.pack("<I", 0) + struct.pack("<h", 4000) * 1280)
+        assert first.stamp is None
+        await endpoint.handle(end)
+        assert first.epoch is None and first.capture is None
+        assert device.sent[-1]["transcriptionState"] == "queued"
+        await second.control({**second.scope, "type": "voice.start"}, "en")
+        await second.audio(struct.pack("<I", 0) + struct.pack("<h", 2500) * 1280)
+        assert await asyncio.to_thread(started.wait, 5)
+        current = second.epoch
+        assert current and current != old
+        with pytest.raises(PermissionError):
+            await endpoint.handle(end)
+        release.set()
+        await asyncio.wait_for(device.transcriptions.join(), 8)
+        page = await read_records(reader, route.ref, {})
+        row, = page["records"]
+        receipt = row["display_metadata"]["native_voice_session"]
+        assert receipt["epoch"] == old and receipt["status"] == "completed"
+        assert receipt["retain_original"] is False and capture.bytes == 0
+        assert [part["text"] for part in receipt["segments"]] == ["last words from the old call"]
+        assert len(calls) == 1 and calls[0] == 4000
+        assert second.epoch == current and second.sequence == 1 and second.capture.bytes
+        assert "last words" not in second.chat.history()
+        assert db.get_messages(ref.session_id) == before
+        admission, = list_session_admissions(db, session_id=ref.session_id, pending_only=False)
+        assert admission["admission_id"] == turn.admission
+    finally:
+        release.set()
+        if first.epoch:
+            await first.stop()
+        await second.stop()
+        await device.transcriptions.close()
+        db.close()
+
+
+@pytest.mark.asyncio
 async def test_committed_result_presentation_is_per_admission_and_survives_reconnect(tmp_path, monkeypatch):
     import json
     from gateway.native_duplex.playback import Playback

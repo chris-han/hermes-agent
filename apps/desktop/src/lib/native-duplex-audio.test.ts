@@ -123,6 +123,23 @@ describe('one native duplex input clock', () => {
     r.audio.close()
   })
 
+  it('releases input after the output device refuses to start a sample buffer', async () => {
+    const r = rig()
+    await r.audio.open(r.collect, r.lost)
+    const output = r.contexts[1]
+    const source = output.createBufferSource()
+    source.start.mockImplementation(() => { throw new Error('Unsupported format') })
+    source.stop.mockImplementation(() => { throw new Error('Cannot stop an unstarted source') })
+    vi.spyOn(output, 'createBufferSource').mockReturnValueOnce(source)
+
+    expect(() => r.audio.play(new Float32Array(7680).fill(.25))).toThrow('Unsupported format')
+    r.audio.close()
+    expect(source.disconnect).toHaveBeenCalledOnce()
+    expect(source.stop).not.toHaveBeenCalled()
+    expect(r.track.stop).toHaveBeenCalledOnce()
+    expect(r.contexts.every(ctx => ctx.close.mock.calls.length === 1)).toBe(true)
+  })
+
   it('stops startup if the rendering thread never signals readiness', async () => {
     vi.useFakeTimers()
     const r = rig(false)

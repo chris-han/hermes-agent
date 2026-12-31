@@ -2,7 +2,7 @@ import { atom, type ReadableAtom } from 'nanostores'
 
 import type { DuplexAudio, Playback } from './native-duplex-audio'
 import {
-  acceptNativeStatus, decodeVoicePacket, type NativeAvailability, NativeFrames,
+  acceptNativeStatus, decodeVoicePacket, type NativeAudioWarning, type NativeAvailability, NativeFrames,
   type NativeReason, sameVoiceScope, type VoiceScope
 } from './native-duplex-contract'
 import type { Heard } from './native-duplex-timing'
@@ -26,7 +26,7 @@ export interface NativeView extends NativeAvailability {
     | { action: 'stop'; frame: number; origin?: never; text?: never }
   notice?: 'unclear' | 'inChat' | 'delegateSubmitted' | 'delegateRejected' | 'delegateBusy' | 'steerQueued' | 'steerUnavailable'
     | 'taskInChat'
-  warning?: 'microphone' | 'overload'
+  warning?: NativeAudioWarning
   transcriptionState?: 'pending' | 'disabled' | 'unavailable' | 'busy' | 'failed' | 'cancelled'
 }
 
@@ -51,6 +51,14 @@ interface Options {
   finalized?(state?: NativeView['transcriptionState']): void
 }
 
+// Quiet and muted input still sends 80 ms frames. A healthy socket alone
+// cannot prove that capture or an outstanding audio buffer is advancing.
+const AUDIO_STALL_MS = 2000
+
+function playbackAdvancing(current: Playback, previous?: Playback) {
+  return !previous || current.playedSamples > previous.playedSamples || current.playedSamples >= current.queuedSamples
+}
+
 /** One socket per scope and Start. Reconnection can only observe availability. */
 export class LocalVoice {
   private socket?: WebSocket
@@ -69,6 +77,7 @@ export class LocalVoice {
   private count = 0
   private instance?: string
   private watchdog?: ReturnType<typeof setTimeout>
+  private captureTimer?: ReturnType<typeof setTimeout>
 
   constructor(private readonly options: Options) {
     this.scope = { epoch: crypto.randomUUID(), session: options.session, profile: options.profile }
@@ -216,9 +225,23 @@ export class LocalVoice {
     return false
   }
 
-  private progress(generation: number, previous?: Playback) {
+  private progress(generation: number, previous?: Playback, lastAdvance = performance.now()) {
     if (!this.device || !this.playing || this.closed || generation !== this.generation) { return }
-    const snapshot = this.device.progress()
+    let snapshot: Playback
+
+    try {
+      snapshot = this.device.progress()
+    } catch {
+      return this.disconnect('playback')
+    }
+
+    const now = performance.now()
+
+    if (playbackAdvancing(snapshot, previous)) {
+      lastAdvance = now
+    } else if (now - lastAdvance >= AUDIO_STALL_MS) {
+      return this.disconnect('playback')
+    }
 
     const changed = !previous || snapshot.queuedSamples !== previous.queuedSamples ||
       snapshot.playedSamples !== previous.playedSamples
@@ -232,7 +255,7 @@ export class LocalVoice {
     // The first block may start with quiet PCM. Keep the fast poll through
     // its first voiced window, then resume at most once per native block.
     const startup = !snapshot.audible && snapshot.playedSamples < (this.patchSamples ?? 0)
-    this.progressTimer = setTimeout(() => this.progress(generation, snapshot), startup ? 40 : 160)
+    this.progressTimer = setTimeout(() => this.progress(generation, snapshot, lastAdvance), startup ? 40 : 160)
   }
 
   private markProgress(msg: Record<string, unknown>) {
@@ -252,15 +275,20 @@ export class LocalVoice {
 
   private finishReply(msg: Record<string, unknown>) {
     if (!this.playing || msg.generation !== this.generation) { return }
-    this.device?.drain(snapshot => {
-      if (this.closed || !this.playing || msg.generation !== this.generation) { return }
-      this.playing = false
-      clearTimeout(this.progressTimer)
+    try {
+      // A short reply can schedule its first held buffer only at drain.
+      this.device?.drain(snapshot => {
+        if (this.closed || !this.playing || msg.generation !== this.generation) { return }
+        this.playing = false
+        clearTimeout(this.progressTimer)
 
-      if (this.presentation('drained', snapshot) && this.send('drained', { generation: this.generation })) {
-        this.listening()
-      }
-    })
+        if (this.presentation('drained', snapshot) && this.send('drained', { generation: this.generation })) {
+          this.listening()
+        }
+      })
+    } catch {
+      this.disconnect('playback')
+    }
   }
 
   private yieldReply(msg: Record<string, unknown>) {
@@ -444,10 +472,16 @@ export class LocalVoice {
       if (this.closed || this.ending) { return audio.close() }
 
       window.hermesDesktop?.logLine?.('[native-voice-start] capture-open durationMs=' + Math.round(performance.now() - started))
+      this.trackCapture()
       this.update({ phase: 'listening', capturing: true })
     } catch {
       this.disconnect('microphone')
     }
+  }
+
+  private trackCapture() {
+    clearTimeout(this.captureTimer)
+    this.captureTimer = setTimeout(() => this.disconnect('overload'), AUDIO_STALL_MS)
   }
 
   private capture(samples: Float32Array) {
@@ -462,6 +496,7 @@ export class LocalVoice {
         }
 
         this.socket.send(packet)
+        this.trackCapture()
         this.meter.set({ level, elapsedSeconds: Math.floor(++this.count * .08) })
       }
     } catch {
@@ -479,7 +514,11 @@ export class LocalVoice {
 
     this.patchSamples = samples.length
 
-    if (this.device.play(samples) === 'overload') { return this.disconnect('overload') }
+    try {
+      if (this.device.play(samples) === 'overload') { return this.disconnect('overload') }
+    } catch {
+      return this.disconnect('playback')
+    }
 
     if (this.next === 1) { this.progress(this.generation) }
   }
@@ -546,6 +585,7 @@ export class LocalVoice {
 
     if (!this.send('end')) { return false }
     this.ending = true
+    clearTimeout(this.captureTimer)
     this.device?.close()
     this.device = undefined
     this.update({ active: false, capturing: false, phase: 'idle', transcriptionState: 'pending' })
@@ -575,6 +615,7 @@ export class LocalVoice {
     this.playing = false
     clearTimeout(this.progressTimer)
     clearTimeout(this.watchdog)
+    clearTimeout(this.captureTimer)
     this.device?.close()
     this.socket?.close()
   }

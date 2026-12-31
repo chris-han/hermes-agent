@@ -36,6 +36,7 @@ describe('native duplex boundaries', () => {
       expect(acceptNativeStatus({ ...ready, ...wrong }, owner, 'zh')).toBeNull()
     }
 
+    expect(acceptNativeStatus({ ...ready, ready: false, reason: 'playback' }, owner, 'zh')).toBeNull()
     expect(acceptNativeStatus({ ...ready, ready: false, reason: 'memory' }, owner, 'zh'))
       .toMatchObject({ ready: false, reason: 'memory' })
   })

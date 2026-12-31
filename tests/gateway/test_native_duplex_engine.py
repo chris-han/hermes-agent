@@ -197,6 +197,41 @@ def test_short_or_aborted_capture_never_delegates():
         assert frame.complete is None and not frame.interaction
 
 
+def test_pending_overlap_keeps_microphone_through_tool_result_and_second_playback_block():
+    # The native equivalent of the second speech segment is another PCM block.
+    # An independent result generation must wait for a free floor.
+    c, model = conversation({21: START, 22: END, 23: TOOL_OPEN})
+    input_turn(c)
+    c.ingest(21, SILENCE)
+    c.ingest(22, SILENCE)
+    first = c.ingest(23, SILENCE)
+    assert first.audio[:2] == (1, 0) and first.interaction[-1].proposal.text == "Look it up"
+    assert c.take_delegate(20, 23) and c.receive_delegate_progress(20) and c.presented(1)
+    try:
+        onset = c.ingest(24, SPEECH)
+        assert onset.onset and not onset.interrupted and c.playing == 1
+        assert onset.audio[:2] == (1, 1)
+        assert c.receive_delegate_result(20, "Task settled.")
+        assert not c.ingest(25, SPEECH).interrupted
+        second = c.ingest(26, SPEECH)
+        assert second.audio[:2] == (1, 2) and not second.interrupted
+        assert not c.take_delegate(20, 23) and not c.receive_delegate_result(20, "Duplicate")
+        cut = c.ingest(27, SPEECH)
+        assert cut.interrupted == (1, "user_talk_over") and not cut.audio
+        tail = [c.ingest(i, SPEECH if i < 33 else SILENCE) for i in range(28, 46)]
+        assert not any(frame.audio or frame.started or frame.interaction for frame in tail)
+        assert tail[-1].complete.start == 24 and tail[-1].complete.last == 32
+        assert [call[1] for call in model.calls if call[0] == "physical"][-22:] == list(range(24, 46))
+        model.predictions.update({46: START, 47: END})
+        answer = [c.ingest(i, SILENCE) for i in range(46, 49)]
+        assert answer[-1].audio[:2] == (2, 0)
+        assert not c.drained(1) and not c.presented(1) and c.playing == 2
+        assert len([call for call in model.calls if call[0] == "progress"]) == 1
+        assert not any(call[0] == "result" for call in model.calls)
+    finally:
+        c.end()
+
+
 def test_confirmed_interruption_keeps_correction_and_cuts_old_audio():
     c, _ = conversation({21: START, 22: END, 41: START, 42: END})
     input_turn(c)

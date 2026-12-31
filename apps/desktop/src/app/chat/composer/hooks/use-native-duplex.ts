@@ -172,7 +172,10 @@ export function useNativeDuplex(
         afterEnd = false
       }
 
-      if (view.reason === 'microphone' || view.reason === 'overload') { warning = view.reason }
+      if (view.reason === 'microphone' || view.reason === 'overload' || view.reason === 'playback') {
+        warning = view.reason
+      }
+
       const nextView = { ...view, afterEnd, transcriptionState }
       const next = { key, view: warning && view.ready ? { ...nextView, warning } : nextView }
       latestObserved.current = next

@@ -34,7 +34,11 @@ class Wire {
   onopen?: () => void
   onmessage?: (event: { data: string }) => void
   constructor() { sockets.push(this) }
-  send(value: string) { this.sent.push(JSON.parse(value)) }
+  frames: ArrayBuffer[] = []
+  send(value: string | ArrayBuffer) {
+    if (typeof value === 'string') { this.sent.push(JSON.parse(value)) }
+    else { this.frames.push(value) }
+  }
   message(msg: object) {
     this.onmessage?.({ data: JSON.stringify({ ...this.sent[0], ...msg }) })
   }
@@ -512,6 +516,72 @@ describe('native voice on the current Composer', () => {
       act(() => wire.ready())
       expect(wire.sent.some(msg => msg.type === 'voice.start')).toBe(false)
       expect(audio.open).toHaveBeenCalledOnce()
+    }
+  )
+
+  it.each(['stalled', 'non-finite'] as const)(
+    'retires %s microphone delivery despite healthy status and fences old frames until explicit restart', async failure => {
+      const { result } = nativeDesktop()
+      await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+      const [first] = sockets
+      await act(async () => {
+        first.ready()
+        expect(result.current.start()).toBe(true)
+        first.message({ type: 'voice.started', language: 'zh' })
+      })
+      const send = audio.open.mock.calls[0][0]
+      const silence = new Float32Array(1280)
+
+      // Quiet PCM is still progress and must not time out. Status alone isn't PCM.
+      for (let i = 0; i < 28; i++) {
+        await act(async () => {
+          send(silence)
+          await vi.advanceTimersByTimeAsync(80)
+        })
+      }
+
+      expect(result.current.view?.capturing).toBe(true)
+      expect(first.frames).toHaveLength(28)
+
+      if (failure === 'stalled') {
+        for (let i = 0; i < 5; i++) {
+          await act(async () => {
+            first.status('ready')
+            await vi.advanceTimersByTimeAsync(400)
+          })
+        }
+      } else {
+        act(() => send(new Float32Array(1280).fill(NaN)))
+      }
+
+      const reason = failure === 'stalled' ? 'overload' : 'microphone'
+      expect(result.current.view).toMatchObject({ active: false, capturing: false, reason })
+      expect(audio.close).toHaveBeenCalledOnce()
+      expect(first.close).toHaveBeenCalledOnce()
+      await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
+      const second = sockets[1]
+      act(() => second.ready())
+      expect(result.current.view).toMatchObject({ active: false, ready: true, warning: reason })
+      expect(second.sent).toHaveLength(1)
+      expect(second.sent[0].epoch).not.toEqual(first.sent[0].epoch)
+      expect(audio.open).toHaveBeenCalledOnce()
+
+      await act(async () => {
+        expect(result.current.start()).toBe(true)
+        second.message({ type: 'voice.started', language: 'zh' })
+      })
+      act(() => {
+        send(silence)
+        first.message({ type: 'voice.finished', generation: 1 })
+        first.status('busy')
+        audio.open.mock.calls[1][0](silence)
+      })
+      expect(result.current.view).toMatchObject({ active: true, capturing: true })
+      expect(first.frames).toHaveLength(28)
+      expect(second.frames).toHaveLength(1)
+      expect(new DataView(second.frames[0]).getUint32(0, true)).toBe(0)
+      expect(second.sent.filter(message => message.type === 'voice.start')).toHaveLength(1)
+      expect(audio.play).not.toHaveBeenCalled()
     }
   )
 

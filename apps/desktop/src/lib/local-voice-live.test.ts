@@ -58,6 +58,45 @@ afterEach(() => {
 })
 
 describe('released voice row identity', () => {
+  it.each(['frozen clock', 'device exception'] as const)(
+    'stops a connected reply on %s even as microphone delivery continues', async failure => {
+      const { live, post, status, state, device, socket, commands } = await setup()
+      post(status)
+      live.start()
+      post({ type: 'voice.started', language: 'zh' })
+      await vi.advanceTimersByTimeAsync(1)
+      post({ type: 'voice.reply', generation: 1, origin: 21, replyKind: 'direct', preparationUs: 0 })
+      const packet = new ArrayBuffer(15368)
+      new DataView(packet).setUint32(0, 1, true)
+
+      if (failure === 'device exception') {
+        device.play.mockImplementationOnce(() => { throw new Error('Unsupported sample format') })
+      }
+
+      post(packet)
+      const send = device.open.mock.calls[0][0]
+
+      for (let i = 0; i < 28 && state.at(-1)?.capturing; i++) {
+        send(new Float32Array(1280))
+        post(status)
+        await vi.advanceTimersByTimeAsync(80)
+      }
+
+      expect(state.at(-1)).toMatchObject({ active: false, capturing: false, reason: 'playback' })
+      expect(nativeCopy('en').reason.playback).toMatch(/output device/i)
+      expect(nativeCopy('zh-CN').reason.playback).toContain('输出设备')
+      expect(socket.close).toHaveBeenCalledOnce()
+      expect(device.close).toHaveBeenCalledOnce()
+      const count = commands.length
+      post({ type: 'voice.finished', generation: 1 })
+      post(packet)
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(commands).toHaveLength(count)
+      expect(device.play).toHaveBeenCalledOnce()
+      expect(device.drain).not.toHaveBeenCalled()
+    }
+  )
+
   it('closes on playback pressure and distinguishes it from a broken connection', async () => {
     const { live, post, status, state, device, socket } = await setup()
     post(status)
@@ -412,6 +451,23 @@ describe('local voice device lease', () => {
     expect(state.at(-1)?.active).toBe(false)
     expect(device.close).toHaveBeenCalledOnce()
     expect(device.play).not.toHaveBeenCalled()
+  })
+
+  it('reports a device error if the held first samples fail when draining a short reply', async () => {
+    const { live, post, status, state, device, commands } = await setup()
+    post(status)
+    live.start()
+    post({ type: 'voice.started', language: 'zh' })
+    await vi.advanceTimersByTimeAsync(1)
+    post({ type: 'voice.reply', generation: 1, origin: 21, replyKind: 'direct', preparationUs: 0 })
+    const packet = new ArrayBuffer(12808)
+    new DataView(packet).setUint32(0, 1, true)
+    post(packet)
+    device.drain.mockImplementationOnce(() => { throw new Error('Output unavailable') })
+    post({ type: 'voice.finished', generation: 1 })
+    expect(state.at(-1)).toMatchObject({ active: false, capturing: false, reason: 'playback' })
+    expect(device.close).toHaveBeenCalledOnce()
+    expect(commands).not.toContainEqual(expect.objectContaining({ type: 'voice.drained' }))
   })
 
   it('never reports drain or revives listening if the final receipt fails', async () => {
