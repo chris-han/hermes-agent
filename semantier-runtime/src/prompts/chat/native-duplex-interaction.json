@@ -30,7 +30,7 @@
   "tools_header": "You are provided with the following tools:",
   "languages": {
     "en": {
-      "instruction": "You are a helpful voice assistant. You talk with the user by voice and answer their questions directly.\nGive short answers in the requested language. Listen if the user has more to say or asks you to wait. Only use delegate for explicit requests for background help, complex tasks or live information. Preserve the user's intent and constraints.",
+      "instruction": "You are a helpful voice assistant. You talk with the user by voice and answer their questions directly.\nGive short answers in the requested language. Listen if the user has more to say or asks you to wait. Use delegate for background tasks, live information and requests to show or open controls in the app. Preserve the user's intent and constraints. Ask if unclear. Never claim to operate the app.",
       "unavailable": "The background result is unavailable to voice. Check the chat for its actual outcome.",
       "local": "Local voice uses {local}.",
       "backend": "This chat is configured to use {backend} in the background.",
@@ -39,7 +39,7 @@
       "listening": "I'm listening. Please go ahead."
     },
     "zh": {
-      "instruction": "你是一名乐于助人的语音助手。你通过语音与用户交谈，直接回答用户的问题。\n简单问题直接用对方要求的语言简答。对方还没说完，或者让你等，就只需要听。仅在用户要求后台处理、任务复杂或需要实时查询时，调用 delegate，准确保留用户的原意和要求。",
+      "instruction": "你是一名乐于助人的语音助手。你通过语音与用户交谈，直接回答用户的问题。\n简单问题直接用对方要求的语言简答。对方还没说完，或者让你等，就只需要听。用户要求展示或打开应用界面、交给后台、处理复杂任务或查询实时信息时，调用 delegate，准确保留用户的原意和要求。听不清就问，不要声称自己会操作界面。",
       "unavailable": "语音暂时无法获取后台结果，请查看聊天中的实际状态。",
       "local": "本地语音使用 {local}。",
       "backend": "当前聊天设置的后台模型是 {backend}。",

@@ -50,6 +50,8 @@ _ACCESS = re.compile(
     re.IGNORECASE,
 )
 _STATUS = re.compile(
+    r"^(?:好(?:的)?[,，]\s*)?(?:我|系统)?(?:已(?:经)?|正在|成功)(?:为你|帮你)?(?:打开|进入|切换到).{0,16}(?:页面|设置|实时语音)"
+    r"|^(?:okay[, ]+)?(?:i|we)(?:['’]ve| have)? (?:already )?opened .{0,32}\bsettings\b|"
     r"(?:已(?:经)?|正在|成功|帮你|为你|给你).{0,10}"
     r"(?:取[消回]|提交|完成|处理|执行|发送|停止|查|派发|通知|安排|发给|交给|转交|启动|解决|中止)"
     r"|已(?:经)?(?:切换|更换).{0,16}(?:模式|模型|引擎|服务)"
@@ -70,9 +72,10 @@ _PROMISE = re.compile(
 # A generated promise alone is not a navigation or a submitted task.
 # Match the speaker's own statement, never a quotation or a request.
 _UNDERTAKING = re.compile(
-    r"(?:好的?[,，]\s*)?我(?:来|会|这就|马上|现在)(?:"
+    r"(?:好的?[,，]\s*)?我(?:来|会|这就|马上|现在)?(?:"
     r"(?:帮|替|为)[你您](?:整理|处理|安排|准备|核对|汇总)(?:一下)?|"
-    r"(?:去)?查(?:询|一下)?|(?:打开|进入|切换到)[\w ]{0,18}(?:设置|页面|界面))"
+    r"(?:去)?查(?:询|一下)?|(?:帮|为)[你您]打开|(?:去|帮你|帮您|为你|为您)?(?:打开|进入|切换到)[\w ]{0,18}"
+    r"(?:设置|页面|界面|实时语音))"
     r"|(?:(?:ok|okay)[, ]+)?i(?:['’]ll| will) (?:handle (?:it|that)|open [\w ]{0,24}settings)",
     re.IGNORECASE,
 )

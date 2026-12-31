@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "parent_commit": "3d060df6aa380af0800f23a20abd7f2045f4e19c",
+  "parent_commit": "f5677b858465f2d753d0057b819f314c4b7c852f",
   "files": [
     {
       "path": "MODEL-NOTICE.txt",
@@ -240,7 +240,7 @@
     },
     {
       "path": "pyproject.toml",
-      "sha256": "c5c5e3246d08d3d31c97861f80987455320c0c51d757d5cdd3111eef31b0d016"
+      "sha256": "b4cd0ec67f7235b399f1012733bb007ecfb35b235888ea982be83c33102911e5"
     },
     {
       "path": "src/agents/__init__.py",
@@ -648,11 +648,11 @@
     },
     {
       "path": "src/prompts/chat/native-duplex-interaction.json",
-      "sha256": "7176ba97316dac165bcb5adc6e23cdcbbf44d952b0d9d350447c9d092e55d8df"
+      "sha256": "71b8082503f3c62f1929bdb156426bf195922389882000db5f368dcc7365547d"
     },
     {
       "path": "src/prompts/chat/native-duplex-voice.json",
-      "sha256": "ec3ace9e41e1762e2e81c11f5cf5ad98f7687c2a0628cbbe813d1fe082b8a8a4"
+      "sha256": "d3066f887c855a174f17a73d8e7267413606af59d742846f1cf1792fca1440bb"
     },
     {
       "path": "src/runtime_paths.py",

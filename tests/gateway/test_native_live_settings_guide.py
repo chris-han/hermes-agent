@@ -12,7 +12,11 @@ ANSWER = "在设置中选择语音，然后选择实时语音。"
 
 @pytest.mark.parametrize("question,answer,eligible", [
     (REQUEST, ANSWER, True),
+    ("请让后台帮我打开语音设置里的实时语音。", ANSWER, True),
+    ("请让后台不要帮我打开语音设置里的实时语音。", ANSWER, False),
+    ("请让后台打开语音设置里的实时语音并启用它。", ANSWER, False),
     ("请帮我打开 Voice 设置里的 Live 页面。", ANSWER, True),
+    ("请帮我打开 Voice 设置里的 Live 面。", ANSWER, False),
     ("Please show me Live voice settings.", "Go to Settings, then Voice, then Live.", True),
     ("不要打开语音设置，让我看看实时语音。", ANSWER, False),
     ("请打开语音设置或模型设置。", ANSWER, False),
