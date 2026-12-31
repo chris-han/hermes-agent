@@ -23,6 +23,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { Slot } from '@/contrib/react/slot'
 import { useContributions } from '@/contrib/react/use-contributions'
+import { useSemanticControl } from '@/contrib/semantic-controls'
 import { useI18n } from '@/i18n'
 import { useInventoryCopy } from '@/i18n/capability-inventory'
 import { semantierWorkspaceCopy } from '@/i18n/semantier-workspace'
@@ -68,7 +69,10 @@ import {
 } from './titlebar'
 import { LaneToggleIcon, TitlebarIcon } from './titlebar-icon'
 
+const sidebarState = Symbol('sidebar state')
+
 export interface TitlebarTool extends Tiered {
+  [sidebarState]?: { revision: string; help: string; terms: string[] }
   id: string
   label: string
   active?: boolean
@@ -247,9 +251,17 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
 
   const leftLabel = leftEdge.open ? t.titlebar.hideSidebar : t.titlebar.showSidebar
   const rightLabel = rightEdge.open ? t.titlebar.hideRightSidebar : t.titlebar.showRightSidebar
+  const zh = locale.startsWith('zh')
+  const revision = JSON.stringify([asimov, panesFlipped, narrowViewport, browserRail?.groupId, browserRail?.side])
 
   const sidebarTool: TitlebarTool = {
     ...TITLEBAR_FIXED_TOOLS.sidebar,
+    [sidebarState]: {
+      revision,
+      help: zh ? '收起或展开左侧栏。再次按此按钮即可恢复，当前对话会保留。'
+        : 'Collapse or expand the left pane. Press it again to return. Your conversation stays open.',
+      terms: [leftLabel, leftEdge.open ? 'Hide sidebar' : 'Show sidebar', leftEdge.open ? '隐藏侧边栏' : '显示侧边栏']
+    },
     active: leftEdge.open,
     actionId: 'view.toggleSidebar',
     badge: panesFlipped ? undefined : unreadBadge,
@@ -277,6 +289,12 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
 
   const rightSidebarTool: TitlebarTool = {
     ...TITLEBAR_FIXED_TOOLS['right-sidebar'],
+    [sidebarState]: {
+      revision,
+      help: zh ? '收起或展开右侧栏。再次按此按钮即可恢复，当前对话会保留。'
+        : 'Collapse or expand the right pane. Press it again to return. Your conversation stays open.',
+      terms: [rightLabel, rightEdge.open ? 'Hide right sidebar' : 'Show right sidebar', rightEdge.open ? '隐藏右侧栏' : '显示右侧栏']
+    },
     active: rightEdge.open,
     actionId: 'view.toggleRightSidebar',
     badge: panesFlipped ? unreadBadge : undefined,
@@ -856,6 +874,14 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
 }
 
 function TitlebarToolButton({ navigate, tool }: { navigate: ReturnType<typeof useNavigate>; tool: TitlebarTool }) {
+  const sidebar = tool[sidebarState]
+  const id = tool.actionId
+
+  const ref = useSemanticControl(sidebar && id && tool.onSelect && tool.active !== undefined ? {
+    ...sidebar, id, value: tool.active ? 'open' : 'closed', allowed: !tool.disabled,
+    action: { id, run: tool.onSelect, effect: { id, value: tool.active ? 'closed' : 'open' } }
+  } : undefined)
+
   // Titlebar actions never show an active background — state reads from the
   // icon itself (e.g. the mute/unmute glyph). aria-pressed still carries it
   // for a11y.
@@ -906,6 +932,7 @@ function TitlebarToolButton({ navigate, tool }: { navigate: ReturnType<typeof us
           tool.onSelect?.(event)
         }}
         onPointerDown={event => event.stopPropagation()}
+        ref={ref}
         size="icon-titlebar"
         type="button"
         variant="utility"

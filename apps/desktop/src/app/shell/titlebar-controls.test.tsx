@@ -9,6 +9,7 @@ import { PALETTE_AREA, usePaletteContributions } from '@/app/command-palette/con
 import { createBrowserWorkspaceHost } from '@/browser-workspace-host'
 import { createPluginContext } from '@/contrib/plugin'
 import { registry } from '@/contrib/registry'
+import { discoverControls, observeControl, resolveControl } from '@/contrib/semantic-controls'
 import { I18nProvider } from '@/i18n'
 import { AsimovIconContext } from '@/lib/icons'
 import { installRendererHost } from '@/renderer-host'
@@ -79,6 +80,32 @@ describe('TitlebarControls fixed clusters', () => {
 
     expect(windowControls()).not.toBeNull()
     expect(appControls()).not.toBeNull()
+  })
+
+  it('exposes the mounted sidebar action and observes the same state change as a manual click', () => {
+    renderControls('/demo', { asimov: true })
+    const button = screen.getByRole('button', { name: 'Hide sidebar' })
+    const rect = vi.spyOn(button, 'getBoundingClientRect').mockReturnValue(new DOMRect(200, 4, 30, 30))
+    Object.defineProperty(globalThis.document, 'elementFromPoint', { configurable: true, value: () => button })
+
+    try {
+      const [before] = discoverControls()
+      expect(before).toMatchObject({ name: 'Hide sidebar', value: 'open' })
+      expect(before.help).toBeTruthy()
+      act(() => { resolveControl(before)?.run?.() })
+      expect(button.getAttribute('aria-pressed')).toBe('false')
+      const closed = observeControl(before.id)!
+      expect(closed).toMatchObject({ value: 'closed', ref: before.ref, name: 'Show sidebar' })
+      expect(resolveControl(before)).toBeUndefined()
+      rect.mockReturnValue(new DOMRect(500, 18, 30, 30))
+      fireEvent.click(button)
+      expect(observeControl(before.id)).toMatchObject({ value: 'open', ref: before.ref })
+      expect(resolveControl(before)).toBeUndefined()
+      expect(button.getAttribute('aria-pressed')).toBe('true')
+    } finally {
+      rect.mockRestore()
+      Reflect.deleteProperty(globalThis.document, 'elementFromPoint')
+    }
   })
 
   it('keeps the positional left toggle in the fixed application header slot', () => {

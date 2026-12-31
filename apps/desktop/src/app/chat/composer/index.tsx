@@ -15,6 +15,7 @@ import { useTourMarker } from '@/app/chat/tour-marker'
 import type { GatewayRequester } from '@/app/contrib/types'
 import { useHudComposerDrag } from '@/app/hud/composer-drag'
 import { useBusyInputMode } from '@/app/session/hooks/use-busy-input-mode'
+import { LiveSettingsLink } from '@/app/settings/live-settings-link'
 import { ComposerApprovalMode } from '@/app/shell/approval-mode-menu'
 import { ComposerActivityAnchor } from '@/components/chat/composer-activity'
 import { composerFloatingStrip, composerInputBacking } from '@/components/chat/composer-dock'
@@ -67,6 +68,7 @@ import {
 } from './composer-utils'
 import { ContextMenu } from './context-menu'
 import { COMPOSER_AREAS, resolveComposerHint, useComposerHint } from './contrib'
+import { ControlHelp } from './control-help'
 import { ComposerControls } from './controls'
 import { ComposerDirectiveActions } from './directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-affordance'
@@ -1606,6 +1608,12 @@ export function ChatBar({
                   />
                   <VoicePlaybackActivity />
                   <NativeVoiceReview decide={native.review} view={native.view} />
+                  {scope.target === 'main' && (
+                    <div className="flex min-w-0 flex-wrap items-center gap-1 empty:hidden">
+                      {native.view?.capturing && <LiveSettingsLink end={native.end} offer={native.view.presentation} />}
+                      <ControlHelp active={!!native.view?.capturing} key={sessionId} offer={native.view?.presentation} />
+                    </div>
+                  )}
                   {queueEdit && editingQueuedPrompt && <QueuedEditBanner onExit={exitQueuedEdit} />}
                   {attachments.length > 0 && <AttachmentList attachments={attachments} onRemove={onRemoveAttachment} />}
                   <AdaptiveComposer

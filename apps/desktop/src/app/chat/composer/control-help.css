@@ -1,0 +1,25 @@
+/* The outline follows the mounted control, including reflow and DPI changes.
+   It has no hit target, no focus behavior and no persistent selected state. */
+button[data-action-cue],
+[role="group"][data-action-cue="observed"] {
+  --action-cue-visible: 1;
+  /* The shared button normally transitions every property. An outline
+     must be visible from the first sampled frame, including on Guide. */
+  transition-property: background-color, color, border-color;
+  outline: 2px solid var(--ui-text-primary, currentColor);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--ui-text-primary, currentColor) 12%, transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  button[data-action-cue="show"],
+  button[data-action-cue="with"] {
+    animation: present-control 500ms ease-out;
+  }
+}
+
+@keyframes present-control {
+  0% { outline-offset: 7px; }
+  65% { outline-offset: 0; }
+  100% { outline-offset: 3px; }
+}

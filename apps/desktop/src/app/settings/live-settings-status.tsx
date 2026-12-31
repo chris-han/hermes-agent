@@ -1,9 +1,10 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 
 import { getApiRequestConnection } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { SegmentedControl } from '@/components/ui/segmented-control'
+import { useSemanticControl } from '@/contrib/semantic-controls'
 import { useI18n } from '@/i18n'
 import { nativeCopy } from '@/i18n/native-voice'
 import { type LiveCatalog, type NativeVoice, requestNativeVoices, type VoiceRoute } from '@/lib/native-voice-catalog'
@@ -11,6 +12,8 @@ import { nativeTransport } from '@/lib/native-voice-transport'
 import { $activeGatewayRoute, requestGatewayForAgent } from '@/store/gateway'
 import { $connection } from '@/store/session'
 
+import { LiveSettingsContext } from './live-settings-context'
+import { liveVoiceControl } from './live-settings-contract'
 import { LiveTranscriptionSettings } from './live-transcription-settings'
 import { ListRow } from './primitives'
 
@@ -141,7 +144,12 @@ function VoiceChoices({ route }: { route: VoiceRoute }) {
     }
   }, [profile, endpoint, connectionId, locale, stop])
 
+  const active = useContext(LiveSettingsContext)?.active
+
   useEffect(() => {
+    // Ending the overlaid call retires its busy snapshot. Re-read the
+    // catalog instead of attributing that lease to a different session.
+    setCatalog(undefined)
     void perform('list')
 
     const change = () => {
@@ -159,10 +167,19 @@ function VoiceChoices({ route }: { route: VoiceRoute }) {
       document.removeEventListener('visibilitychange', change)
       cancelRequest()
     }
-  }, [perform, stop, cancelRequest])
+  }, [active, perform, stop, cancelRequest])
 
   const reason = catalog?.reason
-  const status = voiceStatusText(locale, reason, failed)
+  const inCall = active && reason === 'busy' && !failed
+
+  const status = inCall ? (zh ? '当前语音会话正在使用' : 'In use by this voice conversation')
+    : voiceStatusText(locale, reason, failed)
+
+  const check = useSemanticControl(active ? {
+    id: liveVoiceControl, value: 'displayed', help: status,
+    allowed: Boolean(reason && !failed && !pending && connectionId === getApiRequestConnection()),
+    revision: JSON.stringify([profile, reason, catalog?.selected, catalog?.rate])
+  } : undefined)
 
   const state: Record<NativeVoice['state'], string> = zh
     ? { available: '可从离线分发包下载', bundled: '内置默认', installed: '已安装', unavailable: '不可用' }
@@ -187,16 +204,16 @@ function VoiceChoices({ route }: { route: VoiceRoute }) {
       title={zh ? '语速' : 'Speech speed'}
     />}
     <ListRow
-      action={<Button disabled={Boolean(pending)} onClick={() => void perform('list')} size="sm" type="button" variant="outline">
+      action={<Button disabled={Boolean(pending)} onClick={() => void perform('list')} ref={check} size="sm" type="button" variant="outline">
         {zh ? '重新检查' : 'Check again'}
       </Button>}
       description={zh
         ? '下次会话使用所选音色。试听播放预制片段，不开启麦克风。不会保存原始录音。'
         : 'Your choice applies next session. Previews play a sample with the mic off. Original recordings are never saved.'}
-      hint={<span className={reason === 'ready' ? 'text-muted-foreground' : 'text-amber-700 dark:text-amber-400'} role="status">
+      hint={<span className={reason === 'ready' || inCall ? 'text-muted-foreground' : 'text-amber-700 dark:text-amber-400'} role="status">
         {zh ? '上次检查 · ' : 'Last check · '}{status}
       </span>}
-      id="setting-field-voice.local_duplex_voice"
+      id={'setting-field-' + liveVoiceControl}
       title={copy.engine}
     />
     {catalog?.voices.map(voice => {

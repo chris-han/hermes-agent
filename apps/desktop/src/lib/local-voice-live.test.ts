@@ -57,6 +57,96 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+describe('same-turn presentation evidence', () => {
+  it.each(['onset', 'stop', 'end', 'disconnect', 'mute', 'yield', 'new reply', 'expiry', 'guidance stop'])(
+    'offers one heard result and invalidates it on %s', async reason => {
+      const { live, post, status, device, socket, state } = await setup()
+      post(status)
+      live.start()
+      post({ type: 'voice.started', language: 'zh' })
+      await vi.advanceTimersByTimeAsync(1)
+
+      const clock = (frame: number, onset: boolean, end: boolean) => {
+        device.timing.capture(new Float32Array(1280).fill(.4), performance.now())
+        post({ type: 'voice.clock', frame, onset, end, processingUs: 2, synthesisUs: 0, first: false, echo: false })
+      }
+
+      clock(0, true, false)
+      clock(1, false, true)
+      post({ type: 'voice.reply', generation: 1, origin: 1, replyKind: 'result', preparationUs: 0, assistantRowId: 53 })
+      const packet = new ArrayBuffer(15368)
+      new DataView(packet).setUint32(0, 1, true)
+      post(packet)
+      expect(state.at(-1)?.presentation).toBeUndefined()
+      device.progress.mockReturnValue({ queuedSamples: 7680, playedSamples: 480, deviceClock: true, audible: false })
+      await vi.advanceTimersByTimeAsync(180)
+      expect(state.at(-1)?.presentation).toBeUndefined()
+      const heard = { queuedSamples: 7680, playedSamples: 1040, deviceClock: true, audible: true }
+      device.progress.mockReturnValue(heard)
+      await vi.advanceTimersByTimeAsync(180)
+      const offer = state.at(-1)?.presentation
+      expect(offer).toMatchObject({ origin: 1, generation: 1, assistantRowId: 53, playedSamples: 1040, scope: route })
+      expect(offer?.claim()).toBe(true)
+      expect(offer?.claim()).toBe(false)
+
+      if (reason === 'guidance stop') {
+        offer?.interrupt()
+        offer?.interrupt()
+        expect(device.stop).toHaveBeenCalledTimes(1)
+        expect(offer?.signal.aborted).toBe(true)
+        expect(state.at(-1)?.presentation).toBeUndefined()
+        expect(state.at(-1)?.capturing).toBe(true)
+        live.close()
+
+        return
+      }
+
+      post({ type: 'voice.finished', generation: 1 })
+      device.drain.mock.calls[0][0]({ ...heard, playedSamples: 7680 })
+      expect(state.at(-1)?.presentation).toBe(offer)
+
+      if (reason === 'onset') { clock(2, true, false) }
+
+      if (reason === 'stop') { live.stopTurn() }
+
+      if (reason === 'end') { live.end() }
+
+      if (reason === 'disconnect') { socket.onclose?.call(socket, {} as CloseEvent) }
+
+      if (reason === 'mute') { live.toggleMute() }
+
+      if (reason === 'yield') { post({ type: 'voice.yield', generation: 1, reason: 'user_talk_over' }) }
+
+      if (reason === 'new reply') {
+        post({ type: 'voice.reply', generation: 2, origin: 1, replyKind: 'direct', preparationUs: 0 })
+        offer?.interrupt()
+        expect(device.stop).not.toHaveBeenCalled()
+      }
+
+      if (reason === 'expiry') { await vi.advanceTimersByTimeAsync(60_000) }
+      expect(offer?.signal.aborted).toBe(true)
+      expect(state.at(-1)?.presentation).toBeUndefined()
+      live.close()
+    }
+  )
+
+  it('cannot borrow a stale origin or a direct reply to explain a new action', async () => {
+    const { live, post, state, status, device } = await setup()
+    post(status)
+    live.start()
+    post({ type: 'voice.started', language: 'zh' })
+    await vi.advanceTimersByTimeAsync(1)
+    device.progress.mockReturnValue({ queuedSamples: 7680, playedSamples: 480, deviceClock: true, audible: true })
+    post({ type: 'voice.reply', generation: 1, origin: 21, replyKind: 'result', preparationUs: 0, assistantRowId: 10 })
+    const packet = new ArrayBuffer(15368)
+    new DataView(packet).setUint32(0, 1, true)
+    post(packet)
+    expect(state.at(-1)?.playbackConfirmed).toBe(true)
+    expect(state.at(-1)?.presentation).toBeUndefined()
+    live.close()
+  })
+})
+
 describe('released voice row identity', () => {
   it.each(['frozen clock', 'device exception'] as const)(
     'stops a connected reply on %s even as microphone delivery continues', async failure => {

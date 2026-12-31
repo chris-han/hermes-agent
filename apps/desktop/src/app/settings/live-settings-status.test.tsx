@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { LiveCatalog, requestNativeVoices } from '@/lib/native-voice-catalog'
 
+import { LiveSettingsContext } from './live-settings-context'
 import { LiveSettingsStatus } from './live-settings-status'
 
 const mock = vi.hoisted(() => ({
@@ -85,6 +86,27 @@ beforeEach(() => {
 })
 
 describe('Live voice controls', () => {
+  it('reads the catalog again when the covered call ends without attributing its old lease to another session', async () => {
+    const chat = { pathname: '/demo', hash: '', search: '', key: '1', state: null, unstable_mask: undefined }
+    const context = { active: { chat, end: vi.fn() }, destination: '/settings', release: vi.fn(), open: vi.fn() }
+
+    const show = (active?: typeof context.active) => (
+      <LiveSettingsContext.Provider value={{ ...context, active }}>
+        <LiveSettingsStatus localVoice scopeProfile="work" />
+      </LiveSettingsContext.Provider>
+    )
+
+    mock.request.mockResolvedValueOnce({ ...list, reason: 'busy' }).mockResolvedValueOnce({ ...list, reason: 'ready' })
+    const view = render(show(context.active))
+
+    await screen.findByText(/In use by this voice conversation/)
+    view.rerender(show())
+    await screen.findByText(/Last check · Ready/)
+    expect(mock.request).toHaveBeenCalledTimes(2)
+    expect(mock.request.mock.calls.every(([, action]) => action === 'list')).toBe(true)
+    expect(mock.save).not.toHaveBeenCalled()
+  })
+
   it('does not open any native request on an unsupported connection', () => {
     render(<LiveSettingsStatus localVoice={false} />)
     expect(screen.getByText(/require a local Windows/)).toBeTruthy()

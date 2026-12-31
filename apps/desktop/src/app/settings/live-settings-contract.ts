@@ -1,6 +1,7 @@
 /** Schema fields rendered on Voice > Live. The scoped controls have their own rows. */
 export const LIVE_FIELDS = ['voice.voice_chat_mode', 'voice.gpt_live.voice', 'voice.gpt_live.instructions'] as const
-export const LIVE_CONTROLS = ['voice.local_duplex_rate', 'voice.local_duplex_voice', 'stt.post_model', 'stt.post_session'] as const
+export const liveVoiceControl = 'voice.local_duplex_voice'
+export const LIVE_CONTROLS = ['voice.local_duplex_rate', liveVoiceControl, 'stt.post_model', 'stt.post_session'] as const
 
 /** Cloud voice IDs are not native SemantierLive voice IDs. */
 export function liveFieldVisible(key: string, mode: unknown): boolean {

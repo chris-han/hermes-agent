@@ -7,6 +7,21 @@ import {
 } from './native-duplex-contract'
 import type { Heard } from './native-duplex-timing'
 
+/** A one-use, local correlation, never a transport command or permission. */
+export interface HeardReply {
+  id: string
+  scope: Readonly<VoiceScope>
+  origin: number
+  generation: number
+  assistantRowId: number
+  playedSamples: number
+  audibleAt: number
+  expiresAt: number
+  signal: AbortSignal
+  claim(): boolean
+  interrupt(): void
+}
+
 export interface NativeView extends NativeAvailability {
   active: boolean
   capturing: boolean
@@ -18,6 +33,7 @@ export interface NativeView extends NativeAvailability {
   playbackConfirmed?: boolean
   /** Present only for a released terminal answer with a complete persisted turn. */
   assistantRowId?: number
+  presentation?: HeardReply
   /** This Chat just released Live while its delegated Chat work may still be running. */
   afterEnd?: boolean
   canAttach?: boolean
@@ -68,6 +84,10 @@ export class LocalVoice {
   private readonly scope: VoiceScope
   private readonly frames = new NativeFrames()
   private generation = 0
+  private latestInput?: number
+  private pendingReply?: { origin: number; assistantRowId: number }
+  private replyScope?: AbortController
+  private replyDeadline?: ReturnType<typeof setTimeout>
   private patchSamples?: number
   private next = 0
   private playing = false
@@ -202,6 +222,7 @@ export class LocalVoice {
       throw new Error('Invalid reply')
     }
 
+    this.retireReply()
     this.generation++
     this.device.timing.answer(performance.now(), {
       origin: Number(origin), generation: this.generation, replyKind, preparationUs: Number(preparationUs)
@@ -210,13 +231,60 @@ export class LocalVoice {
     this.next = 0
     const row = msg.assistantRowId
     const assistantRowId = replyKind === 'result' && typeof row === 'number' && Number.isSafeInteger(row) && row > 0 ? row : undefined
+
+    if (assistantRowId && origin === this.latestInput && !this.view.muted) {
+      this.pendingReply = { origin: Number(origin), assistantRowId }
+      this.latestInput = undefined
+    }
+
     this.update({ phase: 'speaking', assistantRowId, playbackConfirmed: false, review: undefined, notice: undefined })
+  }
+
+  private retireReply() {
+    this.pendingReply = undefined
+    clearTimeout(this.replyDeadline)
+    this.replyScope?.abort()
+    this.replyScope = undefined
+
+    if (this.view.presentation) { this.update({ presentation: undefined }) }
+  }
+
+  private heardReply(playedSamples: number) {
+    if (!this.pendingReply || !this.view.capturing || this.view.muted) { return }
+    const { origin, assistantRowId } = this.pendingReply
+    this.pendingReply = undefined
+    const scope = this.scope
+    const generation = this.generation
+    const audibleAt = performance.now()
+    const expiresAt = audibleAt + 30_000
+    const controller = new AbortController()
+    this.replyScope = controller
+    let claimed = false
+    this.replyDeadline = setTimeout(() => this.retireReply(), expiresAt - audibleAt)
+    this.update({ presentation: {
+      id: crypto.randomUUID(), scope, origin, generation, assistantRowId,
+      playedSamples, audibleAt, expiresAt, signal: controller.signal,
+      interrupt: () => {
+        // A late Stop from an earlier step cannot cut a new utterance.
+        if (!controller.signal.aborted && this.generation === generation && this.playing) { this.stopTurn() }
+      },
+      claim: () => {
+        if (claimed || controller.signal.aborted || this.generation !== generation || performance.now() >= expiresAt ||
+          !this.view.capturing || this.socket?.readyState !== 1) { return false }
+
+        claimed = true
+
+        return true
+      }
+    } })
   }
 
   private presentation(state: 'playing' | 'drained' | 'interrupted', progress: Playback) {
     const { queuedSamples, playedSamples, deviceClock, audible } = progress
 
     if (this.send('presentation', { generation: this.generation, queuedSamples, playedSamples, deviceClock, audible, state })) {
+      if (state !== 'interrupted' && deviceClock && audible && playedSamples > 0) { this.heardReply(playedSamples) }
+
       return true
     }
 
@@ -357,7 +425,13 @@ export class LocalVoice {
         if (!this.device) { throw new Error('Missing capture') }
         this.device.timing.heard(msg as unknown as Heard, performance.now())
 
-        if (msg.onset) { this.clearControls() }
+        if (msg.onset) {
+          this.retireReply()
+          this.latestInput = undefined
+          this.clearControls()
+        }
+
+        if (msg.end) { this.latestInput = Number(msg.frame) }
 
         break
 
@@ -525,6 +599,8 @@ export class LocalVoice {
 
   toggleMute() {
     if (!this.view.capturing) { return }
+    this.retireReply()
+    this.latestInput = undefined
     const muted = !this.view.muted
     this.frames.mute()
     this.device?.mute(muted)
@@ -552,6 +628,9 @@ export class LocalVoice {
   }
 
   private cut(interrupted = false) {
+    this.retireReply()
+    this.latestInput = undefined
+
     if (!this.playing || !this.device) { return }
     this.playing = false
     clearTimeout(this.progressTimer)
@@ -612,6 +691,7 @@ export class LocalVoice {
   private shutdown() {
     if (this.closed) { return }
     this.closed = true
+    this.retireReply()
     this.playing = false
     clearTimeout(this.progressTimer)
     clearTimeout(this.watchdog)
