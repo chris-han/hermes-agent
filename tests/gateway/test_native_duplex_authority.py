@@ -595,6 +595,18 @@ async def test_live_owner_receipt_does_not_stall_microphone_when_publication_loc
     assert turn.admission not in owner.waiters
 
 
+@pytest.mark.parametrize("turn,expected", [
+    ({"complete": True, "final_assistant_row_id": 8, "row_ids": [3, 8]}, 8),
+    ({"complete": False, "final_assistant_row_id": 8, "row_ids": [8]}, None),
+    ({"complete": True, "final_assistant_row_id": 8, "row_ids": [7]}, None),
+    ({"complete": True, "final_assistant_row_id": True, "row_ids": [1]}, None),
+    (None, None),
+])
+def test_voice_reuses_only_a_bound_complete_assistant_row(turn, expected):
+    from gateway.native_duplex.authority import ReleasedAnswer
+    assert ReleasedAnswer.from_turn(turn).assistant_row_id == expected
+
+
 @pytest.mark.asyncio
 async def test_prepared_result_cannot_cross_a_typed_successor(fixture):
     from gateway.session_contract import Submission

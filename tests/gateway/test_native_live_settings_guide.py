@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from gateway.native_duplex.authority import ReleasedAnswer
 from tests.gateway.test_native_duplex_transport import command, create, packet
 
 
@@ -41,7 +42,7 @@ async def test_offer_waits_for_the_authorized_terminal_generation(current, onset
     host, stream = create()
     host.frames[24][0]["interaction"][0]["proposal"]["text"] = REQUEST
     host.answer = AsyncMock(return_value=ANSWER)
-    host.release_answer = AsyncMock(return_value=current)
+    host.release_answer = AsyncMock(return_value=ReleasedAnswer(171) if current else None)
     try:
         await stream.control(command("start"), "zh")
         for frame in range(25):
@@ -56,7 +57,7 @@ async def test_offer_waits_for_the_authorized_terminal_generation(current, onset
         assert len(offers) == int(current and not onset)
         if offers:
             assert offers[0] == command("reply", origin=23, generation=1, replyKind="result",
-                                        preparationUs=offers[0]["preparationUs"],
+                                        preparationUs=offers[0]["preparationUs"], assistantRowId=171,
                                         guide={"target": "voice.live", "speechEpoch": stream.epoch})
         host.release_answer.assert_awaited_once()
     finally:

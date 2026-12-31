@@ -94,7 +94,9 @@ class Owner:
     async def answer_current(self, turn):
         return self.active()
 
-    release_answer = answer_current
+    async def release_answer(self, turn):
+        from gateway.native_duplex.authority import ReleasedAnswer
+        return ReleasedAnswer() if self.active() else None
 
     async def send_json(self, message):
         self.sent.append(message)

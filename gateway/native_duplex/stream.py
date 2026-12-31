@@ -474,7 +474,8 @@ class VoiceStream:
                 raise ValueError("unbound native terminal playback")
             origin, received, turn, guide = self.terminal
             self.terminal = None
-            if not await self.chat.release_answer(turn):
+            released = await self.chat.release_answer(turn)
+            if not released:
                 # The worker allocated a generation while waiting for an ACK
                 # to drain. Retire it on both ends without releasing any PCM.
                 await self.service.call(self.client, "abort")
@@ -486,6 +487,8 @@ class VoiceStream:
                 return False
             preparation = (perf_counter_ns() - received) // 1000
             kind = "result"
+            if released.assistant_row_id is not None:
+                offer["assistantRowId"] = released.assistant_row_id
             if guide and self.last_onset < origin:
                 offer["guide"] = {"target": "voice.live", "speechEpoch": self.epoch}
             self._stage_history(close=True)
