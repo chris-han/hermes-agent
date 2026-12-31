@@ -10,6 +10,8 @@ class MicrophoneInput extends AudioWorkletProcessor {
   private samples = new Float32Array(1280)
   private next?: number
   private offset = 0
+  private readonly readyAt = currentFrame + this.samples.length
+  private ready = false
 
   process(inputs: Float32Array[][]) {
     const channel = inputs[0]?.[0]
@@ -21,7 +23,17 @@ class MicrophoneInput extends AudioWorkletProcessor {
     }
 
     if (!channel?.length) {
-      if (this.next === undefined) { return true }
+      if (this.next === undefined) {
+        // Chromium can skip or repeat early quanta while the graph starts.
+        // Run one block without a source before connecting the microphone.
+        if (!this.ready && currentFrame >= this.readyAt) {
+          this.ready = true
+          this.port.postMessage('ready')
+        }
+
+        return true
+      }
+
       this.port.postMessage(null)
 
       return false
