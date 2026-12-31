@@ -9,6 +9,7 @@ import uuid
 from dataclasses import dataclass
 from time import perf_counter_ns
 
+from .live_guide import offers_live_settings
 from .playback import Playback, ReceiptWriter
 from .speech import FAST_BYTES, FRAME_BYTES, PLAY_BYTES
 from .speech import task_text, trusted_text
@@ -49,6 +50,7 @@ class VoiceStream:
         self.delegated_origin = self.submitted_origin = None
         self.used = False
         self.generation = self.sequence = self.index = 0
+        self.last_onset = -1
         self.playing = self.finished = False
 
     async def event(self, kind, **fields):
@@ -361,7 +363,8 @@ class VoiceStream:
         # cancel_queued publishes before returning. Its own receipt must be
         # checked before this observer can retire the current voice Turn.
         async with self._settlement:
-            return turn, await self.chat.answer(turn)
+            answer = await self.chat.answer(turn)
+            return turn, answer, offers_live_settings(words, answer)
 
     async def flush(self):
         # Process an already queued stop/disconnect before releasing settlement.
@@ -383,7 +386,7 @@ class VoiceStream:
         self.response = self.review = self.submitted_origin = None
         origin, self.delegated_origin = self.delegated_origin, None
         try:
-            turn, words = task.result()
+            turn, words, guide = task.result()
             if turn.origin != origin:
                 raise PermissionError("foreign voice response")
             if words and not await self.chat.answer_current(turn):
@@ -401,7 +404,7 @@ class VoiceStream:
         meta, _ = await self.service.call(self.client, "interaction_result", origin=origin,
                                           text=text, status="done" if words else "failed")
         if meta["accepted"] and words:
-            self.terminal = (origin, self.terminal_at, turn)
+            self.terminal = (origin, self.terminal_at, turn, guide)
         else:
             await self.event("inChat")
         self.writer.project()
@@ -426,6 +429,7 @@ class VoiceStream:
             synthesisUs=result.get("synthesis_us", 0), first="audio" in result and result["audio"][1] == 0,
         )
         if result["onset"]:
+            self.last_onset = result["frame"]
             self._retire_hint()
             self.review = None
             if not self.playing:
@@ -464,10 +468,11 @@ class VoiceStream:
 
     async def _begin_reply(self, result):
         preparation = 0
+        offer = {}
         if "result_origin" in result:
             if not self.terminal or result["result_origin"] != self.terminal[0]:
                 raise ValueError("unbound native terminal playback")
-            origin, received, turn = self.terminal
+            origin, received, turn, guide = self.terminal
             self.terminal = None
             if not await self.chat.release_answer(turn):
                 # The worker allocated a generation while waiting for an ACK
@@ -481,6 +486,8 @@ class VoiceStream:
                 return False
             preparation = (perf_counter_ns() - received) // 1000
             kind = "result"
+            if guide and self.last_onset < origin:
+                offer["guide"] = {"target": "voice.live", "speechEpoch": self.epoch}
             self._stage_history(close=True)
         else:
             origin = self.history_origin
@@ -489,7 +496,8 @@ class VoiceStream:
             kinds = {event["kind"] for event in result.get("interaction", ())}
             kind = "progress" if kinds & {"tool_started", "delegate_proposal"} else "direct"
         self.playback = Playback(origin, self.generation, kind)
-        await self.event("reply", generation=self.generation, origin=origin, replyKind=kind, preparationUs=preparation)
+        await self.event("reply", generation=self.generation, origin=origin, replyKind=kind, preparationUs=preparation,
+                         **offer)
         return True
 
     async def _progress(self):

@@ -674,7 +674,7 @@ async def test_accepted_terminal_reply_cannot_start_after_a_typed_successor(fixt
     stream = VoiceStream(device, device, route, "key", SCOPE)
     stream.epoch, stream.language, stream.delegated_origin = route.epoch, "zh", turn.origin
     stream.response = asyncio.get_running_loop().create_future()
-    stream.response.set_result((turn, "Two."))
+    stream.response.set_result((turn, "Two.", True))
     try:
         await stream.flush()
         assert any(op == "interaction_result" and fields["status"] == "done" for op, fields in device.calls)
