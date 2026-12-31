@@ -424,7 +424,7 @@ export function ContribWiring({ children, globalHeader = false }: { children: Re
   // The routing itself lives in createSessionRpcDispatcher (routed by the
   // session the RPC targets, owner ladder in resolveSessionRpcOwner) so the
   // exact production dispatcher is what the integration tests drive.
-  const dispatchSessionRpc = useMemo(
+  const requestGateway = useMemo(
     () =>
       createSessionRpcDispatcher({
         ambientRequest: ambientRequestGateway,
@@ -433,13 +433,6 @@ export function ContribWiring({ children, globalHeader = false }: { children: Re
         sessionStateByRuntimeIdRef
       }),
     [ambientRequestGateway, runtimeIdByStoredSessionIdRef, selectedStoredSessionIdRef, sessionStateByRuntimeIdRef]
-  )
-
-  const requestGateway = useCallback<AmbientGatewayRequest>(
-    (method, params, timeoutMs, signal) => {
-      return dispatchSessionRpc(method, params, timeoutMs, signal)
-    },
-    [dispatchSessionRpc]
   )
 
   const { loadMoreMessagingForPlatform, loadMoreSessions, refreshCronJobs, refreshMessagingSessions, refreshSessions } =
