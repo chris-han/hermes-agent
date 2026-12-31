@@ -67,6 +67,15 @@ _PROMISE = re.compile(
     r"|\b(?:i|we)(?:['’]ll| will)\s+(?:look (?:it|that) up|submit|send|cancel)\b",
     re.IGNORECASE,
 )
+# A generated promise alone is not a navigation or a submitted task.
+# Match the speaker's own statement, never a quotation or a request.
+_UNDERTAKING = re.compile(
+    r"(?:好的?[,，]\s*)?我(?:来|会|这就|马上|现在)(?:"
+    r"(?:帮|替|为)[你您](?:整理|处理|安排|准备|核对|汇总)(?:一下)?|"
+    r"(?:去)?查(?:询|一下)?|(?:打开|进入|切换到)[\w ]{0,18}(?:设置|页面|界面))"
+    r"|(?:(?:ok|okay)[, ]+)?i(?:['’]ll| will) (?:handle (?:it|that)|open [\w ]{0,24}settings)",
+    re.IGNORECASE,
+)
 
 
 def repeats_playback(proposal, opening, speech):
@@ -140,6 +149,7 @@ class LocalSpeech:
         self.pending = ""
         self.replaced = self.proposing = False
         self.opening = None
+        self.notice = self.after_end = None
 
     def _first_phrase(self, generation, text):
         # A heard lead-in can outlive an abandoned proposal. The very next
@@ -160,6 +170,8 @@ class LocalSpeech:
         claim = _QUOTED.sub(" ", normalized)
         if _INTRODUCTION.match(claim):
             return self.identity
+        if _UNDERTAKING.fullmatch(claim.strip().rstrip("。！.!")):
+            return self.copy["listening"]
         if _STATUS.search(normalized):
             return self.copy["pending"]
         if _PROMISE.search(normalized):
@@ -170,7 +182,13 @@ class LocalSpeech:
             return self.copy["scope"]
         return text
 
-    def present(self, events):
+    def present(self, events, *, allow_follow_up=False):
+        # The checkpoint has one post-END slot for a tool-only message.
+        # Hold only a generated fallback until that slot, never real speech.
+        if self.after_end:
+            held, self.after_end = self.after_end, None
+            if allow_follow_up and not events:
+                yield from held
         for event in events:
             if event.kind == "header":
                 self._begin()
@@ -192,11 +210,23 @@ class LocalSpeech:
                     self.pending = ""
                     yield InteractionEvent("invalid_prediction", event.generation)
                     continue
-                if approved != text or approved == self.identity:
-                    self.replaced = True
-                    self.pending = ""
-                elif self.opening is None:
-                    approved = self._first_phrase(event.generation, approved)
-                yield InteractionEvent("reply_text", event.generation, delta=approved)
+                if approved != text and approved == self.copy["listening"]:
+                    self.notice = InteractionEvent("reply_text", event.generation, delta=approved)
+                else:
+                    self.notice = None
+                    if approved != text or approved == self.identity:
+                        self.replaced = True
+                        self.pending = ""
+                    elif self.opening is None:
+                        approved = self._first_phrase(event.generation, approved)
+                    yield InteractionEvent("reply_text", event.generation, delta=approved)
+            if event.kind == "tool_started":
+                self.notice = None
+            if event.kind == "text_finished" and self.notice:
+                notice, self.notice = self.notice, None
+                if allow_follow_up:
+                    self.after_end = (notice, event)
+                    continue
+                yield notice
             if event.kind != "reply_text":
                 yield event

@@ -263,7 +263,7 @@ class Conversation:
         if dialogue.call is not None:
             events.extend(self._tool_slots())
         started = None
-        events = list(self.speech.present(events))
+        events = list(self.speech.present(events, allow_follow_up=self.origin is not None))
         handlers = {
             "reply_text": self._local_reply_text,
             "tool_started": self._local_reply_close,

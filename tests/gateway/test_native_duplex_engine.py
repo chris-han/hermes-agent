@@ -333,6 +333,49 @@ def test_user_onset_between_ack_and_tool_invalidates_the_turn():
     c.end()
 
 
+def _unconfirmed_reply(opening, next_token):
+    c, model = conversation({21: START, 22: END, 23: next_token})
+    model.start_stream = model.start
+    model.append_stream = lambda chunks, final: model.calls.append(("append", chunks, final))
+    c.dialogue.decode = lambda ids: model.decode_interaction(ids) if ids[0] == TOOL_OPEN else opening
+    input_turn(c)
+    return c
+
+
+@pytest.mark.parametrize("opening", ["好的，我这就去查。", "好的，我这就查。", "好的，我来帮你整理。"])
+def test_generated_placeholder_never_competes_with_the_actual_following_delegate(opening):
+    c = _unconfirmed_reply(opening, TOOL_OPEN)
+    frames = [c.ingest(i, SILENCE) for i in (21, 22, 23)]
+    assert frames[-1].interaction[-1].proposal.text == "Look it up"
+    assert not any(f.started or f.audio for f in frames)
+    assert not any(e.delta for f in frames for e in f.interaction)
+    assert c.take_delegate(20, 23)
+    assert c.receive_delegate_result(20, "The result is ready.")
+    c.end()
+
+
+@pytest.mark.parametrize("barge", [False, True])
+def test_unconfirmed_request_can_clarify_once_but_never_across_an_onset(barge):
+    c = _unconfirmed_reply("好的，我这就打开语音设置。", PAD)
+    frames = [c.ingest(i, SILENCE) for i in (21, 22)]
+    assert not any(f.started or f.audio for f in frames)
+    frame = c.ingest(23, SPEECH if barge else SILENCE)
+    assert bool(frame.started) == (not barge)
+    assert "".join(e.delta for e in frame.interaction) == ("" if barge else c.speech.copy["listening"])
+    assert not c.ingest(24, SILENCE).started
+    c.end()
+
+
+def test_unconfirmed_preamble_never_swallows_an_independent_answer():
+    from gateway.native_duplex.interaction import InteractionEvent as Event
+    from gateway.native_duplex.presentation import LocalSpeech
+
+    speech = LocalSpeech("zh", "")
+    events = [Event("header", 1), Event("reply_text", 1, "好的，我这就去查。"),
+              Event("reply_text", 1, "正确答案是七。"), Event("text_finished", 1)]
+    assert "".join(e.delta for e in speech.present(events)) == "正确答案是七。"
+
+
 def test_elapsed_silence_cannot_manufacture_an_answer_to_a_fragment():
     c, _ = conversation({})
     assert input_turn(c)[-1].complete

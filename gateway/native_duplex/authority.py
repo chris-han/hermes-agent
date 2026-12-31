@@ -111,6 +111,7 @@ class Chat:
 
     def history(self):
         from gateway.session_local_recovery import local_history
+        from hermes_state_messages import native_playback_progress
 
         self.verify()
         # Only actual dialogue is scene context. Never insert tool frames or
@@ -127,6 +128,8 @@ class Chat:
             entry = {"role": role, "text": words}
             playback = (row.get("display_metadata") or {}).get("native_playback")
             if role == "assistant" and playback:
+                if not row.get("display_kind") and not row.get("tool_calls") and native_playback_progress(playback):
+                    continue
                 entry["playback"] = playback["state"]
             recent.append(entry)
         # A local pair can be staged while the same session's canonical task
@@ -136,6 +139,8 @@ class Chat:
                 if pending.get(role):
                     entry = {"role": role, "text": pending[role]}
                     if role == "assistant" and pending.get("playback"):
+                        if native_playback_progress(pending["playback"]):
+                            continue
                         entry["playback"] = pending["playback"]["state"]
                     recent.append(entry)
         # A Chat answer stays in its canonical message. A device observation

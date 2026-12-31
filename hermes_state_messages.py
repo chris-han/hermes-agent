@@ -27,6 +27,14 @@ from hermes_state_identity import (
 logger = logging.getLogger("hermes_state")  # caplog tests pin the origin module's name
 
 
+def native_playback_progress(playback) -> bool:
+    """A voice progress cursor is display evidence, never an answer to replay."""
+    return (isinstance(playback, dict) and playback.get("kind") == "progress"
+            and isinstance(playback.get("epoch"), str) and re.fullmatch(r"[0-9a-f]{32}", playback["epoch"]) is not None
+            and type(playback.get("origin")) is int and playback["origin"] >= 0
+            and type(playback.get("generation")) is int and playback["generation"] > 0)
+
+
 def internal_result_metadata(result_hash, author_bot_id, result_metadata=None):
     """Host-supplied presentation references cannot replace result/author identity."""
     if result_metadata is not None and not isinstance(result_metadata, dict):
@@ -1665,6 +1673,11 @@ class SessionMessagesMixin(SessionMessageCleanupMixin):
             _restore_identity_columns(row, msg)
             msg.update((col, row[col]) for col in ("api_content", "display_kind") if row[col])
             if row["display_metadata"] and (decoded := self._decode_display_metadata(row["display_metadata"])) is not None:
+                # Leave the source and addressed display history intact. Do not
+                # merge a spoken acknowledgement into the real task result.
+                if (repair_alternation and row["role"] == "assistant" and not row["tool_calls"] and not row["display_kind"]
+                        and native_playback_progress(decoded.get("native_playback"))):
+                    continue
                 msg["display_metadata"] = decoded
             if include_summary_markers and row["_compressed_summary"]:
                 msg["_compressed_summary"] = True

@@ -205,6 +205,18 @@ function parseDisplayMetadata(metadata: SessionMessage['display_metadata']): nul
   return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
 }
 
+function isVoiceProgress(message: SessionMessage): boolean {
+  if (message.role !== 'assistant' || message.display_kind ||
+      (Array.isArray(message.tool_calls) && message.tool_calls.length)) { return false }
+  const value = parseDisplayMetadata(message.display_metadata)?.native_playback
+  if (!value || typeof value !== 'object') { return false }
+  const { kind, epoch, origin, generation } = value as Record<string, unknown>
+
+  return kind === 'progress' && typeof epoch === 'string' && /^[a-f0-9]{32}$/.test(epoch) &&
+    typeof origin === 'number' && Number.isSafeInteger(origin) && origin >= 0 &&
+    typeof generation === 'number' && Number.isSafeInteger(generation) && generation > 0
+}
+
 function messageBotAuthor(message: SessionMessage): ChatMessage['botAuthor'] {
   if (message.role !== 'assistant') { return undefined }
   const metadata = parseDisplayMetadata(message.display_metadata)
@@ -428,6 +440,14 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
   }
 
   messages.forEach((message, index) => {
+    // Playback acknowledgments can land after Chat's terminal answer. Keep
+    // their durable row and transcript, without turning them into another answer.
+    if (isVoiceProgress(message)) {
+      absorbRows(result.at(-1), 1)
+
+      return
+    }
+
     if (message.role === 'assistant') {
       nearestAssistant = message
     } else if (message.role === 'user' || message.role === 'system') {
