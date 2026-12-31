@@ -687,6 +687,17 @@ function SidebarSessionRowImpl({
   )
 }
 
+// A one-row change on the wire can recreate the entire page. Use every
+// field (including connection and profile) because row contributions and
+// resume handlers can consume more than the visible title and timestamp.
+function sameSession(a: SessionInfo, b: SessionInfo): boolean {
+  if (a === b) { return true }
+  const keys = Object.keys(a) as (keyof SessionInfo)[]
+
+  return keys.length === Object.keys(b).length &&
+    keys.every(key => Object.hasOwn(b, key) && Object.is(a[key], b[key]))
+}
+
 // The sidebar re-renders on every stream tick ($sessions/$workingSessionIds
 // churn), and it stays mounted beneath every overlay — so an unmemoized row
 // re-rendered the whole list (and its Codicon/label/status-dot subtree) on each
@@ -701,7 +712,7 @@ function SidebarSessionRowImpl({
 // arrives through a store subscription, which re-renders it past this bail.
 function rowPropsEqual(a: SidebarSessionRowProps, b: SidebarSessionRowProps): boolean {
   return (
-    a.session === b.session &&
+    sameSession(a.session, b.session) &&
     a.isPinned === b.isPinned &&
     a.isSelected === b.isSelected &&
     a.unread === b.unread &&

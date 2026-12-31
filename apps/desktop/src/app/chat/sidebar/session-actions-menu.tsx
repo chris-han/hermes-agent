@@ -31,6 +31,7 @@ import { ArchiveOff } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { PROFILE_SWATCHES } from '@/lib/profile-color'
 import { exportSession } from '@/lib/session-export'
+import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { getRendererHost } from '@/renderer-host'
 import { activeGateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
@@ -283,16 +284,16 @@ function useSessionActions({
   // the project menu's appearance-popover guard.
   const suppressCloseFocusRef = useRef(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
-  const tiles = useStore($sessionTiles)
-  const selectedStoredSessionId = useStore($selectedStoredSessionId)
-  const isRemote = useStore($connection)?.mode === 'remote'
+  const isRemote = useStoreSelector($connection, value => value?.mode === 'remote')
   // The row's finished-unread dot is cleared by opening the session (main or
   // tile) — this menu item is the explicit escape hatch for the rest.
-  const isUnread = useStore($unreadFinishedSessionIds).includes(sessionId)
+  const isUnread = useStoreSelector($unreadFinishedSessionIds, ids => ids.includes(sessionId))
 
   // Already showing as a tab somewhere (a tile, or loaded in main — main IS
   // a tab): offering "Open in new tab" again is noise.
-  const alreadyTabbed = sessionId === selectedStoredSessionId || tiles.some(tile => tile.storedSessionId === sessionId)
+  const alreadyTabbed = useStoresSelector([$selectedStoredSessionId, $sessionTiles], () =>
+    sessionId === $selectedStoredSessionId.get() || $sessionTiles.get().some(tile => tile.storedSessionId === sessionId)
+  )
 
   const spec = (partial: Omit<ActionItemSpec, 'onSelect'> & { onSelect: () => void }): ActionItemSpec => partial
 

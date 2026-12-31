@@ -170,8 +170,9 @@ export class LiveSettingsPresentation {
   private observe() {
     const route = this.host.route()
 
-    if (performance.now() - this.dispatched! > 4000) { return this.cancel() }
-
+    // The first Live status read can keep the check button disabled. Observe
+    // only within the original playback deadline checked by paint(), without
+    // starting a second timeout or granting a new window after navigation.
     if (route.path === this.host.destination && route.key !== this.initial.key) {
       const rows = queryAllVisible('[data-tour="voice.local_duplex_voice"]')
 

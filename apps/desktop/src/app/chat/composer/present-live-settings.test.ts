@@ -174,6 +174,24 @@ it.each(['revoked', 'hidden', 'covered', 'remounted', 'disabled', 'route', 'prof
   }
 )
 
+it('waits for a cold Live status read within the original consent window', () => {
+  const { run, open, report } = fixture()
+  run.choose('show', true)
+  vi.advanceTimersByTime(400)
+  const row = mountLive()
+  const check = row.querySelector('button')!
+  check.disabled = true
+  vi.advanceTimersByTime(5000)
+  expect(report.mock.calls.at(-1)?.[0]).toMatchObject({ event: 'DISPATCH' })
+  expect(row.dataset.liveGuideCue).toBeUndefined()
+  check.disabled = false
+  vi.advanceTimersByTime(100)
+  expect(report.mock.calls.at(-1)?.[0]).toMatchObject({ event: 'APPLIED_OBSERVED' })
+  expect(row.dataset.liveGuideCue).toBe('observed')
+  expect(open).toHaveBeenCalledOnce()
+  run.dispose()
+})
+
 it.each(['absent', 'disabled', 'ambiguous', 'foreign', 'revoked', 'changed', 'relabelled'])(
   'never upgrades an issued action with %s readback to success', failure => {
     const { run, report, open, owner } = fixture()
@@ -203,7 +221,7 @@ it.each(['absent', 'disabled', 'ambiguous', 'foreign', 'revoked', 'changed', 're
       }
     }
 
-    vi.advanceTimersByTime(5100)
+    vi.advanceTimersByTime(15_100)
     expect(open).toHaveBeenCalledOnce()
     expect(report.mock.calls.at(-1)?.[0]).toMatchObject({ event: 'EFFECT_UNKNOWN' })
     expect(document.querySelector('[data-live-guide-cue]')).toBeNull()

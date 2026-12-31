@@ -161,8 +161,8 @@ function makeSession(overrides: Partial<SessionInfo> & { title: string }): Sessi
 
 const noop = vi.fn()
 
-const renderRow = (session: SessionInfo, extra?: { card?: boolean }) =>
-  render(
+const row = (session: SessionInfo, extra?: { card?: boolean }) =>
+  (
     <SidebarSessionRow
       card={extra?.card}
       isPinned={false}
@@ -176,6 +176,24 @@ const renderRow = (session: SessionInfo, extra?: { card?: boolean }) =>
       unread={false}
     />
   )
+
+const renderRow = (session: SessionInfo, extra?: { card?: boolean }) => render(row(session, extra))
+
+it('skips identical sidebar refreshes during a Live response and repaints changes including session scope', () => {
+  const initial = makeSession({ title: 'Voice' })
+  const { rerender } = renderRow(initial)
+  sessionTitle.mockClear()
+  rerender(row({ ...initial }))
+  expect(sessionTitle).not.toHaveBeenCalled()
+  let current = initial
+
+  for (const delta of [{ connection_id: 'other' }, { profile: 'work' }, { title: 'Follow-up' }, { unread: true }]) {
+    current = { ...current, ...delta }
+    sessionTitle.mockClear()
+    rerender(row(current))
+    expect(sessionTitle).toHaveBeenCalledWith(current)
+  }
+})
 
 // The row no longer takes its running state as a prop, so this drives the real
 // store the way the app does. $workingSessionIds is the actual computed here
