@@ -43,6 +43,8 @@ export interface CatalogModelMetadata {
   max_output_tokens?: number | null
   max_input_tokens?: number | null
   capabilities?: Record<string, boolean | null>
+  /** Authorized account identity supplied by the managed catalog. */
+  account_id?: string
   revision?: string
   deployment_revision?: string
   sources?: Record<string, string>

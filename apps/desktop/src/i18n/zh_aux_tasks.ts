@@ -12,5 +12,6 @@ export const zhAuxTasks: AuxTaskCopyMap = {
   triage_specifier: { label: '分类指定', hint: '看板任务规格补全' },
   kanban_decomposer: { label: '看板分解', hint: '任务拆解' },
   profile_describer: { label: '配置描述', hint: '自动生成配置描述' },
-  curator: { label: '维护器', hint: '技能使用审查' }
+  curator: { label: '维护器', hint: '技能使用审查' },
+  context_aware_next_prompt: { label: '下一步提示建议', hint: '显式选择辅助模型，不回退至主模型' }
 }

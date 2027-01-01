@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -645,6 +645,32 @@ describe('ModelSettings', () => {
     await waitFor(() => expect(getHermesConfigRecord).toHaveBeenCalled())
 
     expect(screen.queryByRole('switch')).toBeNull()
+  })
+
+  it('requires an explicit managed Next-Prompt model and does not offer main fallback or reasoning overrides', async () => {
+    const task = 'context_aware_next_prompt'
+    getGlobalModelOptions.mockResolvedValue({provider:'semantier-cloud',model:'foreground',providers:[
+      {name:'Semantier Model Provider',slug:'semantier-cloud',authenticated:true,models:['foreground','advisory'],eligible_models:['foreground','advisory'],model_profiles:{
+        foreground:{account_id:'payer',revision:'r0',context_window:8192,max_output_tokens:128},
+        advisory:{account_id:'payer',revision:'r1',context_window:8192,max_output_tokens:128}}}
+    ]})
+    getAuxiliaryModels.mockResolvedValue({main:{provider:'semantier-cloud',model:'foreground'},tasks:[
+      {task,provider:'',model:'',base_url:'',managed_explicit:true,label:'Context-aware Next Prompt'}
+    ]})
+    renderModelSettings()
+    await screen.findByText('Context-aware Next Prompt')
+    const row = document.getElementById('aux-task-' + task)!
+    expect(within(row).getByText('Not set')).toBeTruthy()
+    expect(within(row).queryByRole('button',{name:'Set to main'})).toBeNull()
+    fireEvent.click(within(row).getByRole('button',{name:'Change'}))
+    expect((within(row).getByRole('combobox',{name:'Context-aware Next Prompt provider'}) as HTMLButtonElement).disabled).toBe(true)
+    expect(within(row).queryByRole('combobox',{name:'Context-aware Next Prompt reasoning effort'})).toBeNull()
+    expect((within(row).getByRole('button',{name:'Apply'}) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(within(row).getByRole('combobox',{name:'Context-aware Next Prompt model'}))
+    fireEvent.click(await screen.findByRole('option',{name:'advisory'}))
+    expect(setModelAssignment).not.toHaveBeenCalled()
+    fireEvent.click(within(row).getByRole('button',{name:'Apply'}))
+    await waitFor(()=>expect(setModelAssignment).toHaveBeenCalledWith({scope:'auxiliary',task,provider:'semantier-cloud',model:'advisory',account_id:'payer',revision:'r1'}))
   })
 
   it('renders plugin-registered auxiliary tasks after the built-ins with the server label (#40880)', async () => {

@@ -1527,6 +1527,8 @@ export interface BackendUpdateCheckResponse {
 
 export interface AuxiliaryTaskAssignment {
   base_url: string
+  /** Hosted managed slot: explicit selection only, no main or inherited route. */
+  managed_explicit?: boolean
   /** Plugin tasks with `inherit_from` only: the route the task resolves to right now
    *  (the base slot's while this slot is unpinned). Absent on older backends. */
   effective?: { base_url: string; model: string; provider: string }
@@ -1604,6 +1606,9 @@ export interface MoaConfigResponse {
 }
 
 export interface ModelAssignmentRequest {
+  /** Explicit managed profile identity captured by the picker. */
+  account_id?: string
+  revision?: string
   /** Optional API key for a custom/local endpoint. Persisted to model.api_key
    *  (where the runtime reads it) for self-hosted endpoints that require auth.
    *  Only honored for custom/local providers on the main slot. */

@@ -107,7 +107,7 @@ export function AuxTaskRouteSummary({
 
   return (
     <span className="font-mono text-[0.68rem]">
-      {isAuto ? autoLine : `${current.provider} · ${current.model || m.providerDefault}`}
+      {isAuto ? (current?.managed_explicit ? t.common.notSet : autoLine) : `${current.provider} · ${current.model || m.providerDefault}`}
       {!isAuto && current.base_url && <span className="text-muted-foreground"> · {current.base_url}</span>}
       {effort && (
         <span className="text-muted-foreground">

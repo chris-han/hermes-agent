@@ -816,13 +816,28 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     async auxiliaryModels() {
       const data = await (await request('/api/hermes-config')).json()
       const main = data.config?.model || {}
+      const task = 'context_aware_next_prompt'
+      const tasks = Object.entries(data.config?.auxiliary || {}).filter(([key]) => key !== task).map(([key,value])=>{
+        const r = value as Record<string, unknown>
 
-      return {main:{provider:main.provider || '',model:main.default || ''},
-        tasks:Object.entries(data.config?.auxiliary || {}).map(([task,value])=>{
-          const r = value as Record<string, unknown>
+        return {task:key,provider:r.provider || '',model:r.model || r.default || '',base_url:r.base_url || ''}
+      })
+      const plugins = data.config?.plugins
+      if (Array.isArray(plugins?.enabled) && plugins.enabled.includes(task) &&
+          !(Array.isArray(plugins?.disabled) && plugins.disabled.includes(task))) {
+        const catalog = await (await request('/api/hermes-proxy/api/cloud-provider/catalog')).json()
+        if (catalog.object === 'list' && Array.isArray(catalog.supported_purposes) &&
+            catalog.supported_purposes.includes(task)) {
+          const selected = catalog.assignments?.auxiliary?.[task]
+          const model = selected?.provider === 'semantier-cloud' && typeof selected.model === 'string' &&
+            selected.account_id && selected.revision ? selected.model : ''
+          return {main:{provider:main.provider || '',model:main.default || ''},
+            tasks:[...tasks,{task,provider:model ? 'semantier-cloud' : '',model,base_url:'',
+              label:'Context-aware Next Prompt',hint:'Explicit auxiliary model; no main-model fallback',managed_explicit:true}]}
+        }
+      }
 
-          return {task,provider:r.provider || '',model:r.model || r.default || '',base_url:r.base_url || ''}
-        })}
+      return {main:{provider:main.provider || '',model:main.default || ''},tasks}
     },
     async modelOptions(refresh: boolean) {
       const [inventory, config, catalog] = await Promise.all([
@@ -851,6 +866,34 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
           discovery_state:catalog.discovery_state || 'fresh', discovery_source_id:'managed:' + JSON.stringify(managed.map((r: any)=>[r.account_id,r.revision])),
           discovery_fetched_at:new Date().toISOString(), total_models:managed.length}]
       }
+    },
+    async setNextPromptModel(body: Record<string, unknown>, scope: WorkspaceScope) {
+      const task = 'context_aware_next_prompt'
+      if (body.scope !== 'auxiliary' || body.task !== task || body.provider !== 'semantier-cloud' ||
+          typeof body.model !== 'string' || !body.model.trim() ||
+          typeof body.account_id !== 'string' || !body.account_id || typeof body.revision !== 'string' || !body.revision ||
+          Object.keys(body).some(k => !['scope','task','provider','model','account_id','revision'].includes(k))) {
+        throw new Error('Only an explicit managed Next-Prompt model selection is supported here.')
+      }
+
+      assertWorkspaceScope(await this.identity(), scope)
+      const catalog = await (await request('/api/hermes-proxy/api/cloud-provider/catalog')).json()
+      const matches = Array.isArray(catalog.data) ? catalog.data.filter((p: any) => p.id === body.model) : []
+      if (catalog.object !== 'list' || catalog.organization_id !== scope.organizationId ||
+          !Array.isArray(catalog.supported_purposes) || !catalog.supported_purposes.includes(task) ||
+          matches.length !== 1 || matches[0].account_id !== body.account_id || matches[0].revision !== body.revision) {
+        throw new Error('Refresh the authorized managed Next-Prompt model catalog before selecting.')
+      }
+
+      const profile = matches[0]
+      assertWorkspaceScope(await this.identity(), scope)
+      await request('/api/hermes-proxy/api/model/set', {
+        scope:'auxiliary',task,provider:'semantier-cloud',model:profile.id,
+        account_id:profile.account_id,revision:profile.revision,
+        expected_scope:{user_id:scope.userId,workspace_id:scope.workspaceId,organization_id:scope.organizationId}
+      }, 'POST', undefined, scope)
+      assertWorkspaceScope(await this.identity(), scope)
+      return {ok:true,provider:'semantier-cloud',model:profile.id}
     },
     async setMainModel(body: Record<string, unknown>, scope: WorkspaceScope) {
       if (body.scope !== 'main' || Object.keys(body).some(k=>!['scope','provider','model'].includes(k)) ||

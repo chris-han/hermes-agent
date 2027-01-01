@@ -223,6 +223,53 @@ it('keeps provider identity and native credential pointers in an explicit Main s
   expect(transport).toHaveBeenCalledTimes(2)
 })
 
+it('lists opted-in Next-Prompt as explicitly unconfigured and reads its authoritative assignment', async () => {
+  const task = 'context_aware_next_prompt'
+  let enabled = true
+  let selected = false
+  const transport = vi.fn<typeof fetch>().mockImplementation(async url => Response.json(
+    String(url).includes('catalog') ? {
+      object:'list', supported_purposes:[task], assignments:{auxiliary:{[task]:selected
+        ? {provider:'semantier-cloud',model:'advisory',account_id:'payer',revision:'r1'} : null}}
+    } : {config:{model:{provider:'semantier-cloud',default:'foreground'},
+      plugins:{enabled:enabled ? [task] : []},auxiliary:{[task]:{provider:'custom',model:'stale'}}}}
+  ))
+  const client = createSemantierWorkspaceClient('https://cloud.example',transport)
+  await expect(client.auxiliaryModels()).resolves.toMatchObject({tasks:[{task,model:'',provider:'',managed_explicit:true}]})
+  selected = true
+  await expect(client.auxiliaryModels()).resolves.toMatchObject({tasks:[{task,model:'advisory',provider:'semantier-cloud',managed_explicit:true}]})
+  enabled = false
+  await expect(client.auxiliaryModels()).resolves.toMatchObject({tasks:[]})
+})
+
+it('saves the explicit scoped Next-Prompt selection with the unique authorized managed profile', async () => {
+  const scope = {userId:'a',workspaceId:'wa',organizationId:'org'}
+  const task = 'context_aware_next_prompt'
+  const body = {scope:'auxiliary',task,provider:'semantier-cloud',model:'advisory',account_id:'payer',revision:'r1'}
+  let changed = false
+  let duplicate = false
+  const profile = {id:'advisory',account_id:'payer',revision:'r1'}
+  const transport = vi.fn<typeof fetch>().mockImplementation(async (url,init) => {
+    if (String(url).endsWith('/auth/context')) {return Response.json({authenticated:true,user:{user_id:changed?'foreign':'a',workspace_id:'wa'},workspace:{id:'wa'},organization_id:'org'})}
+    if (String(url).includes('catalog')) {return Response.json({object:'list',organization_id:'org',supported_purposes:[task],data:duplicate?[profile,profile]:[profile]})}
+    if (String(url).endsWith('/api/model/set') && init?.method === 'POST') {return Response.json({ok:true})}
+    throw new Error('Unexpected fixture route')
+  })
+  const client = createSemantierWorkspaceClient('https://cloud.example',transport)
+  await expect(client.setNextPromptModel(body,scope)).resolves.toEqual({ok:true,provider:'semantier-cloud',model:'advisory'})
+  const posts = () => transport.mock.calls.filter(([url])=>String(url).endsWith('/api/model/set'))
+  expect(posts()).toHaveLength(1)
+  expect(JSON.parse(String(posts()[0][1]?.body))).toEqual({...body,account_id:'payer',revision:'r1',expected_scope:{user_id:'a',workspace_id:'wa',organization_id:'org'}})
+  for (const invalid of [{...body,scope:'main'}, {...body,task:'vision'}, {...body,provider:'auto'}, {...body,revision:'old'}, {...body,account_id:'foreign'}, {...body,reasoning_effort:null}, {...body,base_url:'https://invalid.example'}]) {
+    await expect(client.setNextPromptModel(invalid,scope)).rejects.toThrow()
+  }
+  duplicate = true
+  await expect(client.setNextPromptModel(body,scope)).rejects.toThrow()
+  changed = true
+  await expect(client.setNextPromptModel(body,scope)).rejects.toThrow()
+  expect(posts()).toHaveLength(1)
+})
+
 it('refuses a foreign profile before querying any inventory', async () => {
   const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({bot_id:'bot',native_profile_id:'native',profile:{name:'winman',path:'native'}})))
   const client = createSemantierWorkspaceClient('https://cloud.example',transport)

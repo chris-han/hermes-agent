@@ -1,5 +1,5 @@
 import type { ModelOptionProvider } from '@hermes/shared'
-import { catalogModelIssue, DEFAULT_REASONING_EFFORT, REASONING_EFFORT_VALUES } from '@hermes/shared'
+import { catalogModelIssue, catalogModelMetadata, DEFAULT_REASONING_EFFORT, REASONING_EFFORT_VALUES } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -378,7 +378,7 @@ export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: Mod
   const [eligibilityRetry, setEligibilityRetry] = useState(false)
   const [editingAuxTask, setEditingAuxTask] = useState<null | string>(null)
 
-  const [auxDraft, setAuxDraft] = useState<{ model: string; provider: string; reasoningEffort: string }>({
+  const [auxDraft, setAuxDraft] = useState<{ model: string; provider: string; reasoningEffort: string; accountId?: string; revision?: string }>({
     model: '',
     provider: '',
     reasoningEffort: '__inherit__'
@@ -1047,7 +1047,9 @@ export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: Mod
 
   const applyAuxiliaryDraft = useCallback(
     async (task: string) => {
-      if (!auxDraft.provider || !auxDraft.model || auxEligibilityUnknown || auxUnavailable || !isProviderReady(auxDraftProvider)) {
+      const managed = auxiliary?.tasks.find(entry => entry.task === task)?.managed_explicit
+      if ((managed && (auxDraft.provider !== 'semantier-cloud' || !auxDraft.accountId || !auxDraft.revision)) || !auxDraft.provider || !auxDraft.model ||
+          auxEligibilityUnknown || auxUnavailable || !isProviderReady(auxDraftProvider)) {
         return
       }
 
@@ -1056,14 +1058,16 @@ export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: Mod
 
       try {
         await setModelAssignment(
-          {
-            model: auxDraft.model,
-            provider: auxDraft.provider,
-            reasoning_effort: auxDraft.reasoningEffort === '__inherit__' ? null : auxDraft.reasoningEffort,
-            scope: 'auxiliary',
-            task,
-            ...endpointForProvider(auxDraft.provider)
-          },
+          auxiliary?.tasks.find(entry => entry.task === task)?.managed_explicit
+            ? { model: auxDraft.model, provider: auxDraft.provider, scope: 'auxiliary', task, account_id: auxDraft.accountId, revision: auxDraft.revision }
+            : {
+                model: auxDraft.model,
+                provider: auxDraft.provider,
+                reasoning_effort: auxDraft.reasoningEffort === '__inherit__' ? null : auxDraft.reasoningEffort,
+                scope: 'auxiliary',
+                task,
+                ...endpointForProvider(auxDraft.provider)
+              },
           scopeProfile
         )
         setEditingAuxTask(null)
@@ -1074,22 +1078,24 @@ export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: Mod
         setApplying(false)
       }
     },
-    [auxDraft, auxDraftProvider, auxEligibilityUnknown, auxUnavailable, endpointForProvider, m.loadFailed, refresh, scopeProfile, setCaughtError]
+    [auxDraft, auxiliary, auxDraftProvider, auxEligibilityUnknown, auxUnavailable, endpointForProvider, m.loadFailed, refresh, scopeProfile, setCaughtError]
   )
 
   const beginAuxiliaryEdit = useCallback(
     (task: string) => {
       const current = auxiliary?.tasks.find(entry => entry.task === task)
 
-      const initialProvider =
+      const initialProvider = current?.managed_explicit ? 'semantier-cloud' :
         current?.provider && current.provider !== 'auto' ? current.provider : (mainModel?.provider ?? '')
 
-      const initialModel = current?.model || mainModel?.model || ''
+      const initialModel = current?.managed_explicit ? current.model : current?.model || mainModel?.model || ''
       const initialReasoningEffort = current?.reasoning_effort ?? '__inherit__'
-      setAuxDraft({ provider: initialProvider, model: initialModel, reasoningEffort: initialReasoningEffort })
+      const profile = current?.managed_explicit ? catalogModelMetadata(findCatalogProvider(providers, initialProvider), initialModel) : undefined
+      setAuxDraft({ provider: initialProvider, model: initialModel, reasoningEffort: initialReasoningEffort,
+        accountId: profile?.account_id, revision: profile?.revision })
       setEditingAuxTask(task)
     },
-    [auxiliary, mainModel]
+    [auxiliary, mainModel, providers]
   )
 
   const resetAuxiliaryModels = useCallback(async () => {
@@ -1391,16 +1397,18 @@ export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: Mod
                               onFollow={() => void assignAuxiliary(meta.key, AUX_FOLLOW_BASE)}
                             />
                           )}
-                          <Button
-                            disabled={!mainModel || applying}
-                            onClick={() =>
-                              mainModel && void assignAuxiliary(meta.key, auxMainRoute(mainModel, endpointForProvider))
-                            }
-                            size="sm"
-                            variant="text"
-                          >
-                            {m.setToMain}
-                          </Button>
+                          {!current?.managed_explicit && (
+                            <Button
+                              disabled={!mainModel || applying}
+                              onClick={() =>
+                                mainModel && void assignAuxiliary(meta.key, auxMainRoute(mainModel, endpointForProvider))
+                              }
+                              size="sm"
+                              variant="text"
+                            >
+                              {m.setToMain}
+                            </Button>
+                          )}
                           <Button
                             disabled={!providers.length || applying}
                             onClick={() => beginAuxiliaryEdit(meta.key)}
@@ -1418,7 +1426,7 @@ export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: Mod
                           <div className="flex flex-wrap items-center gap-2">
                             <SearchableSelect
                               aria-label={`${copy.label} provider`}
-                              disabled={applying}
+                              disabled={applying || current?.managed_explicit === true}
                               onChange={value => {
                                 if (value !== auxDraft.provider) {setAuxDraft(prev => ({ ...prev, provider: value, model: '' }))}
                               }}
@@ -1434,14 +1442,17 @@ export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: Mod
                               excludeUnavailable
                               manualScope={`${ownerKey}:${searchProfile}`}
                               models={auxDraftProviderModels}
-                              onValueChange={value => setAuxDraft(prev => ({ ...prev, model: value }))}
+                              onValueChange={value => {
+                                const profile = current?.managed_explicit ? catalogModelMetadata(auxDraftProvider, value) : undefined
+                                setAuxDraft(prev => ({ ...prev, model: value, accountId: profile?.account_id, revision: profile?.revision }))
+                              }}
                               provider={auxDraftProvider}
                               providerSlug={auxDraft.provider}
                               searchable
                               value={auxDraft.model}
                             />
                           </div>
-                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                          {!current?.managed_explicit && <div className="flex flex-wrap items-center gap-2 text-xs">
                             <span className="text-muted-foreground">{m.reasoning}</span>
                             <Select
                               onValueChange={value => setAuxDraft(prev => ({ ...prev, reasoningEffort: value }))}
@@ -1462,10 +1473,11 @@ export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: Mod
                                 ))}
                               </SelectContent>
                             </Select>
-                          </div>
+                          </div>}
                           <div className="flex flex-wrap items-center gap-2">
                             <Button
-                              disabled={!auxDraft.provider || !auxDraft.model || auxEligibilityUnknown || auxUnavailable || !isProviderReady(auxDraftProvider) || applying}
+                              disabled={!auxDraft.provider || !auxDraft.model || auxEligibilityUnknown || auxUnavailable || !isProviderReady(auxDraftProvider) || applying ||
+                                (current?.managed_explicit === true && (!auxDraft.accountId || !auxDraft.revision))}
                               onClick={() => void applyAuxiliaryDraft(meta.key)}
                               size="sm"
                             >
