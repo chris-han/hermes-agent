@@ -214,6 +214,30 @@ describe('host.state.focusedSessionProfile', () => {
     session.$selectedStoredSessionId.set(null)
   })
 
+  it('reacts to late owner hints without a session-list or focus change', async () => {
+    const { host, session } = await setup()
+    session.$sessions.set([])
+    session.$selectedStoredSessionId.set('cold-session')
+    const owner = host.state.focusedSessionOwner
+    const seen: Array<ReturnType<typeof owner.get>> = []
+    const unsubscribe = owner.subscribe(value => seen.push(value))
+    try {
+      expect(owner.get()).toBeNull()
+      session.setSessionOwnerHint('cold-session', { connectionId: 'source-a', profile: 'worker' })
+      expect(owner.get()).toEqual({ connectionId: 'source-a', profile: 'worker' })
+      expect(seen.at(-1)).toEqual({ connectionId: 'source-a', profile: 'worker' })
+      session.setSessionOwnerHint('cold-session', { connectionId: 'source-b', profile: 'worker' })
+      expect(owner.get()).toBeNull()
+      session.forgetSessionOwnerHintsForConnection('source-b')
+      expect(owner.get()).toEqual({ connectionId: 'source-a', profile: 'worker' })
+      session.forgetSessionOwnerHintsForSession('cold-session')
+      expect(owner.get()).toBeNull()
+    } finally {
+      unsubscribe()
+      session.forgetSessionOwnerHintsForSession('cold-session')
+      session.$selectedStoredSessionId.set(null)
+    }
+  })
   it('keeps the focused session connection when same-named profiles share a handle', async () => {
     const { host, profile, session } = await setup()
 

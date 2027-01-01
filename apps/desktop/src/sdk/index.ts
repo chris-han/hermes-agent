@@ -88,6 +88,7 @@ import {
   $gatewayState,
   $messages,
   $selectedStoredSessionId,
+  $sessionOwnerHintsRevision,
   $sessions,
   getSessionOwnerHints,
   rememberedSessionProfile,
@@ -163,18 +164,15 @@ export interface PluginFocusedSessionOwner {
 }
 
 /**
- * Connection-qualified owner of the FOCUSED chat. The gateway-routing atom
- * (`$activeGatewayProfile`) answers "which backend is the live socket homed
- * on" — but tab/tile focus moves without swapping the socket, and a cold
- * start can restore a route into a session the booting gateway doesn't own.
- * Any per-bot readout must follow the chat the user is LOOKING AT, so this
- * resolves the focused stored session to a unique immutable owner hint or a
- * unique connection-qualified aggregated row. Ambiguous or unresolved focused
- * ids fail closed with null; only a draft/no focused id uses the active gateway
- * owner. `focusedSessionProfile` remains the profile-only compatibility ladder.
+ * A restored chat or focused tile can belong to a different gateway than
+ * the active socket. Resolve its stored ID to a unique owner hint or, when
+ * there is no hint, a unique connection and profile from the session list.
+ * The revision tracks changes to the hint map even if focus and rows stay put.
+ * Ambiguous or unresolved IDs return null. Only a draft without a focused ID
+ * uses the active gateway. `focusedSessionProfile` keeps the profile-only fallback.
  */
 const $focusedSessionOwner = computed(
-  [$focusedStoredSessionId, $sessions, $activeGatewayProfile, $connection],
+  [$focusedStoredSessionId, $sessions, $activeGatewayProfile, $connection, $sessionOwnerHintsRevision],
   (focused, sessions, activeProfile, connection): PluginFocusedSessionOwner | null => {
     const activeConnectionId = String(connection?.connectionId || (connection?.mode === 'local' ? 'local' : '')).trim()
 

@@ -60,6 +60,7 @@ vi.mock('@/store/session', async () => {
     $messagingSessions: atom([]),
     $selectedStoredSessionId: atom(null),
     $sessions: atom([]),
+    $sessionOwnerHintsRevision: atom(0),
     $unreadFinishedSessionIds: atom([]),
     lineageAliases: (storedId: string) => [storedId],
     rememberedSessionProfile: (_sessions: unknown, _sessionId: null | string, activeProfile: null | string) =>
@@ -296,8 +297,11 @@ it.each(['workspace', 'electron'] as const)('opens a signed Workspace session th
       expect(window.location.hash).toBe('#/clause-a')
     }
   } finally {
-    if (platformBefore) Object.defineProperty(window, 'hermesDesktop', platformBefore)
-    else Reflect.deleteProperty(window, 'hermesDesktop')
+    if (platformBefore) {
+      Object.defineProperty(window, 'hermesDesktop', platformBefore)
+    } else {
+      Reflect.deleteProperty(window, 'hermesDesktop')
+    }
     window.location.hash = locationBefore
     $routeRequest.set(null)
     setMockAtom($connection, null)

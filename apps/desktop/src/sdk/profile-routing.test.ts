@@ -18,6 +18,7 @@ vi.mock('@/components/pane-shell/tree/store', async () => {
     $collapsedTreeSides: atom(new Set()),
     $hiddenTreePanes: atom(new Set()),
     $layoutTree: atom(null),
+    $narrowPaneReveal: atom(null),
     $narrowViewport: atom(false)
   }
 })
@@ -41,6 +42,7 @@ vi.mock('@/store/session', async () => {
     $messagingSessions: atom([]),
     $selectedStoredSessionId: atom(null),
     $sessions: atom([]),
+    $sessionOwnerHintsRevision: atom(0),
     $unreadFinishedSessionIds: atom([]),
     getSessionOwnerHints: () => [],
     lineageAliases: (storedId: string) => [storedId],

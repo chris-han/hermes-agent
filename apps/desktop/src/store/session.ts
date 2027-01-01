@@ -1217,6 +1217,8 @@ export const $sessionResumeRequest = atom<SessionResumeRequest | null>(null)
 const SESSION_OWNER_HINT_LIMIT = 256
 const SESSION_OWNER_HINTS_KEY = 'hermes.desktop.sessionOwnerHints.v1'
 const sessionOwnerHints = new Map<string, { id: string; route: SessionOwnerRoute }>()
+// Computed owner readers must react even when focus and the session list stay unchanged.
+export const $sessionOwnerHintsRevision = atom(0)
 
 function sessionOwnerHintKey(sessionId: string, route: Pick<SessionOwnerRoute, 'connectionId' | 'profile'>): string {
   return JSON.stringify([route.connectionId.trim(), route.profile.trim() || 'default', sessionId])
@@ -1232,6 +1234,7 @@ function normalizeOwnerRoute(route: SessionOwnerRoute): SessionOwnerRoute {
 }
 
 function persistSessionOwnerHints(): void {
+  $sessionOwnerHintsRevision.set($sessionOwnerHintsRevision.get() + 1)
   writeJson(
     SESSION_OWNER_HINTS_KEY,
     sessionOwnerHints.size === 0 ? null : [...sessionOwnerHints.values()].map(entry => [entry.id, entry.route])
@@ -1298,6 +1301,7 @@ export function hydrateSessionOwnerHints(): void {
       ...(candidate.mode === 'local' || candidate.mode === 'remote' ? { mode: candidate.mode } : {})
     })
   }
+  $sessionOwnerHintsRevision.set($sessionOwnerHintsRevision.get() + 1)
 }
 
 hydrateSessionOwnerHints()
@@ -1375,6 +1379,7 @@ export function sessionOwnerRouteFromRow(
 /** @internal Tests: forget every in-memory hint (storage untouched unless asked). */
 export function _resetSessionOwnerHintsForTests({ storage = false }: { storage?: boolean } = {}): void {
   sessionOwnerHints.clear()
+  $sessionOwnerHintsRevision.set($sessionOwnerHintsRevision.get() + 1)
 
   if (storage) {
     writeJson(SESSION_OWNER_HINTS_KEY, null)
