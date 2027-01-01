@@ -16775,18 +16775,7 @@ async function dispatchRegistryApiRequest(
     const { client } = semantierWorkspace(connection.baseUrl)
     assertWorkspaceScope(await client.identity(), request.workspaceScope)
 
-    const result = request.body?.scope === 'auxiliary'
-      ? await (async () => {
-          const expected = connection.workspaceScope
-          if (request.upload || !request.workspaceScope || !expected ||
-              request.workspaceScope.userId !== expected.userId ||
-              request.workspaceScope.workspaceId !== expected.workspaceId ||
-              request.workspaceScope.organizationId !== expected.organizationId) {
-            throw new Error('Unsupported or changed Workspace auxiliary scope.')
-          }
-          return client.setNextPromptModel(request.body, expected)
-        })()
-      : await client.setMainModel(request.body, request.workspaceScope)
+    const result = await client.setRegistryModelAssignment(request.body, request.workspaceScope, connection.workspaceScope, request.upload)
 
     assertWorkspaceScope(await client.identity(), request.workspaceScope)
 

@@ -256,17 +256,19 @@ it('saves the explicit scoped Next-Prompt selection with the unique authorized m
     throw new Error('Unexpected fixture route')
   })
   const client = createSemantierWorkspaceClient('https://cloud.example',transport)
-  await expect(client.setNextPromptModel(body,scope)).resolves.toEqual({ok:true,provider:'semantier-cloud',model:'advisory'})
+  await expect(client.setRegistryModelAssignment(body,scope,scope)).resolves.toEqual({ok:true,provider:'semantier-cloud',model:'advisory'})
   const posts = () => transport.mock.calls.filter(([url])=>String(url).endsWith('/api/model/set'))
   expect(posts()).toHaveLength(1)
   expect(JSON.parse(String(posts()[0][1]?.body))).toEqual({...body,account_id:'payer',revision:'r1',expected_scope:{user_id:'a',workspace_id:'wa',organization_id:'org'}})
   for (const invalid of [{...body,scope:'main'}, {...body,task:'vision'}, {...body,provider:'auto'}, {...body,revision:'old'}, {...body,account_id:'foreign'}, {...body,reasoning_effort:null}, {...body,base_url:'https://invalid.example'}]) {
-    await expect(client.setNextPromptModel(invalid,scope)).rejects.toThrow()
+    await expect(client.setRegistryModelAssignment(invalid,scope,scope)).rejects.toThrow()
   }
+  await expect(client.setRegistryModelAssignment(body,scope,{...scope,workspaceId:'foreign'})).rejects.toThrow()
+  await expect(client.setRegistryModelAssignment(body,scope,scope,{})).rejects.toThrow()
   duplicate = true
-  await expect(client.setNextPromptModel(body,scope)).rejects.toThrow()
+  await expect(client.setRegistryModelAssignment(body,scope,scope)).rejects.toThrow()
   changed = true
-  await expect(client.setNextPromptModel(body,scope)).rejects.toThrow()
+  await expect(client.setRegistryModelAssignment(body,scope,scope)).rejects.toThrow()
   expect(posts()).toHaveLength(1)
 })
 

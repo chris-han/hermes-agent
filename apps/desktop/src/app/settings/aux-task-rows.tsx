@@ -1,5 +1,5 @@
-import { isReasoningEffort } from '@hermes/shared'
-import { useCallback, useMemo } from 'react'
+import { catalogModelMetadata, isReasoningEffort, type ModelOptionProvider } from '@hermes/shared'
+import { type ReactNode, useCallback, useMemo } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
@@ -121,6 +121,32 @@ export function AuxTaskRouteSummary({
       )}
     </span>
   )
+}
+
+/** The generic routing and reasoning controls do not apply to an explicit managed slot. */
+export function AuxStandardControls({ current, children }: { current?: AuxiliaryTaskAssignment; children: ReactNode }) {
+  return current?.managed_explicit ? null : <>{children}</>
+}
+
+export function auxSelectionIdentity(current: AuxiliaryTaskAssignment | undefined, provider: ModelOptionProvider | undefined, model: string) {
+  const profile = current?.managed_explicit ? catalogModelMetadata(provider, model) : undefined
+  return { accountId: profile?.account_id, revision: profile?.revision }
+}
+
+export function auxControlState({ current, draft, applying, providerReady, eligibilityUnknown, unavailable }: {
+  current?: AuxiliaryTaskAssignment
+  draft: { provider: string; model: string; accountId?: string; revision?: string }
+  applying: boolean
+  providerReady: boolean
+  eligibilityUnknown: boolean
+  unavailable: boolean
+}) {
+  const managed = current?.managed_explicit === true
+  return {
+    providerDisabled: applying || managed,
+    applyDisabled: !draft.provider || !draft.model || eligibilityUnknown || unavailable || !providerReady || applying ||
+      (managed && (!draft.accountId || !draft.revision))
+  }
 }
 
 /** Route that puts a pinned inheriting plugin slot back on its base: "auto" + no model on such a

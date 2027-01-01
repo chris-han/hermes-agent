@@ -867,6 +867,16 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
           discovery_fetched_at:new Date().toISOString(), total_models:managed.length}]
       }
     },
+    async setRegistryModelAssignment(body: Record<string, unknown>, scope: WorkspaceScope, expected?: WorkspaceScope, upload?: unknown) {
+      if (body?.scope !== 'auxiliary') {
+        return this.setMainModel(body, scope)
+      }
+      if (upload || !scope || !expected || scope.userId !== expected.userId ||
+          scope.workspaceId !== expected.workspaceId || scope.organizationId !== expected.organizationId) {
+        throw new Error('Unsupported or changed Workspace auxiliary scope.')
+      }
+      return this.setNextPromptModel(body, expected)
+    },
     async setNextPromptModel(body: Record<string, unknown>, scope: WorkspaceScope) {
       const task = 'context_aware_next_prompt'
       if (body.scope !== 'auxiliary' || body.task !== task || body.provider !== 'semantier-cloud' ||

@@ -53,8 +53,11 @@ import { PanelEmpty } from '../overlays/panel'
 
 import {
   AUX_FOLLOW_BASE,
+  auxControlState,
   AuxFollowBaseButton,
   auxMainRoute,
+  auxSelectionIdentity,
+  AuxStandardControls,
   AuxTaskRouteSummary,
   useAuxTaskRows
 } from './aux-task-rows'
@@ -1383,6 +1386,9 @@ export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: Mod
               const current = auxiliary?.tasks.find(entry => entry.task === meta.key)
               const isAuto = !current || !current.provider || current.provider === 'auto'
               const isEditing = editingAuxTask === meta.key
+              const controls = auxControlState({ current, draft: auxDraft, applying,
+                providerReady: isProviderReady(auxDraftProvider), eligibilityUnknown: auxEligibilityUnknown,
+                unavailable: auxUnavailable })
 
               return (
                 <div className="scroll-mt-6 rounded-lg" id={`aux-task-${meta.key}`} key={meta.key}>
@@ -1397,7 +1403,7 @@ export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: Mod
                               onFollow={() => void assignAuxiliary(meta.key, AUX_FOLLOW_BASE)}
                             />
                           )}
-                          {!current?.managed_explicit && (
+                          <AuxStandardControls current={current}>
                             <Button
                               disabled={!mainModel || applying}
                               onClick={() =>
@@ -1408,7 +1414,7 @@ export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: Mod
                             >
                               {m.setToMain}
                             </Button>
-                          )}
+                          </AuxStandardControls>
                           <Button
                             disabled={!providers.length || applying}
                             onClick={() => beginAuxiliaryEdit(meta.key)}
@@ -1426,7 +1432,7 @@ export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: Mod
                           <div className="flex flex-wrap items-center gap-2">
                             <SearchableSelect
                               aria-label={`${copy.label} provider`}
-                              disabled={applying || current?.managed_explicit === true}
+                              disabled={controls.providerDisabled}
                               onChange={value => {
                                 if (value !== auxDraft.provider) {setAuxDraft(prev => ({ ...prev, provider: value, model: '' }))}
                               }}
@@ -1443,8 +1449,7 @@ export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: Mod
                               manualScope={`${ownerKey}:${searchProfile}`}
                               models={auxDraftProviderModels}
                               onValueChange={value => {
-                                const profile = current?.managed_explicit ? catalogModelMetadata(auxDraftProvider, value) : undefined
-                                setAuxDraft(prev => ({ ...prev, model: value, accountId: profile?.account_id, revision: profile?.revision }))
+                                setAuxDraft(prev => ({ ...prev, model: value, ...auxSelectionIdentity(current, auxDraftProvider, value) }))
                               }}
                               provider={auxDraftProvider}
                               providerSlug={auxDraft.provider}
@@ -1452,7 +1457,8 @@ export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: Mod
                               value={auxDraft.model}
                             />
                           </div>
-                          {!current?.managed_explicit && <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <AuxStandardControls current={current}>
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
                             <span className="text-muted-foreground">{m.reasoning}</span>
                             <Select
                               onValueChange={value => setAuxDraft(prev => ({ ...prev, reasoningEffort: value }))}
@@ -1473,11 +1479,11 @@ export function ModelSettings({ onMainModelChanged, scopeProfile, subpage }: Mod
                                 ))}
                               </SelectContent>
                             </Select>
-                          </div>}
+                          </div>
+                          </AuxStandardControls>
                           <div className="flex flex-wrap items-center gap-2">
                             <Button
-                              disabled={!auxDraft.provider || !auxDraft.model || auxEligibilityUnknown || auxUnavailable || !isProviderReady(auxDraftProvider) || applying ||
-                                (current?.managed_explicit === true && (!auxDraft.accountId || !auxDraft.revision))}
+                              disabled={controls.applyDisabled}
                               onClick={() => void applyAuxiliaryDraft(meta.key)}
                               size="sm"
                             >
