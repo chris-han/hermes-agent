@@ -78,9 +78,13 @@ export function ConfigSettings({
   const scopeProfile = useStore($settingsRequestProfile)
   const connection = useStore($connection)
 
-  // Cloud Main owns a query-only inventory and its validated assignment route.
-  // The unrelated Native configuration schema is not a prerequisite for it.
-  if (connection?.transport === 'semantier-workspace-http' && activeSectionId === 'model' && subpage === 'main') {
+  // Workspace exposes model discovery and validated assignments for both
+  // pages, but its signed adapter does not serve the Native config schema.
+  if (
+    connection?.transport === 'semantier-workspace-http' &&
+    activeSectionId === 'model' &&
+    (subpage === 'main' || subpage === 'auxiliary')
+  ) {
     return <SettingsContent>
       <SettingsProfileScope className="mb-5" />
       <ModelSettings onMainModelChanged={onMainModelChanged} scopeProfile={scopeProfile} subpage={subpage} />

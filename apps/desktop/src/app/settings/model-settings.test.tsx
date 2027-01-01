@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { createRef } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -9,6 +10,7 @@ import { refreshModelsOnConnectionReady } from '@/lib/startup-model-discovery'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $connection } from '@/store/session'
 
+import { ConfigSettings } from './config-settings'
 import { ModelSettings } from './model-settings'
 
 // Radix Select calls scrollIntoView on its items when the content opens; jsdom
@@ -29,6 +31,7 @@ const getRecommendedDefaultModel = vi.fn()
 const saveMoaModels = vi.fn()
 const setEnvVar = vi.fn()
 const getHermesConfigRecord = vi.fn()
+const getHermesConfigSchema = vi.fn()
 const saveHermesConfig = vi.fn()
 const startManualLocalEndpoint = vi.fn()
 const startManualOnboarding = vi.fn()
@@ -50,6 +53,9 @@ vi.mock('@/hermes', async () => ({
   saveMoaModels: (body: unknown) => saveMoaModels(body),
   setEnvVar: (key: string, value: string) => setEnvVar(key, value),
   getHermesConfigRecord: () => getHermesConfigRecord(),
+  getHermesConfigSchema: () => getHermesConfigSchema(),
+  getElevenLabsVoices: async () => ({ available: false }),
+  getProfiles: async () => ({ profiles: [{ name: 'default' }] }),
   saveHermesConfig: (config: unknown) => saveHermesConfig(config),
   setApiRequestProfile: () => {}
 }))
@@ -647,7 +653,7 @@ describe('ModelSettings', () => {
     expect(screen.queryByRole('switch')).toBeNull()
   })
 
-  it('requires an explicit managed Next-Prompt model and does not offer main fallback or reasoning overrides', async () => {
+  function mockManagedNextPrompt() {
     const task = 'context_aware_next_prompt'
     getGlobalModelOptions.mockResolvedValue({provider:'semantier-cloud',model:'foreground',providers:[
       {name:'Semantier Model Provider',slug:'semantier-cloud',authenticated:true,models:['foreground','advisory'],eligible_models:['foreground','advisory'],model_profiles:{
@@ -657,6 +663,40 @@ describe('ModelSettings', () => {
     getAuxiliaryModels.mockResolvedValue({main:{provider:'semantier-cloud',model:'foreground'},tasks:[
       {task,provider:'',model:'',base_url:'',managed_explicit:true,label:'Context-aware Next Prompt'}
     ]})
+
+    return task
+  }
+
+  it('opens Workspace Auxiliary through ConfigSettings without a Native config or schema', async () => {
+    const task = mockManagedNextPrompt()
+    $connection.set({
+      baseUrl: 'https://cloud.example', mode: 'remote', connectionId: 'cloud', transport: 'semantier-workspace-http',
+      workspaceScope: { userId: 'a', workspaceId: 'wa', organizationId: 'org' }
+    } as never)
+    getHermesConfigRecord.mockRejectedValue(new Error('unsupported Native config'))
+    getHermesConfigSchema.mockRejectedValue(new Error('unsupported Native schema'))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <ConfigSettings activeSectionId="model" importInputRef={createRef()} subpage="auxiliary" />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+
+    const label = await screen.findByText('Context-aware Next Prompt')
+    expect(getHermesConfigSchema).not.toHaveBeenCalled()
+    expect(getAuxiliaryModels).toHaveBeenCalledWith('default')
+    const row = within(label.closest<HTMLElement>('#aux-task-' + task)!)
+    fireEvent.click(row.getByRole('button', { name: 'Change' }))
+    fireEvent.click(row.getByRole('combobox', { name: 'Context-aware Next Prompt model' }))
+    expect(await screen.findByRole('option', { name: 'advisory' })).toBeTruthy()
+    expect(setModelAssignment).not.toHaveBeenCalled()
+  })
+
+  it('requires an explicit managed Next-Prompt model and does not offer main fallback or reasoning overrides', async () => {
+    const task = mockManagedNextPrompt()
     renderModelSettings()
     await screen.findByText('Context-aware Next Prompt')
     const row = document.getElementById('aux-task-' + task)!
