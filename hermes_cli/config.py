@@ -3137,6 +3137,20 @@ def _validate_config_key(key: str) -> tuple[bool, Optional[str]]:
     if top in _OPEN_SUBKEY_TOP_LEVEL_KEYS:
         return True, None
 
+    # Plugin auxiliary model selections already use the active profile's live
+    # registration in the native picker. Recognize only its explicit provider
+    # and model fields; an unknown/disabled task must not open the namespace.
+    if (top == "auxiliary" and len(segments) == 3
+            and segments[1] not in DEFAULT_CONFIG.get("auxiliary", {})
+            and segments[2] in {"provider", "model"}):
+        try:
+            from hermes_cli.plugins import get_plugin_auxiliary_tasks
+
+            if any(entry.get("key") == segments[1] for entry in get_plugin_auxiliary_tasks()):
+                return True, None
+        except Exception:  # health: allow BLE001 -- discovery failure must not recognize a dynamic key
+            pass
+
     # Walk DEFAULT_CONFIG: a nested ``platforms`` container, a scalar leaf, or an EMPTY dict hit
     # before the path is consumed all accept. An empty dict is a free-form mapping section
     # (``compression.model_thresholds.<model>``, ``terminal.docker_env.<VAR>``,
