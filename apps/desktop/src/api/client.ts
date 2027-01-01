@@ -10,13 +10,14 @@ import {
 import { map, type MapStore } from 'nanostores'
 
 import type { HermesApiRequest } from '@/global'
-import { getRendererHost } from '@/renderer-host'
+import { getRendererHost, type RendererWorkspacePort } from '@/renderer-host'
 
 import { assertWorkspaceScope, WORKSPACE_USER_STOP_ERROR, type WorkspaceScope, workspaceTranscript } from '../../../shared/src/workspace-session'
 import type { WorkspaceMainContext, WorkspaceWeixinApproval } from '../../electron/semantier-workspace-client'
 
 import { CANONICAL_GATEWAY_PROTOCOL, CanonicalDesktopProtocol, canonicalProfile, canonicalSessionKey, recordCanonicalOwner, splitRewindSubmit } from './canonical-protocol'
 import { WeixinAssignmentPreparationError } from './weixin-assignment-error'
+import { readWorkspaceResumeModel } from './workspace-resume-model'
 
 /** A local user withdrew its retry intent; this is not a server completion receipt. */
 export class WorkspaceRequestStopped extends Error {
@@ -285,6 +286,24 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
 
     this.workspaceOriginalContexts.set(sessionId, context)
+  }
+
+  private async readWorkspaceHistoryWithModel(
+    bridge: RendererWorkspacePort,
+    connection: NonNullable<HermesGateway['workspaceConnection']>,
+    sessionId: string,
+    generation: number,
+    signal?: AbortSignal
+  ) {
+    const history = await bridge.history(connection.origin, connection.scope, sessionId)
+    this.requireConnectionGeneration(generation)
+    signal?.throwIfAborted()
+    const connectionId = connection.connectionId
+    const info = await readWorkspaceResumeModel(sessionId, history.sessionId, connectionId
+      ? () => hermesApiAs({ connectionId, profile: 'default' }, { path: '/api/sessions/' + encodeURIComponent(sessionId) })
+      : undefined, async () => assertWorkspaceScope(await bridge.identity(connection.origin), connection.scope))
+
+    return { history, info }
   }
 
   private async requestWorkspace<T>(method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
@@ -569,7 +588,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
         return snapshot as T
       }
 
-      const history = await bridge.history(connection.origin, connection.scope, sessionId)
+      const { history, info } = await this.readWorkspaceHistoryWithModel(bridge, connection, sessionId, generation, signal)
       this.requireConnectionGeneration(generation)
       signal?.throwIfAborted()
       this.rememberWorkspaceSnapshot(sessionId, 'default', history.messages, history.nextCursor)
@@ -577,7 +596,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       const running = workspacePendingRequests.has(pendingKey)
 
       return { resumed: history.sessionId, session_id: history.sessionId, session_key: history.sessionId,
-        message_count: history.messages.length, messages: workspaceTranscript(history), running,
+        message_count: history.messages.length, messages: workspaceTranscript(history), running, info: { ...info, workspace_model_read_only: true },
         workspace_turn_settled: !running && history.messages.at(-1)?.role === 'assistant' } as T
     }
 

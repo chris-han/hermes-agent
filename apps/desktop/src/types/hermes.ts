@@ -857,6 +857,8 @@ export interface SessionResumeResult {
 }
 
 export interface SessionRuntimeInfo {
+  /** Client-projected signed Workspace history metadata, never a composer preference. */
+  workspace_model_read_only?: boolean
   stored_session_id?: string
   pending_submissions?: unknown
   /** Canonical snapshot only: the session replay epoch and event sequence its pending set reflects. */

@@ -29,6 +29,40 @@ it('opens HTTP with real identity checks and resumes exact server IDs without a 
   gateway.close()
 })
 
+it('hydrates model identity only from the current signed exact-session detail on resume and reactivation', async () => {
+  const detail = { id: 'original', session_id: 'original', modelConfirmed: true, model: 'confirmed-model', modelProvider: 'confirmed-provider' }
+  const api = vi.fn().mockResolvedValue(detail)
+  const history = vi.fn().mockResolvedValue({ sessionId: 'original', messages: [] })
+  const identityRead = vi.fn().mockResolvedValue(identity)
+  Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { api, workspace: { identity: identityRead, history } } })
+  const gateway = new HermesGateway()
+  await gateway.connectWorkspace('https://cloud.example', scope, 'cloud-model')
+  const request = (method = 'session.resume') => gateway.request(method, { session_id: 'original' })
+  const unknown = { info: { model: '', provider: '', workspace_model_read_only: true } }
+  try {
+    await expect(request()).resolves.toMatchObject({ info: { model: 'confirmed-model', provider: 'confirmed-provider', workspace_model_read_only: true } })
+    expect(api).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'cloud-model', workspaceScope: scope, profile: 'default', path: '/api/sessions/original' }))
+    api.mockResolvedValue({ ...detail, model: 'changed-model' })
+    await expect(request('session.activate')).resolves.toMatchObject({ info: { model: 'changed-model', provider: 'confirmed-provider', workspace_model_read_only: true } })
+    for (const invalid of [
+      { ...detail, modelConfirmed: false },
+      { ...detail, modelConfirmed: undefined },
+      { ...detail, modelProvider: '' },
+      { ...detail, id: 'other' },
+      { ...detail, session_id: 'other' }
+    ]) {
+      api.mockResolvedValue(invalid)
+      await expect(request()).resolves.toMatchObject(unknown)
+    }
+    api.mockRejectedValue(new Error('detail unavailable'))
+    await expect(request()).resolves.toMatchObject(unknown)
+    identityRead.mockResolvedValue({ ...identity, organization_id: 'foreign' })
+    await expect(request()).rejects.toThrow('changed')
+  } finally {
+    gateway.close()
+  }
+})
+
 it('rejects a changed account before opening the HTTP connection', async () => {
   Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { workspace: { identity: vi.fn().mockResolvedValue({ ...identity, organization_id: 'other' }) } } })
   const gateway = new HermesGateway()

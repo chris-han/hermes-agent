@@ -976,7 +976,7 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     async sessions(): Promise<{ sessions: Array<{ id?: string; key?: string; title?: string }> }> {
       return (await request('/api/sessions')).json()
     },
-    async retainedSession(sessionKey: string) {
+    async retainedSession(sessionKey: string, scope?: WorkspaceScope) {
       const query = new URLSearchParams({ sessionKey, owner: 'sessiondb' })
       const result = await (await request(`/api/session-status?${query}`)).json()
       const payload = result?.payload
@@ -986,7 +986,20 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
         throw Object.assign(new Error('Session not found in the signed Workspace.'), { statusCode: 404 })
       }
 
+      // The status inventory is not model authority. Only the current signed
+      // exact SessionDB detail can confirm both model and provider.
+      const detail = scope ? await request('/api/hermes-proxy/api/sessions/' + encodeURIComponent(sessionKey),
+        undefined, 'GET', undefined, scope).then(r => r.json()).catch(error => {
+        if (error?.statusCode !== 404 && error?.statusCode !== 501) { throw error }
+        return null
+      }) : null
+      const modelIdentity = detail?.id === sessionKey && detail?.session_id === sessionKey &&
+        detail.modelConfirmed === true && typeof detail.model === 'string' && detail.model.trim() &&
+        typeof detail.modelProvider === 'string' && detail.modelProvider.trim()
+        ? { session_id: sessionKey, modelConfirmed: true, model: detail.model, modelProvider: detail.modelProvider } : {}
+
       return {
+        ...modelIdentity,
         id: sessionKey,
         title: typeof row.label === 'string' ? row.label : sessionKey,
         profile: 'default',
@@ -1425,7 +1438,7 @@ export async function workspaceDesktopRead(
       return { session_id: history.sessionId, messages, total: messages.length }
     }
 
-    if (sessionId.startsWith('session_')) { return client.retainedSession(sessionId) }
+    if (sessionId.startsWith('session_')) { return client.retainedSession(sessionId, scope) }
 
     const row = (await list()).find(item => item.id === sessionId)
 

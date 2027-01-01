@@ -31,6 +31,37 @@ it('opens the exact signed SessionDB session and refuses a different owner proje
   ])
 })
 
+it('projects confirmed model identity only from exact signed retained-session detail', async () => {
+  const scope = { userId: 'user-a', workspaceId: 'work-a', organizationId: 'org-a' }
+  const detail = { id: 'session_owned', session_id: 'session_owned', modelConfirmed: true, model: 'm', modelProvider: 'p' }
+  let current: Record<string, unknown> = detail
+  let detailStatus = 200
+  const transport = vi.fn<typeof fetch>().mockImplementation(async input =>
+    String(input).includes('/api/session-status') ? Response.json({
+      ok: true, payload: { sessionKey: 'session_owned', status: 'idle', sessions: [{ key: 'session_owned' }] }
+    }) : Response.json(current, { status: detailStatus }))
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+  const read = () => workspaceDesktopRead(client, '/api/sessions/session_owned', 'default', scope)
+  await expect(read()).resolves.toMatchObject(detail)
+  expect(transport).toHaveBeenCalledWith('https://cloud.example/api/hermes-proxy/api/sessions/session_owned',
+    expect.objectContaining({ method: 'GET', headers: expect.objectContaining({
+      'X-Semantier-User-Id': scope.userId, 'X-Semantier-Workspace-Id': scope.workspaceId,
+      'X-Semantier-Organization-Id': scope.organizationId
+    }) }))
+  for (const invalid of [{ ...detail, id: 'session_foreign' }, { ...detail, session_id: 'session_foreign' },
+    { ...detail, modelConfirmed: false }, { ...detail, modelConfirmed: undefined }, { ...detail, modelProvider: '' }]) {
+    current = invalid
+    const result = await read()
+    expect(result).toMatchObject({ id: 'session_owned' })
+    expect(result).not.toHaveProperty('model')
+    expect(result).not.toHaveProperty('modelProvider')
+    expect(result).not.toHaveProperty('modelConfirmed')
+  }
+  detailStatus = 404
+  expect(await read()).not.toHaveProperty('model')
+  detailStatus = 403
+  await expect(read()).rejects.toMatchObject({ statusCode: 403 })
+})
 it('does not adopt a foreign history placeholder as the requested session', async () => {
   const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({ sessionId: 'new', messages: [] })))
   const client = createSemantierWorkspaceClient('https://cloud.example', transport)

@@ -2376,13 +2376,13 @@ interface ApplyRuntimeInfoOptions {
 
 /** Mirror a session's runtime state into the composer atoms the MAIN pane
  *  renders from. Foreground sessions only — see ApplyRuntimeInfoOptions. */
-function publishRuntimeToComposer(state: SessionRuntimeStatePatch): void {
+function publishRuntimeToComposer(state: SessionRuntimeStatePatch, transientModel = false): void {
   if (state.model !== undefined) {
-    setCurrentModel(state.model)
+    (transientModel ? setCurrentModelTransient : setCurrentModel)(state.model)
   }
 
   if (state.provider !== undefined) {
-    setCurrentProvider(state.provider)
+    (transientModel ? setCurrentProviderTransient : setCurrentProvider)(state.provider)
   }
 
   if (state.cwd !== undefined) {
@@ -2520,7 +2520,7 @@ export function applyRuntimeInfo(
   }
 
   if (foreground) {
-    publishRuntimeToComposer(sessionState)
+    publishRuntimeToComposer(sessionState, info.workspace_model_read_only === true)
 
     if (info.usage) {
       // session.info/session.resume is an authoritative session snapshot, not a
