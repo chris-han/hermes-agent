@@ -27,6 +27,30 @@ export function assertWorkspaceScope(identity: WorkspaceIdentity, expected: Work
   }
 }
 
+export const NEXT_PROMPT_TASK = 'context_aware_next_prompt'
+
+/** Only the signed profile inventory can publish this chat contribution.
+ * It owns no routes and grants no installed-application operations. */
+export function hasWorkspaceNextPrompt(inventory: unknown): boolean {
+  if (!inventory || typeof inventory !== 'object' || !('plugins' in inventory) || !Array.isArray(inventory.plugins)) {
+    return false
+  }
+
+  const matches = inventory.plugins.filter(item => item?.id === NEXT_PROMPT_TASK)
+  const [item] = matches
+
+  if (matches.length !== 1 || item.sourceTier !== 'workspace' || item.enabled !== true) {return false}
+
+  const renderer = item.rendererModule
+
+  return renderer?.firstPartyPinned === true && renderer.sdkContract === 'hermes.plugin-sdk.v1' &&
+    renderer.path === 'desktop/plugin.js' && typeof renderer.sha256 === 'string' && /^[a-f0-9]{64}$/.test(renderer.sha256) &&
+    Array.isArray(renderer.routes) && renderer.routes.length === 0 &&
+    Array.isArray(renderer.contributionRoutes) && renderer.contributionRoutes.length === 1 &&
+    renderer.contributionRoutes[0] === '/chat' &&
+    !('release' in renderer) && !('generation' in renderer) && !('operations' in renderer)
+}
+
 export interface WorkspaceMessage {
   messageId: string
   role: string

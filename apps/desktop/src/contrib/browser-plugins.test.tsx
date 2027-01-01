@@ -1,4 +1,4 @@
-import { act, renderHook } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { routeSessionId, SIDEBAR_NAV_AREA } from '@/app/routes'
@@ -309,4 +309,115 @@ it('discovers only verified signed applications on the native connection and fen
   identity.mockResolvedValue({ ...signed, organization_id: 'other' })
   expect(await opts.authorizeRegistration()).toBe(false)
   expect(opts.isCurrentGeneration()).toBe(false)
+})
+
+const nextPrompt = {
+  id: 'context_aware_next_prompt', sourceTier: 'workspace', enabled: true,
+  rendererModule: {
+    path: 'desktop/plugin.js', sha256: 'c81f2b51dbe017608c58ca16df2df3b9114fbc07ff0bd25ea48a75f6c4e9f44f',
+    firstPartyPinned: true, sdkContract: 'hermes.plugin-sdk.v1', routes: [], contributionRoutes: ['/chat']
+  }
+}
+
+function mountNativeChat(plugins: unknown[], chat = true) {
+  const origin = 'https://cloud.example'
+  const workspaceScope = { userId: 'signed-user', workspaceId: 'signed-workspace', organizationId: 'signed-org' }
+  const connection = { transport: 'semantier-workspace-http', connectionId: 'cloud', baseUrl: origin, workspaceScope } as HermesConnection
+  const applicationInventory = vi.fn().mockResolvedValue({ plugins })
+  const applicationModule = vi.fn().mockResolvedValue('verified module')
+  const applicationProject = vi.fn()
+  const onIdentityChanged = vi.fn()
+  vi.stubGlobal('hermesDesktop', { workspace: { applicationInventory, applicationModule, applicationProject, onIdentityChanged } })
+  vi.stubGlobal('fetch', vi.fn())
+  identity.mockResolvedValue(signed)
+  load.mockResolvedValue(nextPrompt.id)
+
+  const hook = renderHook(({ current }) =>
+    useBrowserPublishedPlugins(current ? '/session_123' : '/operations', current, connection),
+  { initialProps: { current: chat } })
+
+  return { ...hook, origin, workspaceScope, applicationInventory, applicationModule, applicationProject, onIdentityChanged }
+}
+
+it('loads native Next-Prompt only as a pinned chat contribution and retires it on revocation', async () => {
+  const host = mountNativeChat([nextPrompt, tender], false)
+  await waitFor(() => expect(host.result.current).toBe(false))
+  expect(host.applicationModule).not.toHaveBeenCalled()
+  host.rerender({ current: true })
+  await waitFor(() => expect(load).toHaveBeenCalledOnce())
+  expect(host.applicationModule).toHaveBeenCalledExactlyOnceWith(
+    host.origin, host.workspaceScope, nextPrompt.id, nextPrompt.rendererModule.sha256
+  )
+  const [bytes, id, options] = load.mock.calls[0]
+  expect([bytes, id]).toEqual(['verified module', nextPrompt.id])
+  expect(options).toMatchObject({
+    expectedPluginId: id, moduleSha256: nextPrompt.rendererModule.sha256, workspaceScope: host.workspaceScope
+  })
+  expect(options.application).toBeUndefined()
+  expect(options.moduleUrl).toBeUndefined()
+  expect(await options.authorizeRegistration()).toBe(true)
+  host.applicationInventory.mockResolvedValue({ plugins: [{ ...nextPrompt, enabled: false }] })
+  expect(await options.authorizeRegistration()).toBe(false)
+  expect(options.isCurrentGeneration()).toBe(false)
+  expect(unload).toHaveBeenCalledWith(id)
+  expect(host.applicationProject).not.toHaveBeenCalled()
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+it('retires native Next-Prompt if its signed inventory becomes inaccessible', async () => {
+  const host = mountNativeChat([nextPrompt])
+  await waitFor(() => expect(load).toHaveBeenCalledOnce())
+  const options = load.mock.calls[0][2]
+  host.applicationInventory.mockRejectedValue(new Error('Signed inventory refused'))
+  await expect(options.authorizeRegistration()).rejects.toThrow('Signed inventory refused')
+  expect(options.isCurrentGeneration()).toBe(false)
+  expect(unload).toHaveBeenCalledWith(nextPrompt.id)
+})
+
+it('retires native Next-Prompt on logout and rejects late registration across a scope switch', async () => {
+  const host = mountNativeChat([nextPrompt])
+  await waitFor(() => expect(load).toHaveBeenCalledOnce())
+  const options = load.mock.calls[0][2]
+  identity.mockResolvedValue({ authenticated: false })
+  act(() => host.onIdentityChanged.mock.calls[0][0]())
+  expect(options.isCurrentGeneration()).toBe(false)
+  expect(await options.authorizeRegistration()).toBe(false)
+  expect(unload).toHaveBeenCalledWith(nextPrompt.id)
+  identity.mockResolvedValue(signed)
+  act(() => host.onIdentityChanged.mock.calls[0][0]())
+  await waitFor(() => expect(load).toHaveBeenCalledTimes(2))
+  identity.mockResolvedValue({ ...signed, workspace: { id: 'foreign' } })
+  const current = load.mock.calls[1][2]
+  expect(await current.authorizeRegistration()).toBe(false)
+  expect(current.isCurrentGeneration()).toBe(false)
+})
+
+it('refuses native Next-Prompt when the signed digest changes during the module read', async () => {
+  const host = mountNativeChat([nextPrompt])
+  host.applicationModule.mockImplementation(async () => {
+    host.applicationInventory.mockResolvedValue({ plugins: [{
+      ...nextPrompt, rendererModule: { ...nextPrompt.rendererModule, sha256: 'b'.repeat(64) }
+    }] })
+
+    return 'previous module'
+  })
+  await waitFor(() => expect(unload).toHaveBeenCalledWith(nextPrompt.id))
+  expect(load).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['disabled', [{ ...nextPrompt, enabled: false }]],
+  ['duplicate', [nextPrompt, nextPrompt]],
+  ['foreign plugin', [{ ...nextPrompt, id: 'other' }]],
+  ['application tier', [{ ...nextPrompt, sourceTier: 'application' }]],
+  ['unbound application', [{ ...tender, rendererModule: { ...tender.rendererModule, contributionRoutes: ['/chat'] } }]],
+  ...[{ firstPartyPinned: false }, { sdkContract: 'unknown' }, { sha256: 'invalid' },
+    { routes: ['/chat'] }, { contributionRoutes: ['/chat', '/operations'] }, { operations: ['review.read'] }]
+    .map(change => [JSON.stringify(change), [{ ...nextPrompt, rendererModule: { ...nextPrompt.rendererModule, ...change } }]])
+] as [string, unknown[]][])('denies native Next-Prompt chat admission for %s', async (_label, rows) => {
+  const host = mountNativeChat(rows)
+  await waitFor(() => expect(host.result.current).toBe(false))
+  expect(host.applicationInventory).toHaveBeenCalledWith(host.origin, host.workspaceScope)
+  expect(host.applicationModule).not.toHaveBeenCalled()
+  expect(load).not.toHaveBeenCalled()
 })

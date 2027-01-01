@@ -10,6 +10,8 @@ import { refreshModelsOnConnectionReady } from '@/lib/startup-model-discovery'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $connection } from '@/store/session'
 
+import { createSemantierWorkspaceClient, workspaceDesktopRead } from '../../../electron/semantier-workspace-client'
+
 import { ConfigSettings } from './config-settings'
 import { ModelSettings } from './model-settings'
 
@@ -667,11 +669,48 @@ describe('ModelSettings', () => {
     return task
   }
 
-  it('opens Workspace Auxiliary through ConfigSettings without a Native config or schema', async () => {
-    const task = mockManagedNextPrompt()
+  function renderWorkspaceAuxiliary(enabled: boolean) {
+    const task = 'context_aware_next_prompt'
+    const scope = { userId: 'a', workspaceId: 'wa', organizationId: 'org' }
+
+    const fetchSession = vi.fn<typeof fetch>().mockImplementation(async input => {
+      switch (new URL(String(input)).pathname) {
+        case '/api/hermes-config':
+          // Native-03: this is inference config, not the signed installation.
+          return Response.json({ config: { auxiliary: { vision: { provider: 'auto' } } } })
+
+        case '/api/semantier-proxy/system/plugins':
+          return Response.json({ plugins: [{
+            id: task, sourceTier: 'workspace', enabled,
+            rendererModule: {
+              firstPartyPinned: true, sdkContract: 'hermes.plugin-sdk.v1', path: 'desktop/plugin.js',
+              sha256: 'c81f2b51dbe017608c58ca16df2df3b9114fbc07ff0bd25ea48a75f6c4e9f44f',
+              routes: [], contributionRoutes: ['/chat']
+            }
+          }] })
+
+        case '/api/hermes-proxy/api/available-models':
+          return Response.json({ discovery_contract: 'provider-query-v1', providers: [] })
+
+        case '/api/hermes-proxy/api/cloud-provider/catalog':
+          return Response.json({
+            object: 'list', organization_id: 'org', supported_purposes: [task],
+            data: ['foreground', 'advisory'].map((id, i) => ({
+              id, account_id: 'payer', revision: 'r' + i, context_window: 8192, max_output_tokens: 128
+            })),
+            assignments: { main: { model: 'foreground', provider: 'semantier-cloud' }, auxiliary: {} }
+          })
+
+        default: throw new Error('Unexpected Workspace renderer request')
+      }
+    })
+
+    const adapter = createSemantierWorkspaceClient('https://cloud.example', fetchSession)
+    getAuxiliaryModels.mockImplementation(profile => workspaceDesktopRead(adapter, '/api/model/auxiliary', profile, scope))
+    getGlobalModelOptions.mockImplementation(() => workspaceDesktopRead(adapter, '/api/model/options?query_only=1', 'default', scope))
     $connection.set({
       baseUrl: 'https://cloud.example', mode: 'remote', connectionId: 'cloud', transport: 'semantier-workspace-http',
-      workspaceScope: { userId: 'a', workspaceId: 'wa', organizationId: 'org' }
+      workspaceScope: scope
     } as never)
     getHermesConfigRecord.mockRejectedValue(new Error('unsupported Native config'))
     getHermesConfigSchema.mockRejectedValue(new Error('unsupported Native schema'))
@@ -685,13 +724,31 @@ describe('ModelSettings', () => {
       </MemoryRouter>
     )
 
+    return { task, fetchSession }
+  }
+
+  it('opens Workspace Auxiliary through ConfigSettings without a Native config or schema', async () => {
+    const { task, fetchSession } = renderWorkspaceAuxiliary(true)
     const label = await screen.findByText('Context-aware Next Prompt')
     expect(getHermesConfigSchema).not.toHaveBeenCalled()
     expect(getAuxiliaryModels).toHaveBeenCalledWith('default')
+    expect(fetchSession).toHaveBeenCalledWith('https://cloud.example/api/semantier-proxy/system/plugins',
+      expect.objectContaining({ credentials: 'include', method: 'GET' }))
     const row = within(label.closest<HTMLElement>('#aux-task-' + task)!)
+    expect(row.getByText('Not set')).toBeTruthy()
+    expect(row.queryByRole('button', { name: 'Set to main' })).toBeNull()
     fireEvent.click(row.getByRole('button', { name: 'Change' }))
     fireEvent.click(row.getByRole('combobox', { name: 'Context-aware Next Prompt model' }))
     expect(await screen.findByRole('option', { name: 'advisory' })).toBeTruthy()
+    expect(setModelAssignment).not.toHaveBeenCalled()
+  })
+
+  it('keeps built-in rows but hides Next-Prompt when signed inventory disables it', async () => {
+    const { fetchSession } = renderWorkspaceAuxiliary(false)
+    await screen.findByText('Vision')
+    expect(fetchSession).toHaveBeenCalledWith('https://cloud.example/api/semantier-proxy/system/plugins',
+      expect.objectContaining({ credentials: 'include', method: 'GET' }))
+    expect(screen.queryByText('Context-aware Next Prompt')).toBeNull()
     expect(setModelAssignment).not.toHaveBeenCalled()
   })
 

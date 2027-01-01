@@ -353,6 +353,42 @@ it('binds the Operations read to the requested owner before and after the actual
     headers: { 'X-Semantier-Workspace-Id': scope.workspaceId, 'X-Semantier-Organization-Id': scope.organizationId } })
 })
 
+it('checks the signed owner again before delivering Next-Prompt discovery', async () => {
+  const { readScopedWorkspaceDesktop } = await import('./semantier-workspace-ipc')
+  const task = 'context_aware_next_prompt'
+  let current = identity
+
+  const fetch = vi.fn(async (url: string) => {
+    switch (new URL(url).pathname) {
+      case '/auth/context': return Response.json(current)
+
+      case '/api/hermes-config': return Response.json({ config: {} })
+
+      case '/api/semantier-proxy/system/plugins':
+        return Response.json({ plugins: [{
+          id: task, sourceTier: 'workspace', enabled: true,
+          rendererModule: {
+            firstPartyPinned: true, sdkContract: 'hermes.plugin-sdk.v1', sha256: 'a'.repeat(64),
+            path: 'desktop/plugin.js', routes: [], contributionRoutes: ['/chat']
+          }
+        }] })
+
+      case '/api/hermes-proxy/api/cloud-provider/catalog':
+        current = { ...identity, workspace: { id: 'changed' } }
+
+        return Response.json({ object: 'list', organization_id: scope.organizationId, supported_purposes: [task] })
+
+      default: throw new Error('Unexpected discovery route')
+    }
+  })
+
+  vi.mocked(session.fromPartition).mockReturnValue({ fetch } as never)
+
+  await expect(readScopedWorkspaceDesktop('https://cloud.example', scope, '/api/model/auxiliary', 'default'))
+    .rejects.toThrow('changed')
+  expect(fetch.mock.calls.filter(([url]) => url.endsWith('/auth/context'))).toHaveLength(2)
+})
+
 it('joins overlapping startup inventory reads and rejects a changed scope before delivery', async () => {
   const { readScopedWorkspaceDesktop } = await import('./semantier-workspace-ipc')
   let release!: (value: Response) => void

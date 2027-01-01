@@ -5,6 +5,8 @@ import type { HermesConnection } from '@/global'
 import { useI18n } from '@/i18n'
 import { getRendererHost } from '@/renderer-host'
 
+import { hasWorkspaceNextPrompt, NEXT_PROMPT_TASK } from '../../../shared/src/workspace-session'
+
 import { dropPlugin } from './plugins-store'
 import { registry } from './registry'
 import { loadRuntimePlugin, unloadRuntimePlugin } from './runtime-loader'
@@ -54,7 +56,7 @@ function publishedPlugins(value: unknown, locale: string): PublishedPlugin[] {
 
     if (
       (!installed && (item?.sourceTier !== 'application' && !(item?.sourceTier === 'workspace' &&
-        item.id === 'context_aware_next_prompt' && module?.firstPartyPinned === true))) ||
+        item.id === NEXT_PROMPT_TASK && module?.firstPartyPinned === true))) ||
       item.enabled !== true ||
       typeof item.id !== 'string' ||
       !/^[a-z0-9][a-z0-9_-]*$/.test(item.id) ||
@@ -202,8 +204,11 @@ function createBrowserPluginDiscovery(
       const readInventory = async () => {
         if (native) {
           if (!device?.applicationInventory) {throw Error('Desktop application inventory unavailable')}
-          return publishedPlugins(await device.applicationInventory(native.baseUrl, workspaceScope), locale)
-            .filter(row => row.installation)
+          const signed = await device.applicationInventory(native.baseUrl, workspaceScope)
+          const nextPrompt = hasWorkspaceNextPrompt(signed)
+
+          return publishedPlugins(signed, locale)
+            .filter(row => row.id === NEXT_PROMPT_TASK ? nextPrompt : row.installation)
         }
         const response = await fetch('/api/plugins?owner=renderer', {
           credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000)
@@ -211,6 +216,10 @@ function createBrowserPluginDiscovery(
         if (!response.ok) {throw new Error('Workspace plugin inventory unavailable')}
         return publishedPlugins(await response.json(), locale)
       }
+
+      const stillPublished = async (plugin: PublishedPlugin) => (await readInventory()).some(row =>
+        row.id === plugin.id && row.digest === plugin.digest && row.installation === plugin.installation
+      )
       const inventory = (await readInventory()).map(plugin => ({
         ...plugin,
         routes: plugin.routes.filter(route => !workspaceRoutePaths?.has(route))
@@ -239,8 +248,7 @@ function createBrowserPluginDiscovery(
           if (!device?.applicationModule || !device.applicationProject) {throw Error('Desktop application unavailable')}
           source = await device.applicationModule(native.baseUrl, workspaceScope, plugin.id, plugin.digest)
           if (!source || !isCurrentGeneration() || JSON.stringify(await readScope()) !== signedScope ||
-              !(await readInventory()).some(row => row.id === plugin.id && row.installation === plugin.installation &&
-                row.digest === plugin.digest) || !isCurrentGeneration()) {
+              !(await stillPublished(plugin)) || !isCurrentGeneration()) {
             if (isCurrentGeneration()) {retire(plugin.id)}
             return false
           }
@@ -256,16 +264,24 @@ function createBrowserPluginDiscovery(
           authorizeRegistration: async () => {
             if (!isCurrentGeneration()) {return false}
 
-            if (plugin.installation) {
-              if (!(await readInventory()).some(row =>
-                row.id === plugin.id && row.digest === plugin.digest && row.installation === plugin.installation
-              )) {return false}
+            let authorized = false
+
+            try {
+              if ((native || plugin.installation) && !(await stillPublished(plugin))) {return false}
+
+              if (JSON.stringify(await readScope()) !== signedScope) {
+                if (isCurrentGeneration()) {invalidate()}
+
+                return false
+              }
+
+              authorized = isCurrentGeneration()
+
+              return authorized
+            } finally {
+              // A revoked or unavailable contributor must not outlive its signed publication.
+              if (!authorized && native && !plugin.installation && isCurrentGeneration()) {retire(plugin.id)}
             }
-            if (JSON.stringify(await readScope()) === signedScope) {return isCurrentGeneration()}
-
-            if (isCurrentGeneration()) {invalidate()}
-
-            return false
           }
         })
 

@@ -1,4 +1,4 @@
-import { agentSitrepAction, requireAgentSitrepCompletion } from '../../shared/src/workspace-session'
+import { agentSitrepAction, hasWorkspaceNextPrompt, NEXT_PROMPT_TASK, requireAgentSitrepCompletion } from '../../shared/src/workspace-session'
 
 import { readAccountJson, workspaceAuthRequests } from './semantier-workspace-auth'
 import { matchesWechatSetup, wechatInstall } from './wechat-setup-check'
@@ -813,31 +813,37 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
     async billingState(commerce: boolean) {
       return (await request(commerce ? '/api/billing/commerce/state' : '/api/billing/state')).json()
     },
-    async auxiliaryModels() {
+    async auxiliaryModels(scope?: WorkspaceScope) {
       const data = await (await request('/api/hermes-config')).json()
       const main = data.config?.model || {}
-      const task = 'context_aware_next_prompt'
+      const task = NEXT_PROMPT_TASK
       const tasks = Object.entries(data.config?.auxiliary || {}).filter(([key]) => key !== task).map(([key,value])=>{
         const r = value as Record<string, unknown>
 
         return {task:key,provider:r.provider || '',model:r.model || r.default || '',base_url:r.base_url || ''}
       })
-      const plugins = data.config?.plugins
-      if (Array.isArray(plugins?.enabled) && plugins.enabled.includes(task) &&
-          !(Array.isArray(plugins?.disabled) && plugins.disabled.includes(task))) {
-        const catalog = await (await request('/api/hermes-proxy/api/cloud-provider/catalog')).json()
-        if (catalog.object === 'list' && Array.isArray(catalog.supported_purposes) &&
-            catalog.supported_purposes.includes(task)) {
-          const selected = catalog.assignments?.auxiliary?.[task]
-          const model = selected?.provider === 'semantier-cloud' && typeof selected.model === 'string' &&
-            selected.account_id && selected.revision ? selected.model : ''
-          return {main:{provider:main.provider || '',model:main.default || ''},
-            tasks:[...tasks,{task,provider:model ? 'semantier-cloud' : '',model,base_url:'',
-              label:'Context-aware Next Prompt',hint:'Explicit auxiliary model; no main-model fallback',managed_explicit:true}]}
-        }
-      }
 
-      return {main:{provider:main.provider || '',model:main.default || ''},tasks}
+      const result = { main: { provider: main.provider || '', model: main.default || '' }, tasks }
+
+      // Inference config supplies built-ins, not the current signed profile's plugin opt-in.
+      if (!scope?.userId || !scope.workspaceId || !scope.organizationId) {return result}
+
+      if (!hasWorkspaceNextPrompt(await this.pluginInventory(scope))) {return result}
+
+      const catalog = await (await request('/api/hermes-proxy/api/cloud-provider/catalog', undefined, 'GET', partitionIdentity, scope)).json()
+
+      if (catalog?.object !== 'list' || catalog.organization_id !== scope.organizationId ||
+          !Array.isArray(catalog.supported_purposes) || !catalog.supported_purposes.includes(task)) {return result}
+
+      const selected = catalog.assignments?.auxiliary?.[task]
+
+      const model = selected?.provider === 'semantier-cloud' && typeof selected.model === 'string' &&
+        selected.account_id && selected.revision ? selected.model : ''
+
+      return { ...result, tasks: [...tasks, {
+        task, provider: model ? 'semantier-cloud' : '', model, base_url: '',
+        label: 'Context-aware Next Prompt', hint: 'Explicit auxiliary model; no main-model fallback', managed_explicit: true
+      }] }
     },
     async modelOptions(refresh: boolean) {
       const [inventory, config, catalog] = await Promise.all([
@@ -970,8 +976,8 @@ export function createSemantierWorkspaceClient(origin: string, fetchSession: (in
 
       return result
     },
-    async pluginInventory() {
-      return (await request('/api/semantier-proxy/system/plugins')).json()
+    async pluginInventory(scope?: WorkspaceScope) {
+      return (await request('/api/semantier-proxy/system/plugins', undefined, 'GET', partitionIdentity, scope)).json()
     },
     async sessions(): Promise<{ sessions: Array<{ id?: string; key?: string; title?: string }> }> {
       return (await request('/api/sessions')).json()
@@ -1297,7 +1303,7 @@ export async function workspaceDesktopRead(
   if (pathname === '/api/system/plugins' && !url.search) {return client.pluginInventory()}
 
   if (pathname === '/api/model/auxiliary' && (!profile || profile === 'default')) {
-    return client.auxiliaryModels()
+    return client.auxiliaryModels(scope)
   }
 
   if (pathname === '/api/model/options' && (!profile || profile === 'default')) {

@@ -254,23 +254,110 @@ it('keeps provider identity and native credential pointers in an explicit Main s
   expect(transport).toHaveBeenCalledTimes(2)
 })
 
+const nextPromptId = 'context_aware_next_prompt'
+
+const workspacePlugin = {
+  id: nextPromptId, sourceTier: 'workspace', enabled: true,
+  rendererModule: {
+    firstPartyPinned: true, sdkContract: 'hermes.plugin-sdk.v1', path: 'desktop/plugin.js',
+    sha256: 'c81f2b51dbe017608c58ca16df2df3b9114fbc07ff0bd25ea48a75f6c4e9f44f', routes: [], contributionRoutes: ['/chat']
+  }
+}
+
+const auxScope = { userId: 'a', workspaceId: 'wa', organizationId: 'org' }
+
+const auxCatalog = {
+  object: 'list', organization_id: 'org', supported_purposes: [nextPromptId],
+  data: [{ id: 'advisory', account_id: 'payer', revision: 'r1' }]
+}
+
+function workspaceAuxiliary(inventory: () => Response, catalog: () => unknown = () => auxCatalog) {
+  const transport = vi.fn<typeof fetch>().mockImplementation(async input => {
+    switch (new URL(String(input)).pathname) {
+      case '/api/hermes-config':
+        // Inference config may still claim opt-in and contain a stale task after revocation.
+        return Response.json({ config: {
+          model: { provider: 'semantier-cloud', default: 'foreground' },
+          plugins: { enabled: [nextPromptId] },
+          auxiliary: { [nextPromptId]: { provider: 'custom', model: 'stale' } }
+        } })
+
+      case '/api/semantier-proxy/system/plugins': return inventory()
+
+      case '/api/hermes-proxy/api/cloud-provider/catalog': return Response.json(catalog())
+
+      default: throw new Error('Unexpected auxiliary read')
+    }
+  })
+
+  const client = createSemantierWorkspaceClient('https://cloud.example', transport)
+  const read = () => workspaceDesktopRead(client, '/api/model/auxiliary', 'default', auxScope)
+
+  return { client, read, transport }
+}
+
 it('lists opted-in Next-Prompt as explicitly unconfigured and reads its authoritative assignment', async () => {
-  const task = 'context_aware_next_prompt'
+  const task = nextPromptId
   let enabled = true
   let selected = false
-  const transport = vi.fn<typeof fetch>().mockImplementation(async url => Response.json(
-    String(url).includes('catalog') ? {
-      object:'list', supported_purposes:[task], assignments:{auxiliary:{[task]:selected
-        ? {provider:'semantier-cloud',model:'advisory',account_id:'payer',revision:'r1'} : null}}
-    } : {config:{model:{provider:'semantier-cloud',default:'foreground'},
-      plugins:{enabled:enabled ? [task] : []},auxiliary:{[task]:{provider:'custom',model:'stale'}}}}
-  ))
-  const client = createSemantierWorkspaceClient('https://cloud.example',transport)
-  await expect(client.auxiliaryModels()).resolves.toMatchObject({tasks:[{task,model:'',provider:'',managed_explicit:true}]})
+
+  const { read, transport } = workspaceAuxiliary(
+    () => Response.json({ plugins: [{ ...workspacePlugin, enabled }] }),
+    () => ({ ...auxCatalog, assignments: { auxiliary: { [task]: selected
+      ? { provider: 'semantier-cloud', model: 'advisory', account_id: 'payer', revision: 'r1' } : null } } })
+  )
+
+  await expect(read()).resolves.toMatchObject({ tasks: [{ task, model: '', provider: '', managed_explicit: true }] })
   selected = true
-  await expect(client.auxiliaryModels()).resolves.toMatchObject({tasks:[{task,model:'advisory',provider:'semantier-cloud',managed_explicit:true}]})
+  await expect(read()).resolves.toMatchObject({ tasks: [{ task, model: 'advisory', provider: 'semantier-cloud', managed_explicit: true }] })
   enabled = false
-  await expect(client.auxiliaryModels()).resolves.toMatchObject({tasks:[]})
+  await expect(read()).resolves.toMatchObject({ tasks: [] })
+  const calls = transport.mock.calls.filter(([url]) => String(url).endsWith('/system/plugins'))
+  expect(calls).toHaveLength(3)
+
+  for (const [, init] of calls) {
+    expect(init).toMatchObject({
+      method: 'GET', credentials: 'include', cache: 'no-store', redirect: 'error',
+      headers: { 'X-Semantier-User-Id': 'a', 'X-Semantier-Workspace-Id': 'wa', 'X-Semantier-Organization-Id': 'org' }
+    })
+  }
+
+  expect(transport.mock.calls.filter(([url]) => String(url).endsWith('/catalog'))).toHaveLength(2)
+})
+
+it.each<[string, unknown]>([
+  ['absent', {}],
+  ['missing plugin', { plugins: [] }],
+  ['foreign task', { plugins: [{ ...workspacePlugin, id: 'other' }] }],
+  ['application tier', { plugins: [{ ...workspacePlugin, sourceTier: 'application' }] }],
+  ['ambiguous', { plugins: [workspacePlugin, { ...workspacePlugin, enabled: false }] }],
+  ['disabled', { plugins: [{ ...workspacePlugin, enabled: false }] }],
+  ['malformed enable', { plugins: [{ ...workspacePlugin, enabled: 'true' }] }],
+  ['missing declaration', { plugins: [{ ...workspacePlugin, rendererModule: null }] }],
+  ...[{ firstPartyPinned: false }, { firstPartyPinned: 'true' }, { sdkContract: 'unknown' }, { sha256: 'invalid' }]
+    .map<[string, unknown]>(change => [JSON.stringify(change), { plugins: [{ ...workspacePlugin, rendererModule: { ...workspacePlugin.rendererModule, ...change } }] }])
+])('excludes Next-Prompt for %s inventory despite inference opt-in', async (_label, inventory) => {
+  const { read, transport } = workspaceAuxiliary(() => Response.json(inventory))
+
+  await expect(read()).resolves.toMatchObject({ tasks: [] })
+  expect(transport.mock.calls.some(([url]) => String(url).endsWith('/catalog'))).toBe(false)
+})
+
+it.each([401, 403, 404])('propagates a refused Next-Prompt inventory read (%i)', async status => {
+  const { read, transport } = workspaceAuxiliary(() => new Response(null, { status }))
+  await expect(read()).rejects.toMatchObject({ statusCode: status })
+  expect(transport.mock.calls.some(([url]) => String(url).endsWith('/catalog'))).toBe(false)
+})
+
+it('keeps Next-Prompt gated by the signed scope and supported purpose', async () => {
+  let catalog = { ...auxCatalog, supported_purposes: ['vision'] }
+  const { client, read } = workspaceAuxiliary(() => Response.json({ plugins: [workspacePlugin] }), () => catalog)
+
+  await expect(read()).resolves.toMatchObject({ tasks: [] })
+  catalog = { ...auxCatalog, organization_id: 'foreign' }
+  await expect(read()).resolves.toMatchObject({ tasks: [] })
+  catalog = auxCatalog
+  await expect(workspaceDesktopRead(client, '/api/model/auxiliary', 'default')).resolves.toMatchObject({ tasks: [] })
 })
 
 it('saves the explicit scoped Next-Prompt selection with the unique authorized managed profile', async () => {
@@ -304,10 +391,16 @@ it('saves the explicit scoped Next-Prompt selection with the unique authorized m
 })
 
 it('refuses a foreign profile before querying any inventory', async () => {
-  const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({bot_id:'bot',native_profile_id:'native',profile:{name:'winman',path:'native'}})))
+  const transport = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({
+    bot_id: 'bot', native_profile_id: 'native', profile: { name: 'winman', path: 'native' }
+  }))
+
   const client = createSemantierWorkspaceClient('https://cloud.example',transport)
   await expect(workspaceDesktopRead(client,'/api/model/options?profile=foreign','default')).rejects.toMatchObject({statusCode:404})
   expect(transport.mock.calls.every(([url])=>!String(url).includes('available-models'))).toBe(true)
+
+  await expect(workspaceDesktopRead(client, '/api/model/auxiliary', 'foreign', auxScope)).rejects.toMatchObject({ statusCode: 404 })
+  expect(transport.mock.calls.some(([url]) => String(url).includes('/system/plugins'))).toBe(false)
 })
 
 it.each([403,503])('keeps managed refusal %s separate from BYOK discovery and grants', async status => {
