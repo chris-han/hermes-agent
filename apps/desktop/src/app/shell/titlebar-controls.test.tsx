@@ -256,6 +256,24 @@ describe('TitlebarControls fixed clusters', () => {
     expect(work.className).not.toContain('border-[var(--asimov-action)]')
   })
 
+  it('shows Command on a signed portable host and keeps the exact destination', async () => {
+    const uninstallHost = installRendererHost({
+      ...createBrowserWorkspaceHost(),
+      operationsPreview: { path: '/operations', mode: 'signed-read', portableCommand: true, workspaces: [] },
+      workspaceRoutePaths: new Set(['/operations', '/learning']),
+    })
+    try {
+      renderControls('/operations?destination=overview', { asimov: true })
+      const command = screen.getByRole('button', { name: 'Command' })
+      expect(command.getAttribute('aria-current')).toBe('page')
+      fireEvent.pointerDown(command, { button: 0, pointerType: 'mouse' })
+      const menu = await screen.findByRole('menu')
+      expect(within(menu).getByRole('menuitem', { name: 'Overview' }).getAttribute('aria-current')).toBe('page')
+      expect(within(menu).getByRole('menuitem', { name: 'Resources' })).toBeTruthy()
+      expect(within(menu).getByRole('menuitem', { name: 'Learning' })).toBeTruthy()
+    } finally { uninstallHost() }
+  })
+
   it('uses canonical Operations when no optional fixture route has been registered', () => {
     const uninstallHost = installRendererHost({
       ...createBrowserWorkspaceHost(),

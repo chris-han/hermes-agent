@@ -203,23 +203,26 @@ export function AsimovRailSearchField({ label, placeholder = label, value, onVal
 }
 
 /** Operations objects only. Destinations and presentations live in the center footer. */
-export function OperationsObjectTabs({ organization, zh, onChange, available = true }: {
+export function OperationsObjectTabs({ organization, zh, onChange, available = true, resources = false, onResources }: {
   organization: boolean
   zh: boolean
   onChange: (organization: boolean) => void
   available?: boolean
+  resources?: boolean
+  onResources?: () => void
 }) {
   return <AsimovRailTabs
     activationMode="automatic"
     label={zh ? '运营' : 'Operations'}
     onValueChange={value => {
-      if (value !== 'resources' && organization !== (value === 'organization')) {onChange(value === 'organization')}
+      if (value === 'resources') { onResources?.(); return }
+      if (resources || organization !== (value === 'organization')) onChange(value === 'organization')
     }}
     options={[
       { value: 'tasks', label: zh ? '任务' : 'Tasks' },
       { value: 'organization', label: zh ? '组织' : 'Organization', disabled: !available },
-      { value: 'resources', label: zh ? '资源' : 'Resources', disabled: true },
+      { value: 'resources', label: zh ? '资源' : 'Resources', disabled: !onResources },
     ]}
-    value={organization ? 'organization' : 'tasks'}
+    value={resources ? 'resources' : organization ? 'organization' : 'tasks'}
   />
 }

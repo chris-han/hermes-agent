@@ -699,11 +699,20 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const previewActive = previewPath === pathname
   const previewSearch = useRef('')
 
-  const previewDestinations = OPERATIONS_DESTINATIONS.map(key => ({
+  const portableCommand = operations?.mode === 'signed-read' && operations.portableCommand === true
+  const previewDestinations = (portableCommand
+    ? ['overview', 'tasks', 'resources', 'schedules', 'execution-history'] as const
+    : OPERATIONS_DESTINATIONS).map(key => ({
     value: previewPath + (key === 'tasks' ? '' : `?destination=${key}`),
-    label: operationsLabel(key, locale),
+    label: key === 'overview' ? (locale.startsWith('zh') ? '概览' : 'Overview')
+      : key === 'resources' ? (locale.startsWith('zh') ? '资源' : 'Resources')
+      : key === 'tasks' && portableCommand ? (locale.startsWith('zh') ? '运营' : 'Operations')
+      : operationsLabel(key, locale),
     id: `operations-preview:${key}`,
   }))
+  if (portableCommand && getRendererHost()?.workspaceRoutePaths?.has('/learning')) {
+    previewDestinations.push({ value: '/learning', label: locale.startsWith('zh') ? '学习' : 'Learning', id: 'command-learning' })
+  }
 
   const previewSeparator = (items: readonly { id: string }[], index: number) =>
     items[0]?.id === 'operations-preview:tasks' && index === 1
@@ -727,7 +736,10 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
     const path = pathOf(item)
 
     if (previewActive && item.id.startsWith('operations-preview:')) {
-      return item.id === `operations-preview:${operationsDestination(search)}`
+      const requested = new URLSearchParams(search).get('destination')
+      const current = portableCommand && (requested === 'overview' || requested === 'resources')
+        ? requested : operationsDestination(search)
+      return item.id === `operations-preview:${current}`
     }
 
     if (semantierUi && path === CAPABILITIES_ROUTE) {
@@ -749,7 +761,8 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
 
   const groups = [
     {
-      label: locale.startsWith('zh') ? '运营' : 'Operations',
+      label: portableCommand ? (locale.startsWith('zh') ? '指挥' : 'Command')
+        : (locale.startsWith('zh') ? '运营' : 'Operations'),
       items: previewDestinations,
     },
     { label: navigationCopy.navigationCapabilities, items: capabilityDestinations },
