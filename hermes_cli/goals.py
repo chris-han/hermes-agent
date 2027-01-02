@@ -432,6 +432,7 @@ class GoalState:
     # Worker instructions have provenance; last_reason remains a diagnostic history field.
     pending_feedback: Optional[str] = None
     feedback_fingerprint: Optional[str] = None
+    feedback_validated: bool = False  # explicit parser provenance, not a grant of authority
     paused_reason: Optional[str] = None       # why we auto-paused (budget, etc.)
     consecutive_parse_failures: int = 0       # judge-output parse failures in a row
     # Tracked separately from parse failures: a broken API key returns 401 every call and must
@@ -464,6 +465,10 @@ class GoalState:
     def from_json(cls, raw: str) -> GoalState:
         data = json.loads(raw)
         raw_subgoals = data.get("subgoals") or []
+        feedback_validated = (
+            data.get("feedback_validated") is True
+            and data.get("status", "active") in {"active", "paused"}
+        )
         ints = {k: int(data.get(k) or 0) for k in ("turns_used", "consecutive_parse_failures", "consecutive_transport_failures", "waiting_on_delegations")}
         floats = {k: float(data.get(k) or 0.0) for k in ("created_at", "last_turn_at", "waiting_until", "waiting_since")}
         return cls(
@@ -472,8 +477,9 @@ class GoalState:
             max_turns=int(data.get("max_turns") or DEFAULT_MAX_TURNS),
             last_verdict=data.get("last_verdict"),
             last_reason=data.get("last_reason"),
-            pending_feedback=data.get("pending_feedback"),
-            feedback_fingerprint=data.get("feedback_fingerprint"),
+            pending_feedback=data.get("pending_feedback") if feedback_validated else None,
+            feedback_fingerprint=data.get("feedback_fingerprint") if feedback_validated else None,
+            feedback_validated=feedback_validated,
             paused_reason=data.get("paused_reason"),
             subgoals=[str(s).strip() for s in raw_subgoals if str(s).strip()] if isinstance(raw_subgoals, list) else [],
             waiting_on_pid=(int(data["waiting_on_pid"]) if data.get("waiting_on_pid") else None),
@@ -504,6 +510,7 @@ class GoalState:
     def clear_feedback(self) -> None:
         self.pending_feedback = None
         self.feedback_fingerprint = None
+        self.feedback_validated = False
 
     def render_subgoals_block(self) -> str:
         """Numbered ``- N. text`` block; empty when there are no subgoals."""
@@ -696,6 +703,7 @@ def clear_goal(session_id: str) -> None:
     if state is None:
         return
     state.status = "cleared"
+    state.clear_feedback()
     save_goal(session_id, state)
 
 
@@ -817,7 +825,20 @@ def _extract_json_object(raw: str) -> Optional[dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
-def _parse_judge_response(raw: str) -> tuple[str, str, bool, Optional[dict[str, Any]]]:
+def _explicit_continue_reason(data: dict[str, Any]) -> Optional[str]:
+    """Return evidence feedback only from an original valid continue protocol."""
+    verdict = data.get("verdict")
+    explicit = isinstance(verdict, str) and verdict.strip().lower() == "continue"
+    legacy = "verdict" not in data and data.get("done") is False
+    reason = data.get("reason")
+    if (explicit or legacy) and isinstance(reason, str):
+        return reason.strip() or None
+    return None
+
+
+def _parse_judge_response(
+    raw: str, *, feedback_out: Optional[list[str]] = None,
+) -> tuple[str, str, bool, Optional[dict[str, Any]]]:
     """Parse the judge's reply, fail-open. Returns ``(verdict, reason, parse_failed, wait_directive)``.
 
     ``parse_failed`` flags non-JSON output so callers can auto-pause after N in a row.
@@ -831,6 +852,12 @@ def _parse_judge_response(raw: str) -> tuple[str, str, bool, Optional[dict[str, 
     if data is None:
         return "continue", f"judge reply was not JSON: {_truncate(raw, 200)!r}", True, None
 
+    # Keep the historical fallback verdict and diagnostics; only this exact
+    # producer may mark actionable rejection feedback before normalization.
+    if feedback_out is not None:
+        feedback = _explicit_continue_reason(data)
+        if feedback is not None:
+            feedback_out.append(feedback)
     reason = str(data.get("reason") or "").strip() or "no reason provided"
     verdict_raw = data.get("verdict")
     if isinstance(verdict_raw, str):
@@ -923,6 +950,7 @@ def judge_goal(
     contract: Optional[GoalContract] = None,
     active_delegations: int = 0,
     judge_call: Optional[Callable[..., Any]] = None,
+    feedback_out: Optional[list[str]] = None,
 ) -> tuple[str, str, bool, Optional[dict[str, Any]], bool]:
     """Ask the auxiliary model whether the goal is satisfied.
 
@@ -980,7 +1008,7 @@ def judge_goal(
         logger.info("goal judge: API call failed (%s) — falling through to continue", exc)
         return "continue", f"judge error: {type(exc).__name__}", False, None, True
 
-    verdict, reason, parse_failed, wait_directive = _parse_judge_response(raw)
+    verdict, reason, parse_failed, wait_directive = _parse_judge_response(raw, feedback_out=feedback_out)
     logger.info("goal judge: verdict=%s reason=%s%s", verdict, _truncate(reason, 120),
                 f" wait={wait_directive}" if wait_directive else "")
     return verdict, reason, parse_failed, wait_directive, False
@@ -1252,6 +1280,7 @@ class GoalManager:
         if self._state is None:
             return
         self._state.status = "cleared"
+        self._state.clear_feedback()
         self._save()
         self._state = None
 
@@ -1557,9 +1586,11 @@ class GoalManager:
             return gate_decision
 
         evaluated_fingerprint = state.criteria_fingerprint()
+        parsed_feedback: list[str] = []
         verdict, reason, parse_failed, wait_directive, transport_failed = judge_goal(
             state.goal, last_response, subgoals=state.subgoals or None, background_processes=background_processes,
             contract=state.contract if state.has_contract() else None, active_delegations=active_delegations,
+            feedback_out=parsed_feedback,
             **({"judge_call": judge_call} if judge_call is not None else {}),
         )
         state.last_verdict = verdict
@@ -1569,10 +1600,11 @@ class GoalManager:
         # separately because persistent API errors (401, DNS) mean a broken config.
         state.consecutive_parse_failures = state.consecutive_parse_failures + 1 if parse_failed else 0
         state.consecutive_transport_failures = state.consecutive_transport_failures + 1 if transport_failed else 0
-        actionable_reason = self._actionable_feedback_reason(state)
+        actionable_reason = self._actionable_feedback_reason(state) if parsed_feedback == [reason] else ""
         if actionable_reason:
             state.pending_feedback = _truncate(actionable_reason, _JUDGE_FEEDBACK_MAX_CHARS)
             state.feedback_fingerprint = evaluated_fingerprint
+            state.feedback_validated = True
 
         if verdict == "wait" and wait_directive:
             if not allow_wait:
@@ -1670,7 +1702,8 @@ class GoalManager:
     @staticmethod
     def _continuation_feedback(state: GoalState) -> str:
         """Only replay feedback proven applicable to the current criteria."""
-        if not state.pending_feedback or state.feedback_fingerprint != state.criteria_fingerprint():
+        if (not state.feedback_validated or not state.pending_feedback
+                or state.feedback_fingerprint != state.criteria_fingerprint()):
             return ""
         return (
             "\n\nThe previous completion claim was rejected by the goal judge. "

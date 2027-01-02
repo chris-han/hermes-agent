@@ -11,11 +11,21 @@ from hermes_cli.goals import GoalContract, GoalManager
 
 FEEDBACK = "Show the exact test command and its passing result."
 NEW_FEEDBACK = "Include the new verification evidence."
+_REAL_JUDGE_GOAL = goals.judge_goal
 
 
 def judge(monkeypatch, mgr, reason=FEEDBACK, verdict="continue", parse=False, wait=None, transport=False):
-    monkeypatch.setattr(goals, "judge_goal", lambda *a, **k: (verdict, reason, parse, wait, transport))
-    return mgr.evaluate_after_turn("The task is complete.")
+    # Exercise the original parser with an injected offline provider, not a
+    # tuple that bypasses the producer's feedback provenance.
+    monkeypatch.setattr(goals, "judge_goal", _REAL_JUDGE_GOAL)
+    if transport:
+        def judge_call(**_):
+            raise RuntimeError(reason)
+    elif parse:
+        judge_call = _offline_judge(reason)
+    else:
+        judge_call = _offline_judge({"verdict": verdict, "reason": reason, **(wait or {})})
+    return mgr.evaluate_after_turn("The task is complete.", judge_call=judge_call)
 
 
 def resumed_prompt(mgr):
@@ -171,5 +181,94 @@ def test_scoped_goal_feedback_stays_in_owner_db_and_disallowed_wait_clears_it(tm
         assert current.state.pending_feedback is None
         current.resume()
         assert FEEDBACK not in current.next_continuation_prompt()
+    finally:
+        db.close()
+
+
+def _offline_judge(payload):
+    from types import SimpleNamespace
+
+    return lambda **_: SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))],
+    )
+
+
+@pytest.mark.parametrize(("payload", "eligible"), (
+    ({"reason": FEEDBACK}, False),
+    ({"verdict": "unknown", "reason": FEEDBACK}, False),
+    ({"verdict": "continue", "reason": {"request": FEEDBACK}}, False),
+    ({"verdict": "continue", "reason": [FEEDBACK]}, False),
+    ({"verdict": "continue", "reason": "   "}, False),
+    ({"done": "false", "reason": FEEDBACK}, False),
+    ({"verdict": "continue", "reason": FEEDBACK}, True),
+    ({"done": False, "reason": FEEDBACK}, True),
+))
+def test_real_parser_feedback_requires_valid_original_verdict_and_text_reason(payload, eligible):
+    mgr = GoalManager("feedback-real-parser")
+    mgr.set("Prepare a local checklist")
+    result = mgr.evaluate_after_turn("Draft ready.", judge_call=_offline_judge(payload))
+    assert result["verdict"] == "continue"
+    assert bool(mgr.state.pending_feedback) is eligible
+    assert (FEEDBACK in result["continuation_prompt"]) is eligible
+    reloaded = GoalManager(mgr.session_id)
+    assert (FEEDBACK in reloaded.next_continuation_prompt()) is eligible
+
+
+@pytest.mark.parametrize("archive", ("clear", "migrate", "legacy_cleared"))
+def test_archived_parent_cannot_replay_feedback_after_reopen(archive):
+    mgr = GoalManager("feedback-archive-parent")
+    mgr.set("Prepare a local checklist")
+    mgr.evaluate_after_turn("Draft ready.", judge_call=_offline_judge(
+        {"verdict": "continue", "reason": FEEDBACK},
+    ))
+    assert FEEDBACK in mgr.next_continuation_prompt()
+    if archive == "clear":
+        mgr.clear()
+    elif archive == "migrate":
+        assert goals.migrate_goal_to_session(mgr.session_id, "feedback-archive-child")
+        child = GoalManager("feedback-archive-child")
+        assert FEEDBACK in child.next_continuation_prompt()
+    else:
+        # Model an old on-disk cleared row written by a release before invalidation.
+        mgr.state.status = "cleared"
+        goals.save_goal(mgr.session_id, mgr.state)
+    archived = GoalManager(mgr.session_id)
+    assert archived.state.last_reason == FEEDBACK
+    assert archived.state.pending_feedback is None
+    assert archived.state.feedback_fingerprint is None
+    resumed = dispatch_goal_command(archived, "resume", authorize_gate=lambda: None)
+    assert FEEDBACK not in (resumed.prompt or "")
+
+
+def test_unvalidated_old_active_row_and_raw_scoped_clear_never_replay_feedback(tmp_path, monkeypatch):
+    from hermes_state import SessionDB
+
+    monkeypatch.setattr(goals, "_get_session_db", lambda: pytest.fail("ambient SessionDB must not be used"))
+    db = SessionDB(tmp_path / "scoped-archive-feedback.db")
+    try:
+        mgr = GoalManager("workspace:old-feedback", session_db=db)
+        mgr.set("Prepare a local checklist")
+        payload = {"verdict": "continue", "reason": FEEDBACK}
+        mgr.evaluate_after_turn("Draft ready.", judge_call=_offline_judge(payload))
+        key = goals._meta_key(mgr.session_id)
+        legacy = json.loads(db.get_meta(key))
+        assert legacy["pending_feedback"] == FEEDBACK
+        legacy.pop("feedback_validated", None)
+        db.set_meta(key, json.dumps(legacy))
+        reloaded = GoalManager(mgr.session_id, session_db=db)
+        assert reloaded.state.last_reason == FEEDBACK
+        assert reloaded.state.pending_feedback is None
+        assert reloaded.state.feedback_fingerprint is None
+        assert FEEDBACK not in reloaded.next_continuation_prompt()
+        assert FEEDBACK in reloaded.evaluate_after_turn(
+            "Draft ready.", judge_call=_offline_judge(payload),
+        )["continuation_prompt"]
+        reloaded.clear()
+        cleared = json.loads(db.get_meta(key))
+        assert cleared["status"] == "cleared"
+        assert cleared["last_reason"] == FEEDBACK
+        assert cleared["pending_feedback"] is None
+        assert cleared["feedback_fingerprint"] is None
+        assert cleared["feedback_validated"] is False
     finally:
         db.close()
