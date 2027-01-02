@@ -24,6 +24,8 @@ export interface WorkspaceViews {
   /** A registered Operations presentation. The host's real connection owns authority. */
   operationsPreview?: {
     mode?: 'signed-read' | 'native-local'
+    /** Shared signed browser owner supplies the actual portable Command read views. */
+    portableCommand?: boolean
     path: string
     workspaces: readonly { id: string; title: string }[]
     cockpitChatPath?: string

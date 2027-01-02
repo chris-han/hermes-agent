@@ -19,7 +19,7 @@ import { $hiddenTreePanes, $narrowPaneReveal, $narrowViewport, asimovPaneSide, r
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { Slot } from '@/contrib/react/slot'
 import { useContributions } from '@/contrib/react/use-contributions'
@@ -699,11 +699,20 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const previewActive = previewPath === pathname
   const previewSearch = useRef('')
 
-  const previewDestinations = OPERATIONS_DESTINATIONS.map(key => ({
+  const portableCommand = operations?.mode === 'signed-read' && operations.portableCommand === true
+  const previewDestinations = (portableCommand
+    ? ['overview', 'tasks', 'resources', 'schedules', 'execution-history'] as const
+    : OPERATIONS_DESTINATIONS).map(key => ({
     value: previewPath + (key === 'tasks' ? '' : `?destination=${key}`),
-    label: operationsLabel(key, locale),
+    label: key === 'overview' ? (locale.startsWith('zh') ? '概览' : 'Overview')
+      : key === 'resources' ? (locale.startsWith('zh') ? '资源' : 'Resources')
+      : key === 'tasks' && portableCommand ? (locale.startsWith('zh') ? '运营' : 'Operations')
+      : operationsLabel(key, locale),
     id: `operations-preview:${key}`,
   }))
+  if (portableCommand && getRendererHost()?.workspaceRoutePaths?.has('/learning')) {
+    previewDestinations.push({ value: '/learning', label: locale.startsWith('zh') ? '学习' : 'Learning', id: 'command-learning' })
+  }
 
   const previewSeparator = (items: readonly { id: string }[], index: number) =>
     items[0]?.id === 'operations-preview:tasks' && index === 1
@@ -727,7 +736,10 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
     const path = pathOf(item)
 
     if (previewActive && item.id.startsWith('operations-preview:')) {
-      return item.id === `operations-preview:${operationsDestination(search)}`
+      const requested = new URLSearchParams(search).get('destination')
+      const current = portableCommand && (requested === 'overview' || requested === 'resources')
+        ? requested : operationsDestination(search)
+      return item.id === `operations-preview:${current}`
     }
 
     if (semantierUi && path === CAPABILITIES_ROUTE) {
@@ -749,7 +761,8 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
 
   const groups = [
     {
-      label: locale.startsWith('zh') ? '运营' : 'Operations',
+      label: portableCommand ? (locale.startsWith('zh') ? '指挥' : 'Command')
+        : (locale.startsWith('zh') ? '运营' : 'Operations'),
       items: previewDestinations,
     },
     { label: navigationCopy.navigationCapabilities, items: capabilityDestinations },
@@ -833,7 +846,13 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
                   <DropdownMenuItem aria-current={chat ? 'page' : undefined} onSelect={() => navigateTo(NEW_CHAT_ROUTE)}>
                     {t.settings.sections.chat}
                   </DropdownMenuItem>
-                  {groups.map((group, index) => (
+                  {groups.map((group, index) => portableCommand ? (
+                    <DropdownMenuGroup key={group.label} aria-label={group.label}>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuLabel>{group.label}</DropdownMenuLabel>
+                      {destinationItems(group)}
+                    </DropdownMenuGroup>
+                  ) : (
                     <DropdownMenuSub key={group.label}>
                       <DropdownMenuSubTrigger aria-current={activeGroup === index ? 'page' : undefined}>{group.label}</DropdownMenuSubTrigger>
                       <DropdownMenuSubContent data-global-nav-popup="">
