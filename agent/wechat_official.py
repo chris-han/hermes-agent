@@ -11,6 +11,7 @@ import http.client
 import ipaddress
 import json
 import re
+import secrets
 from urllib.parse import urlencode
 
 from agent.vault_store import PublishingScope, _valid_publishing_pair, _publishing_boundary, _PublishingFailure
@@ -21,11 +22,14 @@ _TREE = "012882c6679cf024d3af7dd11ac4a311c013e44357ca07f46e59b7c554324383"
 _HEX = re.compile("[0-9a-f]{64}")
 _MEDIA = re.compile("[A-Za-z0-9_-]{1,256}")
 _LIMIT = 4 * 1024 * 1024
+_IMAGE_LIMIT = 10_000_000
 
 
 class Route(StrEnum):
     TOKEN = "stable_token"
     COVER = "material/get_material"
+    IMAGES = "material/batchget_material"
+    ADD_IMAGE = "material/add_material"
     LIST = "draft/batchget"
     ADD = "draft/add"
     GET = "draft/get"
@@ -82,11 +86,23 @@ class Article:
 
 
 @dataclass(frozen=True, repr=False)
+class CoverImage:
+    """One approved Project PNG, scoped to the article. Matching is the default."""
+    source_hash: str
+    cover_hash: str
+    upload_if_missing: bool = False
+
+    def valid(self):
+        return (type(self.upload_if_missing) is bool and
+                all(type(x) is str and _HEX.fullmatch(x) for x in (self.source_hash, self.cover_hash)))
+
+
+@dataclass(frozen=True, repr=False)
 class Approval:
     account: Account
     purpose: str
     pair_revision: str
-    article: Article | None = None
+    article: Article | CoverImage | None = None
 
 
 @dataclass(frozen=True)
@@ -148,20 +164,33 @@ def _unique(entries):
     return obj
 
 
+def _image_body(data):
+    boundary = secrets.token_hex(24)
+    head = (f'--{boundary}\r\nContent-Disposition: form-data; name="media"; filename="cover.png"\r\n'
+            'Content-Type: image/png\r\n\r\n')
+    return head.encode() + data + f"\r\n--{boundary}--\r\n".encode(), f"multipart/form-data; boundary={boundary}"
+
+
 def _post(route, payload, token=None):
     _require(type(route) is Route and (route == Route.TOKEN) == (token is None))
     path = "/cgi-bin/" + route.value
     if token is not None:
         path += "?" + urlencode({"access_token": token})
+    if route == Route.ADD_IMAGE:
+        path += "&type=image"
+        body, content_type = _image_body(payload)
+    else:
+        body, content_type = _encode(payload), "application/json"
     # No redirects, retries, environment proxy, request logging or arbitrary destination.
     conn = http.client.HTTPSConnection("api.weixin.qq.com", timeout=12)
     try:
         conn.set_debuglevel(0)
-        conn.request("POST", path, _encode(payload), {"Content-Type": "application/json"})
+        conn.request("POST", path, body, {"Content-Type": content_type})
         response = conn.getresponse()
         _require(response.status == 200)
-        data = response.read(_LIMIT + 1)
-        _require(0 < len(data) <= _LIMIT)
+        limit = _IMAGE_LIMIT if route == Route.COVER else _LIMIT
+        data = response.read(limit + 1)
+        _require(0 < len(data) <= limit)
         if route == Route.COVER and data.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")):
             return _digest(data)
         obj = json.loads(data.decode(), object_pairs_hook=_unique)
@@ -226,6 +255,11 @@ def _session(store, approval, observe):
     _require(type(token) is str and 0 < len(token) <= 2048 and token.isascii() and token.isprintable())
 
     def request(route, payload):
+        if route in (Route.IMAGES, Route.ADD_IMAGE):
+            image = approval.article
+            _require(approval.purpose == "material" and type(image) is CoverImage and image.valid())
+            if route == Route.ADD_IMAGE:
+                _require(image.upload_if_missing is True and _digest(payload) == image.cover_hash)
         current()
         try:
             result = _post(route, payload, token)
@@ -263,6 +297,85 @@ def guide(store, approval, observe, expected_ip, show_existing_pane):
         return Result("UNAVAILABLE")
 
 
+def _approved_png(approval, data):
+    from io import BytesIO
+
+    from PIL import Image
+
+    _require(type(approval) is Approval and approval.purpose == "material")
+    image = approval.article
+    _require(type(image) is CoverImage and image.valid())
+    _require(type(data) is bytes and 0 < len(data) <= _IMAGE_LIMIT and _digest(data) == image.cover_hash)
+    _require(data.endswith(bytes.fromhex("0000000049454e44ae426082")))
+    with Image.open(BytesIO(data), formats=["PNG"]) as png:
+        _require(not png.is_animated and png.width * png.height <= 16_000_000)
+        png.verify()
+    with Image.open(BytesIO(data), formats=["PNG"]) as png:
+        png.load()
+    return image
+
+
+def _image_ids(request):
+    ids = []
+    total = None
+    while True:
+        page = request(Route.IMAGES, {"type": "image", "offset": len(ids), "count": 20})
+        size, count, rows = page["total_count"], page["item_count"], page["item"]
+        _require(type(size) is int and 0 <= size <= 200 and (total is None or size == total))
+        total = size
+        _require(type(count) is int and type(rows) is list and count == len(rows) == min(20, size - len(ids)))
+        for row in rows:
+            media = row["media_id"]
+            _require(type(media) is str and _MEDIA.fullmatch(media) and media not in ids)
+            ids.append(media)
+        if len(ids) == total:
+            return ids
+
+
+def _image_match(request, digest):
+    # Names and provider URLs are not identity. A partial or changing inventory cannot prove absence.
+    ids = _image_ids(request)
+    matches = []
+    for media in ids:
+        actual = request(Route.COVER, {"media_id": media})
+        _require(type(actual) is str and _HEX.fullmatch(actual))
+        if actual == digest:
+            matches.append(media)
+    _require(len(matches) <= 1 and _image_ids(request) == ids)
+    # An add at capacity could not be reconciled through the same bounded listing.
+    _require(matches or len(ids) < 200)
+    return matches[0] if matches else None
+
+
+def material(store, approval, observe, data, record):
+    """No retries. One fenced private add, followed by independent inventory and byte readback."""
+    uncertain = False
+    try:
+        with _publishing_boundary():
+            image = _approved_png(approval, data)
+            request = _session(store, approval, observe)
+            media = _image_match(request, image.cover_hash)
+            if media is None:
+                if not image.upload_if_missing:
+                    return "COVER_UNAVAILABLE", None
+                uncertain = True
+                claim = record("reserve_material", None)
+                _require(claim["dispatch"] is True and claim["status"] == "MATERIAL_UNKNOWN")
+                media = request(Route.ADD_IMAGE, data)["media_id"]
+                _require(type(media) is str and _MEDIA.fullmatch(media))
+                record("material_added", media)
+                _require(_image_match(request, image.cover_hash) == media)
+            record("material_listed", media)
+            _require(request(Route.COVER, {"media_id": media}) == image.cover_hash)
+            proof = record("material_verified", media)
+            if uncertain or proof is not None:
+                _require(proof["status"] == "MATERIAL_VERIFIED")
+            _fresh(approval, observe)
+            return "COVER_VERIFIED", media
+    except _PublishingFailure as exc:
+        return ("MATERIAL_UNKNOWN" if uncertain else _closed(exc).status), None
+
+
 def _page(request, offset):
     page = request(Route.LIST, {"offset": offset, "count": 20, "no_content": 0})
     total, count, rows = page["total_count"], page["item_count"], page["item"]
@@ -297,13 +410,17 @@ def _pin(account, article):
                 project=account.project, revision=account.revision)
 
 
+def _target(approval):
+    account = approval.account
+    return "sha256:" + _digest(_encode([account.partition(), account.egress_epoch, approval.pair_revision]))
+
+
 def _record(owner, approval, observe, action, media=None):
     _fresh(approval, observe)
     account = approval.account
     pin = _pin(account, approval.article)
-    target = _digest(_encode([account.partition(), account.egress_epoch, approval.pair_revision]))
     ref = "sha256:" + _digest(media.encode()) if media else None
-    result = owner(pin=pin, action=action, target="sha256:" + target, witness=pin["body"], draft_ref=ref)
+    result = owner(pin=pin, action=action, target=_target(approval), witness=pin["body"], draft_ref=ref)
     _fresh(approval, observe)
     return result
 
