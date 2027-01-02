@@ -19,7 +19,7 @@ import { $hiddenTreePanes, $narrowPaneReveal, $narrowViewport, asimovPaneSide, r
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { Slot } from '@/contrib/react/slot'
 import { useContributions } from '@/contrib/react/use-contributions'
@@ -846,7 +846,13 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
                   <DropdownMenuItem aria-current={chat ? 'page' : undefined} onSelect={() => navigateTo(NEW_CHAT_ROUTE)}>
                     {t.settings.sections.chat}
                   </DropdownMenuItem>
-                  {groups.map((group, index) => (
+                  {groups.map((group, index) => portableCommand ? (
+                    <DropdownMenuGroup key={group.label} aria-label={group.label}>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuLabel>{group.label}</DropdownMenuLabel>
+                      {destinationItems(group)}
+                    </DropdownMenuGroup>
+                  ) : (
                     <DropdownMenuSub key={group.label}>
                       <DropdownMenuSubTrigger aria-current={activeGroup === index ? 'page' : undefined}>{group.label}</DropdownMenuSubTrigger>
                       <DropdownMenuSubContent data-global-nav-popup="">
