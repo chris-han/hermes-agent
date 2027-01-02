@@ -19,7 +19,7 @@ import { $hiddenTreePanes, $narrowPaneReveal, $narrowViewport, asimovPaneSide, r
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { Slot } from '@/contrib/react/slot'
 import { useContributions } from '@/contrib/react/use-contributions'
@@ -670,6 +670,27 @@ function functionalNavigationSelection({
   return { count, selected, compactLabel }
 }
 
+function operationsPreviewNavigation(
+  operations: ReturnType<typeof registeredOperationsWorkbench>, previewPath: string, locale: string
+) {
+  const portableCommand = operations?.mode === 'signed-read' && operations.portableCommand === true
+  const previewDestinations = (portableCommand
+    ? ['overview', 'tasks', 'resources', 'schedules', 'execution-history'] as const
+    : OPERATIONS_DESTINATIONS).map(key => ({
+    value: previewPath + (key === 'tasks' ? '' : `?destination=${key}`),
+    label: key === 'overview' ? (locale.startsWith('zh') ? '概览' : 'Overview')
+      : key === 'resources' ? (locale.startsWith('zh') ? '资源' : 'Resources')
+      : key === 'tasks' && portableCommand ? (locale.startsWith('zh') ? '运营' : 'Operations')
+      : operationsLabel(key, locale),
+    id: `operations-preview:${key}`,
+  }))
+  if (portableCommand && getRendererHost()?.workspaceRoutePaths?.has('/learning')) {
+    previewDestinations.push({ value: '/learning', label: locale.startsWith('zh') ? '学习' : 'Learning', id: 'command-learning' })
+  }
+
+  return { portableCommand, previewDestinations }
+}
+
 function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string } }) {
   const { locale, t } = useI18n()
   const inventoryCopy = useInventoryCopy()
@@ -699,20 +720,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
   const previewActive = previewPath === pathname
   const previewSearch = useRef('')
 
-  const portableCommand = operations?.mode === 'signed-read' && operations.portableCommand === true
-  const previewDestinations = (portableCommand
-    ? ['overview', 'tasks', 'resources', 'schedules', 'execution-history'] as const
-    : OPERATIONS_DESTINATIONS).map(key => ({
-    value: previewPath + (key === 'tasks' ? '' : `?destination=${key}`),
-    label: key === 'overview' ? (locale.startsWith('zh') ? '概览' : 'Overview')
-      : key === 'resources' ? (locale.startsWith('zh') ? '资源' : 'Resources')
-      : key === 'tasks' && portableCommand ? (locale.startsWith('zh') ? '运营' : 'Operations')
-      : operationsLabel(key, locale),
-    id: `operations-preview:${key}`,
-  }))
-  if (portableCommand && getRendererHost()?.workspaceRoutePaths?.has('/learning')) {
-    previewDestinations.push({ value: '/learning', label: locale.startsWith('zh') ? '学习' : 'Learning', id: 'command-learning' })
-  }
+  const { portableCommand, previewDestinations } = operationsPreviewNavigation(operations, previewPath, locale)
 
   const previewSeparator = (items: readonly { id: string }[], index: number) =>
     items[0]?.id === 'operations-preview:tasks' && index === 1
@@ -847,7 +855,7 @@ function AsimovFunctionalNavigation({ chatPath }: { chatPath: { current: string 
                     {t.settings.sections.chat}
                   </DropdownMenuItem>
                   {groups.map((group, index) => portableCommand ? (
-                    <DropdownMenuGroup key={group.label} aria-label={group.label}>
+                    <DropdownMenuGroup aria-label={group.label} key={group.label}>
                       <DropdownMenuSeparator />
                       <DropdownMenuLabel>{group.label}</DropdownMenuLabel>
                       {destinationItems(group)}

@@ -92,10 +92,10 @@ it('uses one Operations row and skips the unavailable Resources tab', () => {
 it('activates the same Resources tab only when its host supplies the owner route', () => {
   const select = vi.fn()
   const open = vi.fn()
-  const rendered = render(<OperationsObjectTabs onChange={select} onResources={open} resources={false} organization={false} zh={false} />)
+  const rendered = render(<OperationsObjectTabs onChange={select} onResources={open} organization={false} resources={false} zh={false} />)
   fireEvent.click(rendered.getByRole('tab', { name: 'Resources' }))
   expect(open).toHaveBeenCalledTimes(1)
-  rendered.rerender(<OperationsObjectTabs onChange={select} onResources={open} resources organization={false} zh={false} />)
+  rendered.rerender(<OperationsObjectTabs onChange={select} onResources={open} organization={false} resources zh={false} />)
   expect(rendered.getByRole('tab', { name: 'Resources' }).getAttribute('aria-selected')).toBe('true')
   fireEvent.click(rendered.getByRole('tab', { name: 'Tasks' }))
   expect(select).toHaveBeenCalledWith(false)

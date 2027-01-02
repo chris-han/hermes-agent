@@ -216,7 +216,7 @@ export function OperationsObjectTabs({ organization, zh, onChange, available = t
     label={zh ? '运营' : 'Operations'}
     onValueChange={value => {
       if (value === 'resources') { onResources?.(); return }
-      if (resources || organization !== (value === 'organization')) onChange(value === 'organization')
+      if (resources || organization !== (value === 'organization')) {onChange(value === 'organization')}
     }}
     options={[
       { value: 'tasks', label: zh ? '任务' : 'Tasks' },
