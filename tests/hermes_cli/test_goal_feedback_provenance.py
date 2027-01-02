@@ -31,18 +31,15 @@ def test_criteria_mutation_drops_feedback_after_reload_resume(monkeypatch, mutat
     mgr.add_subgoal("old criterion")
     assert FEEDBACK in judge(monkeypatch, mgr)["continuation_prompt"]
 
-    if mutation == "contract":
-        mgr.set_contract(GoalContract(verification="replacement verification"))
-    elif mutation == "remove":
-        mgr.remove_subgoal(1)
-    elif mutation == "clear":
-        mgr.clear_subgoals()
-    elif mutation == "add":
-        mgr.add_subgoal("new criterion")
-    elif mutation == "goal":
-        mgr.set("ship a different fix")
-    else:
-        mgr.add_gate("verify")
+    mutations = {
+        "contract": lambda: mgr.set_contract(GoalContract(verification="replacement verification")),
+        "remove": lambda: mgr.remove_subgoal(1),
+        "clear": mgr.clear_subgoals,
+        "add": lambda: mgr.add_subgoal("new criterion"),
+        "goal": lambda: mgr.set("ship a different fix"),
+        "gate": lambda: mgr.add_gate("verify"),
+    }
+    mutations[mutation]()
     if mutation != "goal":
         assert mgr.state.last_reason == FEEDBACK
 
